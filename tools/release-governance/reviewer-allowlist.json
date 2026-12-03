@@ -198,6 +198,18 @@
       "validFrom": "2.0.0",
       "validThrough": "2.0.0",
       "purposes": ["quorum"]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3jWuYyzkcI58PMSeMNHsAbdT9ju/rsKSPPwkBN0k9WY=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "2.0.1",
+      "validThrough": "2.0.1",
+      "purposes": ["visual"]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA8LnmJFijDOh7TIYKRNB6uOnyLRssafiFtlLZ7T1bQbM=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "2.0.1",
+      "validThrough": "2.0.1",
+      "purposes": ["quorum"]
     }
   ]
 }
