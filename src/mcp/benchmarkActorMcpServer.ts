@@ -186,6 +186,21 @@ const coreRegistry: readonly (BenchmarkActorMcpTool & { ollamaDefault?: true })[
       required: ['label'],
       additionalProperties: false
     }
+  },
+  {
+    name: 'remove_capture_marker',
+    description:
+      'Remove one marker from one local capture, named by its id or by its markerIndex (its place in the capture ' +
+      'markers[]). An unknown id, an id several markers share, or an index out of range is refused; nothing is written.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', maxLength: 64, description: 'Capture run id (uuid) or "latest" (default).' },
+        id: { type: 'string', minLength: 1, description: 'The id of the marker to remove (or give markerIndex).' },
+        markerIndex: { type: 'integer', minimum: 0, description: 'Or the index of the marker in the capture markers[].' }
+      },
+      additionalProperties: false
+    }
   }
 ] as const;
 
@@ -209,6 +224,8 @@ export interface BenchmarkActorMcpToolDeps {
   exportCaptureClip?(args: ExportCaptureClipArgs): Promise<McpToolResult>;
   /** Append an agent-cue marker to a local capture. */
   addCaptureMarker?(args: AddCaptureMarkerArgs): Promise<McpToolResult>;
+  /** Remove one marker from a local capture, by id or by index (LBA-REQ-115). */
+  removeCaptureMarker?(args: RemoveCaptureMarkerArgs): Promise<McpToolResult>;
   /**
    * Optional EXTRA tools folded into this single server at runtime (the ACG corroboration-grid surface).
    * Their schemas are published in `tools/list` alongside the core tools; a `tools/call` for one routes to
@@ -235,6 +252,12 @@ export interface AddCaptureMarkerArgs {
   instantMs?: number;
   frameIndex?: number;
   label: string;
+}
+/** Exactly one of `id` or `markerIndex` is set. */
+export interface RemoveCaptureMarkerArgs {
+  runId?: string;
+  id?: string;
+  markerIndex?: number;
 }
 
 function success(id: number | string | null, result: unknown): JsonRpcResponse {
@@ -361,6 +384,25 @@ export function parseAddMarkerArgs(rawArguments: unknown): AddCaptureMarkerArgs 
   return parsed;
 }
 
+/** LBA-REQ-115: `remove_capture_marker` takes exactly one of a non-empty `id` or an integer `markerIndex` >= 0. */
+export function parseRemoveMarkerArgs(rawArguments: unknown): RemoveCaptureMarkerArgs {
+  const args = argumentObject(rawArguments, ['runId', 'id', 'markerIndex']);
+  const parsed: RemoveCaptureMarkerArgs = {};
+  const runId = optionalRunId(args);
+  if (runId !== undefined) parsed.runId = runId;
+  const markerIndex = optionalIndex(args, 'markerIndex');
+  const id = args.id;
+  if (id !== undefined && (typeof id !== 'string' || id.length === 0)) {
+    throw new McpArgumentError('"id" must be a non-empty string');
+  }
+  if ((id === undefined) === (markerIndex === undefined)) {
+    throw new McpArgumentError('give exactly one of "id" or "markerIndex"');
+  }
+  if (markerIndex !== undefined) parsed.markerIndex = markerIndex;
+  else parsed.id = id as string;
+  return parsed;
+}
+
 const CAPTURE_TOOLS_UNAVAILABLE: McpToolResult = {
   content: [{ type: 'text', text: 'Tool error: capture tools are not available in this server.' }],
   isError: true
@@ -389,6 +431,10 @@ async function callTool(
     case 'add_capture_marker': {
       const markerArgs = parseAddMarkerArgs(rawArguments);
       return deps.addCaptureMarker ? deps.addCaptureMarker(markerArgs) : CAPTURE_TOOLS_UNAVAILABLE;
+    }
+    case 'remove_capture_marker': {
+      const removeArgs = parseRemoveMarkerArgs(rawArguments);
+      return deps.removeCaptureMarker ? deps.removeCaptureMarker(removeArgs) : CAPTURE_TOOLS_UNAVAILABLE;
     }
     default:
       // Unreachable: tools/call already rejected unknown names against KNOWN_TOOL_NAMES.

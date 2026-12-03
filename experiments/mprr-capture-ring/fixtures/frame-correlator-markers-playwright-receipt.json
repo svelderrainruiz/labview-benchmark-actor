@@ -1,67 +1,156 @@
 {
-  "schema": "labview-benchmark-actor/frame-correlator-markers-receipt@v1",
-  "requirement": "LBA-REQ-011",
-  "testItem": "T-011",
+  "schema": "labview-benchmark-actor/frame-correlator-markers-receipt@v2",
+  "requirements": [
+    "LBA-REQ-114",
+    "LBA-REQ-115"
+  ],
+  "testItems": [
+    "T-114",
+    "T-115"
+  ],
   "producedBy": "LINUX",
   "engine": "headless chromium (playwright)",
-  "producedAt": "2026-11-25T10:51:23.158Z",
+  "producedAt": "2026-12-03T10:43:56.028Z",
   "pass": true,
   "frames": 13,
   "markerToleranceMs": 200,
+  "maxMarkerLabelLength": 80,
   "checks": [
     {
       "name": "render: no markers initially",
+      "pass": true,
+      "detail": "count=0"
+    },
+    {
+      "name": "a click moves the reference line",
+      "pass": true,
+      "detail": "0 -> 4"
+    },
+    {
+      "name": "a click adds no marker",
       "pass": true
     },
     {
-      "name": "click drops exactly one marker",
-      "pass": true,
-      "detail": "count=1"
-    },
-    {
-      "name": "click marker image admitted within tolerance",
-      "pass": true
-    },
-    {
-      "name": "click posts a frame-marker to the host",
-      "pass": true,
-      "detail": "{\"type\":\"frame-marker\",\"marker\":{\"id\":\"m-297-1\",\"instantMs\":296.5609756097561,\"frameIndex\":4,\"kind\":\"user-click\",\"imageGrab\":{\"nearestFrameIndex\":4,\"deltaMs\":36.4390243902439,\"admitted\":true,\"imageSrc\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA0eEd6QAAAABJRU5ErkJggg==\"}}}"
-    },
-    {
-      "name": "drag scrubs the selected frame",
+      "name": "a drag scrubs the reference line",
       "pass": true,
       "detail": "4 -> 9"
     },
     {
-      "name": "drag drops no new marker",
+      "name": "a drag adds no marker",
       "pass": true
     },
     {
-      "name": "drag posts no marker to the host",
+      "name": "a double-click adds no marker",
+      "pass": true,
+      "detail": "count=0"
+    },
+    {
+      "name": "the arrow keys move the reference line",
+      "pass": true,
+      "detail": "5 -> 7"
+    },
+    {
+      "name": "Add marker adds exactly one marker",
+      "pass": true,
+      "detail": "count=1"
+    },
+    {
+      "name": "the marker is at the reference-line frame",
+      "pass": true,
+      "detail": "{\"id\":\"m-583-1\",\"instantMs\":583,\"frameIndex\":7,\"kind\":\"user-marker\",\"label\":\"dialog opens\",\"imageGrab\":{\"nearestFrameIndex\":7,\"deltaMs\":0,\"admitted\":true,\"imageSrc\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA0eEd6QAAAABJRU5ErkJggg==\"}}"
+    },
+    {
+      "name": "the marker is a user-marker with the trimmed label",
+      "pass": true,
+      "detail": "{\"id\":\"m-583-1\",\"instantMs\":583,\"frameIndex\":7,\"kind\":\"user-marker\",\"label\":\"dialog opens\",\"imageGrab\":{\"nearestFrameIndex\":7,\"deltaMs\":0,\"admitted\":true,\"imageSrc\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA0eEd6QAAAABJRU5ErkJggg==\"}}"
+    },
+    {
+      "name": "the marker grabs the frame under the line",
       "pass": true
     },
     {
-      "name": "second click drops a second marker",
+      "name": "the label field is cleared after Add marker",
       "pass": true
     },
     {
-      "name": "two markers posted to host",
+      "name": "M and [ typed in the label field go into the label",
       "pass": true
     },
     {
-      "name": "double-click drops exactly one marker",
+      "name": "Enter in the label field adds a marker at the line",
+      "pass": true,
+      "detail": "{\"id\":\"m-833-2\",\"instantMs\":833,\"frameIndex\":10,\"kind\":\"user-marker\",\"label\":\"M[x\",\"imageGrab\":{\"nearestFrameIndex\":10,\"deltaMs\":0,\"admitted\":true,\"imageSrc\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA0eEd6QAAAABJRU5ErkJggg==\"}}"
+    },
+    {
+      "name": "a label over 80 characters is refused",
+      "pass": true
+    },
+    {
+      "name": "an 80-character label is accepted",
+      "pass": true
+    },
+    {
+      "name": "M adds an unlabelled marker at the line",
+      "pass": true,
+      "detail": "{\"id\":\"m-83-4\",\"instantMs\":83,\"frameIndex\":1,\"kind\":\"user-marker\",\"imageGrab\":{\"nearestFrameIndex\":1,\"deltaMs\":0,\"admitted\":true,\"imageSrc\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA0eEd6QAAAABJRU5ErkJggg==\"}}"
+    },
+    {
+      "name": "] and [ select the next and previous marker",
+      "pass": true,
+      "detail": "m-583-1 / m-83-4"
+    },
+    {
+      "name": "x removes the marker at once",
+      "pass": true,
+      "detail": "{\"type\":\"frame-marker-removed\",\"marker\":{\"id\":\"m-83-4\",\"instantMs\":83,\"frameIndex\":1,\"kind\":\"user-marker\",\"imageGrab\":{\"nearestFrameIndex\":1,\"deltaMs\":0,\"admitted\":true,\"imageSrc\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA0eEd6QAAAABJRU5ErkJggg==\"}},\"removal\":1}"
+    },
+    {
+      "name": "the removal offers Undo",
+      "pass": true
+    },
+    {
+      "name": "Undo puts the marker back at its index",
+      "pass": true,
+      "detail": "{\"type\":\"frame-marker-restored\",\"index\":3}"
+    },
+    {
+      "name": "Delete and Backspace remove the selected marker",
+      "pass": true,
+      "detail": "m-583-1 / m-833-2"
+    },
+    {
+      "name": "Ctrl+Z restores the last removal first",
+      "pass": true
+    },
+    {
+      "name": "Undo restores at the index capture.json gave, after an edit elsewhere",
+      "pass": true,
+      "detail": "{\"index\":0,\"storedNow\":[\"m-833-3\",\"m-83-4\"]}"
+    },
+    {
+      "name": "Undo waits for the host before the marker comes back",
+      "pass": true,
+      "detail": "{\"count\":\"2\",\"toast\":\"Restoring marker at frame 2… \",\"undoDisabled\":true,\"listed\":0,\"held\":1}"
+    },
+    {
+      "name": "the marker comes back once the host stored it",
       "pass": true,
       "detail": "count=3"
     },
     {
-      "name": "double-click posts exactly one marker to the host",
+      "name": "a failed Undo keeps the marker removed and offers Undo again",
       "pass": true,
-      "detail": "[\"m-449-3\"]"
+      "detail": "{\"count\":\"2\",\"toast\":\"Could not restore marker at frame 2 (EPERM: operation not permitted); it is still removed. \",\"undoDisabled\":false,\"listed\":0,\"stored\":false}"
     },
     {
-      "name": "a click after a double-click drops the next marker",
+      "name": "Undo tries the failed restore again",
       "pass": true,
-      "detail": "4 m-856-4"
+      "detail": "count=3"
+    },
+    {
+      "name": "a failed add takes the marker off and puts its label back",
+      "pass": true,
+      "detail": "{\"atOnce\":{\"count\":\"4\",\"label\":\"\"},\"count\":\"3\",\"label\":\"lost label\",\"toast\":\"Could not add marker at frame 2 (EPERM: operation not permitted); it is not stored. \",\"stored\":false}"
     },
     {
       "name": "no page errors",

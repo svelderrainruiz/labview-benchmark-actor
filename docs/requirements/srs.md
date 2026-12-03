@@ -17,6 +17,14 @@ VMs coordinate over a **TCP/UDP bus** rather than a GitHub Discussion.
 Assumptions and constraints are marked as such; everything else is a normative
 requirement. This is planning material — no implementation is claimed.
 
+**System and software requirements:** this SRS holds the extension's software
+requirements. What the system around the extension shall do (the host's RAM and
+drives, ffmpeg, and the tools that read a capture) is in the
+[System Requirements Specification](./syrs.md). Its `LBA-SYS-REQ` rows name, in
+their CodeRef, the `LBA-REQ` rows that they allocate; LBA-REQ-108 to LBA-REQ-113
+are allocated from it. Older rows that still state system-level obligations move
+there under labview-benchmark-actor-plugins/labview-benchmark-actor#6.
+
 **Absorbed model (self-owned):** captured pictures are stored via the **mprr**
 ring-buffer model — its bounded-RAM dual-packet ring buffer (dual-packet policy
 from mprr ADR-0024) and frozen TDMS-compatible `1.0` replay transport — inside each
@@ -82,7 +90,7 @@ progressively.
 | LBA-REQ-052 | The system shall build the g-cli launcher from its Rust source and prove it on this host, so a fail-closed gate confirms the committed round-trip is correctly derived and cross-plane comparable. | The 2-actor icon-editor grid's TESTER actor drives LUnit via g-cli; on Linux g-cli ships no prebuilt binary -- its launcher is the rust-proxy crate (G-CLI/G-CLI) that opens a TCP server, launches LabVIEW on the target VI, and streams args/output/exit code back. Building it from source and proving a real LabVIEW round-trip is the enabler for that actor. | `cargo build --release` builds the `g-cli` binary; `gcliProxyBenchmark.mjs` records the machine-independent proof identity (tool + version + source commit + operation + args in + echoed text + exit code + LabVIEW version/bitness); `validateGcliReceipt` fails closed unless the echo matches the args sent, the resultHash re-derives, the verdict matches, and the digest is intact. | Run `node experiments/g-cli-proxy/verify-g-cli-proxy-proof.selftest.mjs` (7/7); gated by `g-cli-proxy-proof`. Live: g-cli 3.0.1 built from Rust in 6.7s, then drove host LabVIEW 2026 (headless) to echo hello/from/host and exit 0. |
 | LBA-REQ-053 | The system shall run the ni/labview-icon-editor LUnit suite via g-cli as a benchmark, so a fail-closed gate proves the committed test inventory is correctly derived and cross-plane comparable. | This is the TESTER actor of the 2-actor icon-editor grid (companion to the builder, LBA-REQ-051): the Rust-built g-cli (LBA-REQ-052) runs the project's real unit tests, with the LUnit framework from the CORRECT icon-editor-developer.vipc (NOT the CI-runner runner_dependencies.vipc). | `g-cli --lv-ver 2026 --arch 64 lunit -- -r <report.xml> lv_icon_editor.lvproj` discovers + runs the project's LUnit classes and emits a JUnit report; `lunitTestBenchmark.mjs` records the machine-independent test inventory (sorted class/case set + suite structure); `validateLunitReceipt` fails closed unless the inventory matches the total, the resultHash re-derives, the verdict matches, and the digest is intact. | Run `node experiments/lunit-test/verify-lunit-test-benchmark.selftest.mjs` (7/7); gated by `lunit-test-benchmark`. Live: g-cli lunit ran the suite on lba-golden -- 4 classes / 25 cases (10 passed, 2 failed, 8 errored headless, 5 setup), well-formed report. |
 | LBA-REQ-054 | The system shall assemble every committed benchmark receipt into a benchmark-type x plane coverage matrix (the Benchmark Observatory), so a fail-closed gate proves the suite-wide determinism ledger and coverage are correctly derived. | As the suite grows along its axes (benchmark type x plane x OS x hardware), one governed artifact must map what has been measured where, whether it reproduces, and what to measure next -- above the per-benchmark grid. | `benchmarkObservatory.mjs` folds the VI Analyzer + Mass Compile + PPL build + LUnit test receipts into a coverage matrix + determinism ledger + frontier; `validateObservatory` fails closed on a determinism violation, a matrix that contradicts the receipts, a forged verdict, or a tampered digest; the generated `docs/benchmarks/benchmark-observatory.md` is drift-gated. | Run `node experiments/benchmark-observatory/verify-benchmark-observatory.selftest.mjs` (8/8); gated by `benchmark-observatory`. Derived: 4 benchmark types x 5 planes, 2 cross-plane-proven, 0 violations, 13-cell frontier. |
-| LBA-REQ-055 | The system shall emit a machine-readable capture-status beacon for each LabVIEW-launch capture (capturing -> stopped/failed), so a fail-closed gate proves the rich stop payload (wroteToDisk, peak write throughput + its frame, per-disk breakdown) is correctly derived and an agent can await a human-in-the-loop step. | The reviewer/agentic flow has human-in-the-loop steps (run a VI, then Stop the capture); without a signal the agent guesses or re-asks. A capture-status beacon makes the human's Stop an awaited, machine-observable event that also carries a pointer straight to the evidence. | `captureStatus.mjs` derives the lifecycle beacon. The extension records the current Windows seat with ffmpeg `gdigrab` or the current Ubuntu Xorg seat with `x11grab` at 12 FPS; Ubuntu resolves the full desktop dimensions with `xdpyinfo`, requires `DISPLAY`, samples `/proc` CPU/RAM and disk throughput/utilization, and labels the record `LINUX` / `ffmpeg-x11grab`. | Run the capture-status self-test plus `node test/capture-platform.mjs`; gated by `handoff-capture-status` and `ubuntu-native-labview-capture`. Live Ubuntu review must retain real full-size non-blank launch frames before verdict. |
+| LBA-REQ-055 | The system shall emit a machine-readable capture-status beacon for each LabVIEW-launch capture (capturing -> stopped/failed), so a fail-closed gate proves the rich stop payload (wroteToDisk, peak write throughput + its frame, per-disk breakdown) is correctly derived and an agent can await a human-in-the-loop step. | The reviewer/agentic flow has human-in-the-loop steps (run a VI, then Stop the capture); without a signal the agent guesses or re-asks. A capture-status beacon makes the human's Stop an awaited, machine-observable event that also carries a pointer straight to the evidence. | `captureStatus.mjs` derives the lifecycle beacon. The extension records the current Windows seat with ffmpeg `gdigrab` or the current Ubuntu Xorg seat with `x11grab` at up to `labviewBenchmarkActor.captureMaxFps` (default 12; LBA-REQ-112); Ubuntu resolves the full desktop dimensions with `xdpyinfo`, requires `DISPLAY`, samples `/proc` CPU/RAM and disk throughput/utilization, and labels the record `LINUX` / `ffmpeg-x11grab`. | Run the capture-status self-test plus `node test/capture-platform.mjs`; gated by `handoff-capture-status` and `ubuntu-native-labview-capture`. Live Ubuntu review must retain real full-size non-blank launch frames before verdict. |
 | LBA-REQ-056 | The system shall surface an agent's request for a human step as an in-VM VS Code notification whose "Mark step done" / "Skip" actions emit a machine-readable op-done beacon, so a fail-closed gate proves the request/answer payloads are correctly derived and the agent can await a human-in-the-loop step it initiated. | The capture-status beacon (LBA-REQ-055) let the agent AWAIT a human step; the agent's own ASK ("run this VI", "activate LabVIEW") was invisible except via chat, so it re-asked. Making the ask a first-class, in-VM, machine-observable event (a reusable human-step barrier) lets the agent request a manual step and resume when the human answers. | `handoffRequest.mjs` derives `agent-request@1` + `op-done@1` (validated fail-closed) + `selectPendingRequest` (newest unanswered); the extension watches `handoff/requests/` and surfaces the ask as a notification with "Mark step done" (optional note) / "Skip" -- also palette commands -- writing `handoff/done/<id>.json`; `reviewer-workstation/request-step.sh` drops the request + polls the answer ONCE. | Run `node experiments/handoff-beacon/handoffRequest.selftest.mjs` (5/5); gated by `handoff-request`. Live: the agent asked the human in the reviewer VM + resumed on the op-done beacon. |
 | LBA-REQ-057 | The system shall emit a signed reviewer visual verdict (`reviewer-verdict@1` mapping to `acg-human-signoff-v1`) for an extension release candidate, so a fail-closed gate proves the human's PASS/FAIL of the built candidate is Ed25519-signed by an enrolled reviewer and gates the release alongside the plane agreement. | The reviewer VM exists for the human's VISUAL PASS/FAIL of a candidate; that verdict was informal (chat / a hand-edited signoff). Making it a signed, candidate-bound artifact turns the human gate into a governed, verifiable release input, signable IN the actual Windows or Ubuntu reviewer VM without OIDC. | `reviewerVerdict.mjs` binds verdict/signature to one station; Codespaces minting is disabled until independent identity import exists. Ubuntu staging rejects unresolved Code wrappers, requires the actual product stopped, binds checkout/target/KPI/inventories/VM identity, verifies exact governed lbabus version/selfcheck/capabilities, and installs a freshly rehashed private VSIX copy before staging target/marker. Verdict rendering requires active-version equality and re-detects VM identity. Publication still requires verified approval, machine gate composition, scoped enrollment, and CI counter-signing. | Run `node experiments/handoff-beacon/reviewerVerdict.selftest.mjs` and `node reviewer-workstation/stage-ubuntu-vsix.selftest.mjs`; gated by `handoff-verdict` and `ubuntu-reviewer-candidate-staging`. Live evidence is rendered and signed inside the named reviewer station. |
 | LBA-REQ-058 | The system shall announce a signed reviewer verdict on the `lbabus` coordination bus with a semantic message type (pass -> RESOLVED, changes -> REFINE, fail -> BLOCKED) carrying the full signed verdict, so a fail-closed gate proves the announcement is correctly derived and remote actors see the human's PASS/FAIL. | The reviewer's signed verdict (LBA-REQ-057) stayed local; the `lbabus` bus is how the planes coordinate, so a remote actor could not see that a human reviewed + PASSED a candidate. Announcing it makes the verdict a coordination event. | `buildVerdictBusPost` derives the semantic `lbabus` post (type/task/ref/priority) from a signed verdict record; the extension posts it from the VM after signing (best-effort) + the release CI posts it after `verify-visual-review`; the full signed verdict JSON is the message body. | Run `node experiments/handoff-beacon/reviewerVerdict.selftest.mjs` (7/7); gated by `handoff-verdict`. Live: the ext 0.5.0 PASS verdict maps to a RESOLVED post on the extension-release-0.5.0 task. |
@@ -130,11 +138,22 @@ progressively.
 | LBA-REQ-100 | The system shall reduce a complete signed cross-plane autonomous actor response set of at least three distinct actors to one fail-closed candidate-bound consume decision. | The live N=3 proof required manual request/result correlation and decision assembly, so a missing, duplicated, forged, wrong-task, wrong-answer, or candidate-drifted response could be mishandled outside the actor protocol. | `autonomousN3Controller.mjs` builds one signed actor-bound request per roster entry and revalidates every requester envelope, actor signature, task, plane, exact candidate, unique response, `SUCCESS`, and fixed known answer before emitting `autonomous-n3-decision@1` with `consume:true`. | `node experiments/mesh-fulfillment/autonomousN3Controller.selftest.mjs` proves the complete N=3 path across ten cases; `lba actor-n3-decide` emits the same decision from explicit dispatch/response/key/sealed-descriptor files; gated by `mesh-autonomous-n3-controller`. |
 | LBA-REQ-101 | The system shall expose the lifecycle and ordered evidence of a local active LabVIEW capture through a pathless, read-only MCP resource contract. | ProjectBuddy #250 needs timely frame/event reads while LBA capture remains active, but the separate stdio MCP server cannot access the extension process's in-memory `activeCapture` and host-specific storage paths are not a stable consumer interface. | `active-capture-session@1` assigns an opaque UUID and lifecycle (`capturing`, `finalizing`, `stopped`, `failed`) to each run. `resources/list` exposes only bounded metadata/session URIs; `resources/read` returns a session/batch or an explicitly requested frame resource. Batches preserve frame/sample sequence and capture timestamps, mark gaps/partial writes, enforce a per-frame size bound, and never expose absolute paths or frame bytes by default. Reads never mutate capture. | `test/active-capture-mcp.mjs` exercises fake Global Storage roots and spawned stdio MCP for pathless discovery, lifecycle, ordered batch cursors, explicit frame resources, and fail-closed malformed/partial/path-traversal cases; gated in `npm test`. |
 
-| LBA-REQ-102 | The system shall record an explicitly requested Windows desktop workload at a bounded operator-selected cadence without locating or launching LabVIEW. | A standalone synthetic UI live proof must not depend on NI activation or inherit an unreviewable 12-fps inference queue. | A separate Capture Desktop command records `desktop-capture` with an integer interval of 1 through 120 seconds (default 60), emits the existing pathless lifecycle/resources, and uses the existing stop/finalization path; Capture LabVIEW Launch retains its 12-fps behavior. | Host-free activation, argument, cadence, and lifecycle fixtures in `npm test`; Windows desktop execution remains a separate live-proof gate. |
+| LBA-REQ-102 | The system shall record an explicitly requested Windows desktop workload at a bounded operator-selected cadence without locating or launching LabVIEW. | A standalone synthetic UI live proof must not depend on NI activation or inherit an unreviewable 12-fps inference queue. | A separate Capture Desktop command records `desktop-capture` with an integer interval of 1 through 120 seconds (default 60), emits the existing pathless lifecycle/resources, and uses the existing stop/finalization path; Capture LabVIEW Launch retains its own rate (up to `captureMaxFps`, LBA-REQ-112). | Host-free activation, argument, cadence, and lifecycle fixtures in `npm test`; Windows desktop execution remains a separate live-proof gate. |
 | LBA-REQ-103 | The system shall publish the repository wiki as an Obsidian vault generated from `docs/` by the shared repo-standards-review generator, in which every requirement page links its test. | The operator could not open the wiki in Obsidian (1.5.2 Marketplace rejection, #64), and hand-maintained pages drift from the governed sources, so the wiki is derived from `docs/`; the ecosystem wiki standard and its registry export need the one shared generator. | `.repo-standards-review/wiki_generate.py` under `.wiki-generator.json` passes with no problem and writes one page per RTM requirement and per test-plan item, every requirement page lists its `TestID`, two runs are byte-identical, `.obsidian/app.json` and the open-in-Obsidian how-to are present, no aliased wikilink remains outside code in the generated wiki, `--out` refuses the member root, its parent and an unrelated non-empty directory, and three negative controls fail closed; after publishing, `--check` finds no drift in a fresh wiki clone. | The `wiki-vault` gate in `verify-local-gates` (T-103); the `wiki-publish` workflow verifies the published wiki with `--check`. |
 | LBA-REQ-104 | The system shall verify a fork's wiki-submission issue against upstream's own test definitions, treating fork content strictly as data, and label it attested or not-attested, with a partner allow-list, held outside the repository, that rejects everything while unset or empty. | Only evidence that upstream re-verified without running fork code may be called attested (#112). | `scripts/wiki_submission.py` rejects an unlisted submitter first, then oversize, malformed, tampered, traversing or unknown-test submissions, and accepts a matching one, in offline fixtures; an unset or garbage allow-list rejects all, and a canary login never appears in any output or in the tree. | `node test/wiki-submission.mjs` (T-104). |
 | LBA-REQ-105 | The system shall correlate a local capture's GPU samples, agent cues and screen frames on the capture's own time base and export the frames between two markers as a local clip, returning only metadata over MCP. | A local model needs the GPU load, its own cues and the screen between two instants on one clock, without screen pixels leaving the machine (#134). | GPU samples are taken from the nvidia-smi timestamp column at the existing cadence, or recorded unavailable with a reason; `add_capture_marker` and automatic GPU cues reuse the user-click nearest-frame grab; `export_capture_clip` and the Export Clip command write an H.264 MP4 and a receipt inside the capture. | Host-free parser, cue, clip-plan, CLI, MCP and viewer fixtures in `npm test`; a real nvidia-smi parse and a real ffmpeg clip are recorded on the PR. |
 | LBA-REQ-106 | The system shall run one local-model loop without an editor: record a desktop or test-source capture in the extension's format with CPU/RAM and GPU samples, send a prompt to a local Ollama model through the MCP bridge, mark prompt sent, first token, response done and the GPU edges, export a clip around them, and print one metadata-only receipt. | The operator needs to see what a local model does to the GPU and the screen in one command on the machine that holds the screen, Windows first, without VS Code (#134 slice 4). | `node out/mcp/localModelLoop.js` writes `run-<uuid>/capture.json` with the extension's frames, samples and markers, three loop cues and the automatic GPU cues, `clips/clip-<from>-<to>.mp4` from the earliest of prompt sent and the first GPU cue minus 1 s to response done plus 1 s, and one JSON receipt; each prerequisite failure has its own message and exit code. | Host-free argument, planning, Ollama-stream, cue-order and receipt fixtures in `npm test`; a real run with a local Ollama, nvidia-smi and ffmpeg is recorded on the PR. |
+| LBA-REQ-107 | The system shall order a capture's frames by the number in `frame-<n>.png`, never by the file name. | ffmpeg's `frame-%05d.png` is a minimum width, so frame 100,000 (8,333.25 s at 12 fps) is `frame-100000.png`; a text sort puts it before `frame-99998.png` and gives every later frame the wrong index and earlier frames negative `tMs` (#1). | A capture folder holding `frame-99998.png` to `frame-100001.png` assembles in that order with `index` 0 to 3 and rising `tMs`; other names are skipped and equal numbers fall back to the name. | Test (T-107) |
+| LBA-REQ-108 | The extension shall write every capture's run folder under the configured capture storage root and refuse to start a capture when that root is missing, not writable or short of free space. | The operator records to a drive he chooses (for example a USB drive at `D:`) instead of the extension's global storage on the system drive, and a long capture can fill a drive, so the check runs before LabVIEW, ffmpeg or the sampler start (#3). | `labviewBenchmarkActor.captureStorageRoot` (absolute; empty keeps the global storage) receives `captures/run-<uuid>/`, and the correlator, clip export and MCP capture tools read the same folder; a missing configured root (never created), a file, an unwritable folder or less free space than `labviewBenchmarkActor.captureMinFreeGiB` (default 50) refuses the capture with the path and both numbers, leaving no run folder and starting no process. | Test (T-108) |
+| LBA-REQ-109 | The extension shall stream every desktop and LabVIEW-launch capture through a fixed-size RAM ring before its frames reach the capture storage root, keeping every frame's time (LBA-REQ-117) even when the drive falls behind. | Frames are produced at the rate the host ingests, up to `captureMaxFps` (default 12, LBA-REQ-112), whatever the drive does; a USB drive that stalls for a moment must cost ring space, not frames or timing, and the mprr zero-copy ring (ADR-0005) is the store that absorbs it before the TDMS drain of #3. | ffmpeg pipes PNG frames into one preallocated `labviewBenchmarkActor.captureRingMiB` ring (default 256, admitted only when free RAM is at least twice the ring); each frame is stamped with its time (LBA-REQ-117) and its arrival tick and written from the ring to its file, which keeps that time as its mtime; a frame that does not fit is kept as a short packet in `frames.jsonl` with no file; each packet reaches `frames.jsonl` as soon as its frame is written or deferred, with a bounded number waiting in RAM; stop waits for the recorder to close and for the drain, writes `ring.json`, and fails when the drive, the stream or the recorder did. | Test (T-109) |
+| LBA-REQ-110 | The extension shall write the first frame of each second of every desktop and LabVIEW-launch capture from the RAM ring into a TDMS image series in the run folder, in the wei05 layout, without ever slowing the ring or the PNG capture. | The operator reviews captures as TDMS in Measurement Data Viewer (`wovalab.tdms-viewer`), and converting after the capture with wei05 `build` doubles the work and the wait (#3 slice 3). | With `labviewBenchmarkActor.captureTdms` on (default), a worker thread writes each stream's `images-00001.tdms` and `.tdms_index`, whose image segments and their index entries are byte for byte what wei05 `build` writes (LBA-REQ-111), and its `index.json` in the wei05 layout that `pull` reads; admission keeps 256 MiB of RAM for it; a busy worker skips frames instead of holding the ring; low space, an unsupported PNG or a dead worker stops TDMS with a warning and the capture goes on, and a dead worker's series are recovered from their journals; stop writes `tdms.json` and names the split to open in Measurement Data Viewer. | Test (T-110) |
+| LBA-REQ-111 | The extension shall separate the frames of every desktop and LabVIEW-launch capture into streams by PNG format and announce each stream with a short header before its first frame, in `frames.jsonl` and at the start of every TDMS split of that stream. | A capture can change resolution while it runs, and a viewer that depends on the resolution for display must know it before it reads an image (#3, operator steer). | Size, bit depth, colour type and interlace each start a new stream and a format seen before rejoins its stream; `frames.jsonl` holds each stream's header before its first packet and `ring.json` counts each stream; each stream has its own TDMS series in `tdms/stream-<n>-<W>x<H>/`, and every split starts with a metadata-only segment setting `Stream`, `Width`, `Height`, `PixelFormat` and `SourceFormat` on group `Images`, followed by image segments byte for byte as wei05 `build` writes them; the Output channel names each stream's split. | Test (T-111) |
+| LBA-REQ-112 | The extension shall take as many frames of a LabVIEW-launch capture as the host ingests, up to the maximum frame rate set in `labviewBenchmarkActor.captureMaxFps`, and write no copy of a frame to reach that rate. | A fixed 12 fps made ffmpeg pad a slow host's capture with copies of frames, which cost the ring, the drive and TDMS without adding information, and gave the operator no way to keep the capture from starving the workload it measures (#8, operator steer). | `captureMaxFps` is a number of at least 1 with no upper limit (default 12; fractions such as 12.5 and 1.3 allowed), and any other value is refused before a run folder or process exists; ffmpeg grabs at `-framerate <maximum>` and writes only the frames it grabbed (`-fps_mode passthrough` from ffmpeg 5.1, `-vsync passthrough` before or when the version is unknown), for Capture Desktop as well; GNOME Wayland records at the maximum rounded up, and Stop keeps at most one of its frames in each 1/maximum slot, with no copy and no resampling, each timed by its own timestamp in the recording; `capture-meta.json` and `capture.json` record the maximum, and the Output channel names it, the passthrough option and the rate achieved. | Test (T-112) |
+| LBA-REQ-113 | The extension shall record, in every GPU sample of a capture, each NVIDIA GPU's dedicated memory in use with the card's dedicated memory total and the card's temperature as the NVIDIA driver reports it, and say which of them a GPU or its driver did not give. | The operator reviews what a workload does to the GPU: how much of the card's own memory it fills and how hot the card runs, as the driver reports them; memory used without the total cannot show how full the card is, and the memory temperature is not what he asked for (#9, operator steer). | Each one-shot nvidia-smi sample asks for `temperature.gpu` and `memory.total` after `utilization.gpu`, `memory.used` and `power.draw` (never `temperature.memory`); `[N/A]` stays null, and at Stop each GPU in `gpu.json` lists in `neverReported` the sampled fields it never gave a number for; when nvidia-smi rejects a field of the full query (its `is not a valid field to query` line or exit code 2) but answers the base one, every later sample asks the base query and `queryFallback` names `temperature.gpu`, `memory.total` and nvidia-smi's reason, which `capture.json` and the Output channel carry, while any other failure is one failed sample and the next sample asks the full query again; the frame correlator shows each GPU's dedicated memory with the total in its label and the share beside the value, and the temperature in °C as its own curve, saying "not reported by this GPU" or "not sampled" instead of a number, judged from all of the GPU's samples, not only those nearest the frames. | Test (T-113) |
+| LBA-REQ-114 | The extension shall add a frame-correlator marker only when the user asks for one, at the frame under the reference line, with the label the user typed. | A click on the timeline put a marker where the pointer was, with no label, and the field's double-click wrote two in 1.6.7; the person reviewing a capture places a marker on purpose and names it (#10). | The **Add marker** button, Enter in the label field, and M while the field does not have focus each add one `user-marker` at the reference-line frame, with that frame's `tMs` and image; the label is trimmed and at most 80 characters (the `validateMarkerLabel` check that agent cues use), a longer one is refused, and the field shows the characters left and clears after each marker; the host answers each add, and a marker `capture.json` did not store (it could not be read or written, the label was refused, or it holds an exact twin) leaves the page, with its label back in an empty field and a message saying why; while the field has focus every key edits the field only; a click, drag or double-click on the timeline only moves the reference line; markers stored as `user-click` stay readable. | Test (T-114) |
+| LBA-REQ-115 | The extension shall let the user remove any marker of a capture, from the frame correlator with Undo or from a capture on disk, and let an agent remove one marker through MCP. | Nothing removed a marker: a stray click or a 1.6.7 double-click twin stayed in `capture.json` and in every clip, and an agent could not take back its own cue (#10). | The correlator lists every marker in time order (frame, time, kind, label, ×), twins as separate rows; a row or a pin selects its marker; ×, Delete and Backspace remove the selected marker at once and offer Undo; Undo and Ctrl+Z put back the latest removal first, with its id, label and place in `capture.json`, once the host has stored it again; an Undo the host could not store leaves the marker removed, says why and can be tried again; [ and ] go to the previous and next marker; the host removes the first stored marker with the same `id`, `kind`, `instantMs` and `frameIndex`, leaves `capture.json` unchanged when none matches, and names each removal and restore in the Output channel; **Remove Capture Markers…** lists the markers of the latest or a picked capture with exact twins preselected and removes the chosen ones in one write, or nothing when the markers changed while the pick was open; the MCP tool `remove_capture_marker` removes one marker by `id` or `markerIndex` and refuses an id that several markers have. | Test (T-115) |
+| LBA-REQ-116 | The extension shall tell the user and record in `capture-status.json` when a capture's frame source stops or stops delivering frames, with the reason, the time of the last frame and the frame count. | ffmpeg that exited during a capture was only named in the Output channel, so nobody waiting on the capture knew that it had stopped taking frames, and a recorder that stops sending frames without exiting said nothing at all (#17, upstream #146). | A recorder that exits before Stop is named with its exit code or signal and the last lines of its stderr in the Output channel and in one warning, `capture-status.json` gets `frameSource` with state `stopped`, the reason, `lastFrameAt` and `frames`, the recorder is not restarted and Stop assembles the frames it sent; on the ffmpeg ring path no frame for longer than the larger of 5 s and 10 frame periods marks the source `stalled` with one warning and an Output line, and the next frame marks it `running` again; while capturing, `frames` and `lastFrameAt` are rewritten at most once a second and only when they changed, never once per frame; GNOME Wayland reports only an exit. | Test (T-116) |
+| LBA-REQ-117 | The extension shall time each frame that ffmpeg records for a desktop or LabVIEW-launch capture by when ffmpeg grabbed it and, from the first grab time it cannot trust, by each frame's arrival for the rest of the capture, recording which clock it used and why. | A frame was timed when its PNG finished arriving on ffmpeg's stdout, behind ffmpeg's encode pipeline, so every frame, marker and frame-to-resource alignment was late by 0.35 to 0.9 s at a 12 fps maximum (the operator's 1.6.7 capture with a DETT trace: event → redraw p50 566.7 ms, p95 868.2 ms), while gdigrab and x11grab already stamp each frame with the wall clock when they grab it (#19). | When `<ffmpeg> -hide_banner -h filter=metadata` lists `direct`, ffmpeg runs in the run folder with `-copyts`, a metadata filter that lists each frame's grab time in `frame-grab-times.txt` and `-enc_time_base 1/1000000`, and each frame's packet `epochMs`, stream header, mtime, TDMS time and `capture.json` `tMs` follow that grab time; a grab time not listed when its frame arrives, not finite, equal to or earlier than the previous frame's, more than 50 ms after the wall clock or older than 60 s plus two frame periods times that frame and every later one by its arrival, with one Output line; `capture-meta.json` and `capture.json` `meta` record `frameClock` (`recorder`, `arrival`, or `recording` on GNOME Wayland) and, for `arrival`, the reason and the first frame; with a painted clock in the offline Windows Sandbox, frame time − painted time has p50 within ±20 ms and p95 of its absolute value at most 40 ms. | Test (T-117) |
 
 ---
 
@@ -932,8 +951,8 @@ progressively.
   the operator step). The surface is now FOLDED into the single extension MCP server binary:
   `scripts/stage-acg-mcp.mjs` bundles the grid-tools closure into `out/acg-mcp-bundle/` (shipped in the
   `.vsix`), and `src/mcp/runBenchmarkActorMcpServer.ts` dynamically imports it so the one shipped server's
-  `tools/list` publishes all 15 tools (6 core + 9 grid); the folded stdio surface is asserted by the
-  `mcp-server` test and `docs/mcp-tools.md` is gated to 15 tools. Authored under the `repo-standards-review`
+  `tools/list` publishes all 16 tools (7 core + 9 grid); the folded stdio surface is asserted by the
+  `mcp-server` test and `docs/mcp-tools.md` is gated to 16 tools. Authored under the `repo-standards-review`
   singular-requirement directive (one `shall`).
 
 ### LBA-REQ-030: Pull requests target develop
@@ -1749,10 +1768,11 @@ progressively.
   - The extension writes `capture-status.json` into the run dir at capture START and STOP (or
     FAILED on assembly error), best-effort (never perturbing the capture).
   - `Capture LabVIEW Launch` records the current Windows graphical seat with ffmpeg `gdigrab`
-    or the operator-visible Ubuntu desktop at 12 FPS. Xorg uses ffmpeg `x11grab` against the inherited
+    or the operator-visible Ubuntu desktop at up to `labviewBenchmarkActor.captureMaxFps` frames per
+    second (default 12; LBA-REQ-112). Xorg uses ffmpeg `x11grab` against the inherited
     active `DISPLAY`. Wayland keeps a persistent GJS/D-Bus client connected to GNOME Shell's native
     recorder, launches LabVIEW in the inherited visible session for operator interaction, finalizes the
-    video on Stop, then extracts 12-FPS PNG frames before assembly. It resolves the LabVIEW 2026 Linux
+    video on Stop, then extracts PNG frames at that maximum before assembly. It resolves the LabVIEW 2026 Linux
     executable, samples CPU/RAM/disk activity from `/proc`, and labels the assembled record `LINUX` with
     source `ffmpeg-x11grab` or `gnome-shell-screencast`.
   - `reviewer-workstation/await-handoff.sh` runs the guest poll ONCE and blocks until the
@@ -3199,7 +3219,8 @@ progressively.
   machine that holds the capture (#134).
 - Acceptance Criteria:
   - While a capture runs, a one-shot `nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used,power.draw`
-    is sampled at the existing cadence; the sample time is the `timestamp` column, not the arrival time.
+    is sampled at the existing cadence (LBA-REQ-113 adds `temperature.gpu` and `memory.total`); the sample
+    time is the `timestamp` column, not the arrival time.
     The index and name of every GPU are recorded once. Without nvidia-smi, or when no sample succeeds,
     the series is recorded unavailable with the reason, never as zeros. `[N/A]` values stay null.
   - The GPU series is persisted additively in `capture.json` (captures without it load unchanged),
@@ -3276,6 +3297,1047 @@ progressively.
 - Verification: `node test/local-model-loop.mjs` and `node test/local-model-loop-reference.mjs` (T-106,
   including a sentinel token grepped in every output and artifact of a full loop against a fake SSE server); a real loop with a local Ollama, nvidia-smi and
   ffmpeg on a LINUX workstation is recorded on the pull request. The Windows laptop run is to be proven.
+
+### LBA-REQ-107: Frames keep their numeric order past frame 99,999
+
+- Status: Proven
+- Area: Actor / run-result (capture frame order)
+- Statement: The system shall order a capture's frames by the number in `frame-<n>.png`, never by the file name.
+- Rationale: Captures name frames `frame-%05d.png`. ffmpeg treats the width as a minimum, so after
+  `frame-99999.png` (8,333.25 s at 12 fps) it writes `frame-100000.png`, and its image2 muxer has no wrap
+  option. A text sort puts `frame-100000.png` between `frame-10000.png` and `frame-10001.png`: in a
+  120,000-frame capture 110,000 frames get the wrong `index`, and the frames before the boundary get
+  negative `tMs` (#1).
+- Acceptance Criteria:
+  - `frameFilesInSequence` (src/captureAssemble.ts) keeps only `frame-<n>.png` names and orders them by n,
+    comparing digits without leading zeros so no length overflows; equal numbers fall back to the name.
+  - `assembleCaptureFromDir` and the Wayland finalize step (which gives each frame, in order, the time ffmpeg
+    listed for it) both use it.
+  - A capture folder holding `frame-99998.png` to `frame-100001.png` assembles in that order with `index`
+    0 to 3 and `tMs` 0, 1000, 2000, 3000.
+  - A Wayland finalize whose recording decodes to `frame-99998.png` to `frame-100001.png`, listed at 0, 0.1,
+    0.35 and 0.4 s, gives them those modification times in that order.
+- Verification: `node test/extension-activation.mjs` (T-107). With the text sort restored, the same test
+  fails with `frame-100000.png@0, frame-100001.png@1000, frame-99998.png@-2000, frame-99999.png@-1000`,
+  and with the text sort restored in the Wayland finalize step frames 99,998 to 100,001 come out at
+  `0.0, 50.0, -350.0, -250.0` ms after the first instead of 0, 100, 350 and 400 ms.
+
+### LBA-REQ-108: Captures go to a configured drive that is checked first
+
+- Status: Proven
+- Area: Actor / run-result (capture storage)
+- Statement: The extension shall write every capture's run folder under the configured capture storage root and refuse to start a capture when that root is missing, not writable or short of free space.
+- Rationale: Allocated from LBA-SYS-REQ-001 and LBA-SYS-REQ-002 of the [SyRS](./syrs.md).
+  Captures have been written under the extension's global storage, which is on the system
+  drive. The operator records to a drive he chooses (#3 slice 1; the RAM ring and TDMS drain of
+  the later #3 slices write to the same root). A drive that is unplugged, read-only or nearly full has to
+  be reported before LabVIEW, ffmpeg or the resource sampler start, not discovered when frames stop.
+- Acceptance Criteria:
+  - `labviewBenchmarkActor.captureStorageRoot` is an absolute path; empty keeps today's
+    `<globalStorage>/captures`, and a bare drive such as `D:` means that drive's root. A relative path, or a
+    value that is not text (such as `null`), is refused with the setting's name, so a malformed setting never
+    sends captures to the system drive; the MCP capture tools then get no capture root. On Windows the root
+    must name its drive (`D:\lba-captures`) or a share (`\\server\share\lba-captures`): a rooted path without
+    one (`\lba-captures`) is refused, because it would follow the current drive. These rules follow the
+    host's real path rules.
+  - Each run folder is `<root>/captures/run-<uuid>/` (the mprr VM capture uses `mprr-<ms>/` beside it).
+    Open Benchmark Frame Correlator, Export Clip Between Markers and the MCP capture tools
+    (`LBA_CAPTURE_ROOT`) read the same `captures` folder.
+  - Before LabVIEW is resolved or any process starts (the mprr runner included),
+    `preflightCaptureStorage` (src/captureStorage.ts) refuses when the configured root does not exist (it
+    is never created, so an unplugged drive is reported), is not a directory, cannot take a new file (a file
+    is created and removed, because `access(W_OK)` ignores Windows ACLs), or has fewer free bytes (`statfs`
+    `bavail × bsize`) than `labviewBenchmarkActor.captureMinFreeGiB` × 2^30 (default 50). Only `ENOENT` counts
+    as missing: any other failure to read the root (such as `EACCES`) is reported as "cannot be checked" with
+    its code. 0 turns only the space check off: the free space is then read for the log if the drive can
+    report it, and a drive that cannot is still admitted. The error names the path and both numbers, no run
+    folder is created and no process starts.
+  - The default global storage is still created on first use, as before.
+- Verification: `node test/extension-activation.mjs` and `node test/mcp-server.mjs` (T-108). Fifteen
+  mutants each fail a check: ignoring the setting, skipping the space check, creating a missing configured
+  root, writing the run folder to global storage, reading the latest clip from global storage, dropping the
+  guard from Capture Desktop, moving the guard after LabVIEW is resolved, reading a non-text setting as
+  empty, requiring the free-space query when the minimum is 0, reading every failed `stat` as missing,
+  reporting an unreadable root as missing, accepting a Windows root without a drive, dropping the guard
+  from the mprr capture, starting the mprr runner after a refusal, and writing the mprr trend to global
+  storage.
+
+### LBA-REQ-109: Captures stream through a RAM ring before the drive
+
+- Status: Proven
+- Area: Actor / run-result (capture storage)
+- Statement: The extension shall stream every desktop and LabVIEW-launch capture through a fixed-size RAM ring before its frames reach the capture storage root, keeping every frame's time (LBA-REQ-117) even when the drive falls behind.
+- Rationale: Allocated from LBA-SYS-REQ-003 and LBA-SYS-REQ-004 of the [SyRS](./syrs.md).
+  ffmpeg wrote each frame straight to the drive, so a drive that stalls (a USB drive at `D:`,
+  antivirus, a full write cache) stalled ffmpeg and the frame times with it. The mprr design (ADR-0005,
+  `experiments/mprr-ring`) puts frames in RAM first: one ring of long packets holds the bytes, and a short
+  packet per frame holds its index and time, so timing survives even when bytes cannot. This is #3 slice 2;
+  slice 3 drains the same ring into TDMS. The mprr contract pinned by ADR-0086 governs the `capture.json`
+  record and its dual-packet receipt; its ring constants and 24-byte binary short packet belong to mprr's
+  timing ring, not to this one, which `captureRingMiB` and the RAM check size and whose short packets are
+  JSON lines.
+- Acceptance Criteria:
+  - Capture Desktop and Capture LabVIEW Launch (Windows and X11) run ffmpeg with
+    `-f image2pipe -c:v png pipe:1` (`ffmpegPipeCaptureArgsForPlatform`, src/capturePlatform.ts), so frames
+    arrive on its stdout; its stderr is read too, so it cannot fill and stall ffmpeg. The GNOME Wayland
+    screencast path is unchanged.
+  - `labviewBenchmarkActor.captureRingMiB` (whole MiB, 16 through 8192, default 256) sizes one buffer,
+    allocated and zero-filled when the capture starts. After the storage check of LBA-REQ-108 and before
+    LabVIEW or any process starts, the capture is refused with both numbers when `os.freemem()` is less than
+    twice the ring (the ring plus the same again as headroom), or when the setting is out of range; no run
+    folder is created and no process starts.
+  - `PngStreamSplitter` cuts the stream into frames by walking PNG chunk lengths to `IEND`, whatever the
+    read sizes, so an `IEND` inside another chunk's data does not end a frame. A stream that stops being PNG
+    (a bad signature or chunk length) stops the ring taking frames: the whole frames before the bad bytes,
+    even in the same read, are kept and written, and stop fails with the number of frames taken.
+  - Each frame is copied once into the ring and gets a short packet: `frameIndex`, `file`
+    (`frame-%05d.png`), `timingTicks64` (100 ns ticks of a monotonic clock at the arrival of the frame's
+    last byte, which orders the frames and times the drain) and `epochMs` (the frame's time: when ffmpeg
+    grabbed it, per LBA-REQ-117, or else its arrival on that clock, anchored to the wall clock at start). A
+    stream's header carries its first frame's time as `firstEpochMs`.
+  - A drain writes the oldest frame from the ring (a view; one more copy only when the frame wraps the end
+    of the ring) to `<file>.tmp`, sets its mtime to `epochMs` and renames it, so frame assembly reads each
+    frame's time from its file. The frame's ring bytes are released only after that write succeeds. A wrap copy that
+    finds no RAM fails the drain like a failed write: it is reported once, and Stop says why and how many frames
+    held in RAM were not written.
+  - A frame that does not fit in the free part of the ring is deferred: its bytes are dropped, its short
+    packet stays in `frames.jsonl` with `"file": null, "deferred": "ring-full"`, and numbering goes on, so
+    the gap is ordered by LBA-REQ-107. Assembly keeps every frame after the gap at its time, and a
+    clip across the gap shows the frame before it until the next frame's time.
+  - `capture.json` still lists one frame per PNG, with `index` its position, but its dual-packet receipt
+    (`dualPacket`) covers every short packet in `frames.jsonl`, in frame order: a frame whose packet has
+    `"file": null` is a `missing-long-payload`, so the receipt says `authoritative: false` and
+    `degraded-long-deferred` instead of claiming every frame arrived.
+  - Each short packet is appended to `frames.jsonl` in frame order as soon as its frame is written or
+    deferred, so the file grows during the capture and RAM holds only the packets that wait behind a frame
+    still being written. At most `captureMetadataBudget` packets (one per 4 KiB of ring, at least 16384)
+    may wait, counting those in an append to `frames.jsonl` that has not completed; when the drive falls that far behind, the ring stops taking frames, the frames already in RAM
+    are still written, and stop fails saying so.
+  - Stop asks the recorder to quit and waits for it to close, so every byte it wrote to its stdout is in the
+    ring. A recorder still open after 4 s is killed, and after 4 s more killed with `SIGKILL`; one still open
+    after that fails stop, after the frames already in the ring are written, saying the last frames may be
+    missing. A recorder that Stop had to kill fails stop the same way, saying the frames it had not sent yet
+    are missing. An ffmpeg that ends any other way but by quitting with exit code 0 when asked (a nonzero exit
+    code or a signal after Stop asked) fails stop too, with its exit code or signal; for ffmpeg both
+    failures give the last lines of its stderr. A recorder that exited before Stop was reported when it
+    exited, and Stop assembles the frames it sent (LBA-REQ-116). When the ring fails too, stop names both causes. Output that
+    ends inside a frame, with bytes after the last whole PNG when the recorder has closed, fails stop as well,
+    naming those bytes and that frame's number, so a cut-off last frame is never assembled as a whole capture;
+    a stream the ring has already refused names only that refusal.
+  - Stop then waits until the drain has written every frame in the ring, finishes `frames.jsonl` (one short
+    packet per frame) and writes `ring.json` (schema `labview-benchmark-actor/capture-ring@1`, ring size, peak
+    use, frames received, written, deferred and lost, bytes written, truncated tail bytes, drain MB/s and the
+    slowest frame write). A drive write that fails is shown once while capturing, and stop fails with the
+    number of frames written and the number left in RAM.
+- Verification: `node test/extension-activation.mjs`, `node test/branch-coverage.mjs` and
+  `node experiments/mprr-capture-ring/verify-launch-capture.mjs` (T-109). Thirty-six mutants each fail a check: releasing
+  a frame's bytes before its write, not rolling back a deferred frame, not stamping the mtime, stopping
+  without waiting for the drain, not copying the wrapped part of a frame, skipping the RAM admission, not
+  finishing the ring at stop, leaving ffmpeg writing files, dropping the frames before a bad byte, letting a
+  bad stream stop the drain, writing `frames.jsonl` only at stop, dropping the metadata budget, not waiting
+  after a kill, never sending `SIGKILL`, stopping without waiting for the recorder to close, not counting an
+  append under way, ignoring ffmpeg's exit, dropping its stderr, letting a recorder that Stop killed pass,
+  reporting that kill as an exit in `recorderExitFailure` or in Stop, dropping a killed ffmpeg's stderr,
+  checking the GNOME Shell recorder's exit code, letting output that ends inside a frame pass, also reporting
+  a stream refused inside a frame as cut off, naming the frame before the cut one,
+  assembling only the frames before a gap, timing a clip by the frame rate instead of the frames' times, and,
+  in the dual-packet receipt, leaving out the frames without a PNG, reading none from `frames.jsonl`,
+  counting written frames or frame 0 from it, numbering by frame number instead of position, not sorting,
+  and counting a frame twice or as both written and missing.
+
+### LBA-REQ-110: Captures write one frame per second as TDMS for Measurement Data Viewer
+
+- Status: Proven
+- Area: Actor / run-result (capture storage)
+- Statement: The extension shall write the first frame of each second of every desktop and LabVIEW-launch capture from the RAM ring into a TDMS image series in the run folder, in the wei05 layout, without ever slowing the ring or the PNG capture.
+- Rationale: Allocated from LBA-SYS-REQ-004, LBA-SYS-REQ-005, LBA-SYS-REQ-006 and LBA-SYS-REQ-008 of
+  the [SyRS](./syrs.md). The operator reviews captures as TDMS in Measurement Data Viewer (VS Code extension
+  `wovalab.tdms-viewer`, 0.6.0), the canonical human review tool for wei05 TDMS. wei05 `build` could only
+  convert a capture after it ended; this is #3 slice 3, which drains the slice-2 RAM ring into TDMS while the
+  capture runs, on the drive set by LBA-REQ-108. A frame is stored uncompressed at 4 bytes per pixel
+  (49,766,570 bytes per segment at 5760x2160, about 180 GB per hour at one frame per second), and decoding one
+  takes a noticeable time (about 176 ms for a synthetic 5760x2160 RGBA frame), so the work runs on a worker
+  thread and is dropped, not queued, when it falls behind. Frames reach TDMS from RAM: the ring holds every
+  frame until its PNG is written, and only the selected frame is copied once more for the worker.
+- Acceptance Criteria:
+  - `labviewBenchmarkActor.captureTdms` (boolean, default true) turns TDMS on for Capture Desktop and Capture
+    LabVIEW Launch on Windows and X11; GNOME Wayland recordings have no ring and no TDMS. When it is on, the
+    RAM admission of LBA-REQ-109 also keeps 256 MiB (`TDMS_RAM_RESERVE_BYTES`) for the worker's decoded frame
+    and its queued PNG copies, and the refusal names that reserve and the setting that turns it off. The
+    frames on their way to the worker never need more than that reserve (`tdmsFrameRamBytes`: two PNG copies,
+    the inflated rows, the XRGB words unless the frame is RGBA, and one read-back chunk): a frame that would
+    pass it is skipped and counted, and a frame that alone needs more stops TDMS (`TDMS_RAM`).
+  - After the ring has written a frame's PNG, `CaptureTdmsSink` keeps it when it is the first frame of a new
+    second of `epochMs` (wei05 FrameSelector) and copies its bytes for the worker (`src/tdmsWorker.ts`). A
+    selected frame whose bytes cannot be copied (no RAM for the copy) or posted to the worker is counted as not
+    written, frees its place among those waiting and its share of the reserve, and stops TDMS (`TDMS_OFFER`);
+    the ring never sees the failure. At
+    most `TDMS_MAX_IN_FLIGHT` (2) frames wait for the worker; a frame chosen while it is busy is counted as
+    skipped and the next frame of the same second is tried. The ring releases its bytes as before, so TDMS
+    never holds a ring slot. While the bytes that wait for the drive fill at least `TDMS_BACKLOG_LIMIT` (25%)
+    of the ring, not counting the frame just written, the sink skips the frames offered and sets a flag it
+    shares with the worker. The ring has the sink check its backlog again as frames arrive and as each one
+    reaches the drive, so the flag follows the backlog between offered frames; finishing clears it for good.
+    While the flag is set, the worker waits, woken as soon as it clears and checking it again at least once a
+    second (`TDMS_BACKLOG_WAIT_MS`), before each write of at most 4 MiB (`TDMS_IO_CHUNK_BYTES`) and before each
+    fsync, so its drive traffic gives way to the PNG frames.
+  - The worker decodes 8-bit gray, gray with alpha, RGB and RGBA PNGs with standard compression and filters
+    and no interlace into XRGB words, and `TdmsSeriesWriter` appends each as one segment holding channel
+    `/'Images'/'Frame_<CaptureMs>'` (u32 values, property `NI_ChannelName`) to `images-00001.tdms` and its
+    `.tdms_index` in the frame's stream folder under `tdms/` (LBA-REQ-111), byte for byte as wei05 `build`
+    writes them (wei05 is private, so `test/fixtures/tdms/wei05-golden` keeps what `build` wrote for synthetic
+    frames), and rolls over to the next split before one would pass 4,294,967,295 bytes. A frame that would
+    pass that cap in a split of its own (with the stream header, LBA-REQ-111) is refused before a split is
+    opened or rolled over, naming its size and the cap. The stream's
+    `index.json` lists each frame's capture time, split, byte offset,
+    length, width, height, PNG and pixel SHA-256 and each split's size and SHA-256, as wei05 `pull` reads it.
+  - Before each frame, the writer refuses one that would leave less free space than
+    `labviewBenchmarkActor.captureMinFreeGiB`, counting the segment, its index entry, the frame's journal line
+    and, for a split about to open, the stream header in both files. The journal line that closes a split and
+    the `index.json` written at finish come out of that reserve. A frame that waited for the PNG frames before
+    a write chunk or an fsync has the free space checked again against what it has left to write, since the PNG
+    frames may have used the drive meanwhile, and is rolled back as `TDMS_LOW_SPACE` when that no longer fits.
+    Just before its journal line is written, every frame has the free space checked once more against that
+    line, as the fsyncs and the read-back can take long enough for the PNG frames to use the space it was
+    checked against, and is cut back as `TDMS_LOW_SPACE` when the line no longer fits. A frame counts only after the segment and its index entry are
+    fsynced and its pixels are read back and match their SHA-256 (a mismatch is `TDMS_VERIFY`). A write, fsync
+    or read-back that fails truncates both files back to the last whole segment, trying each file on its own.
+    A split that cannot be cut back is torn: it takes no more frames, it and its frames stay out of
+    `index.json`, it is removed at finish, and the next split takes its number. A split with no frames is
+    removed. The read-back uses a chunk allocated for that frame, so a writer holds no buffer between frames,
+    and waits for the PNG frames before each chunk it reads, as it does before each write chunk and before the
+    frame's journal line. A split header that cannot be written closes and removes both new files, each step
+    tried on its own, and the error names every step that failed too. The writer creates each split, its
+    `.tdms_index` and the journal itself, exclusively: a file or a link already at one of those names fails
+    the frame (`EEXIST`), is never written through, truncated or removed, and only files the writer created
+    are removed. A writer that met such a file before it journaled a frame publishes nothing: its finish
+    fails without writing `index.json`, naming the file, so a series already in the folder keeps its
+    `index.json` or its journal. A series folder that already holds a file or a link at `index.json` (another
+    series was published there) is refused when its writer is made (`TDMS_VERIFY`), before any file is created
+    in it: no frame goes into it and it is left as it is, since a journal written beside that `index.json` would
+    have recovery rebuild a series in its place, and a writer that committed no frame would leave Stop and
+    recovery to report that series as this one's. A folder at `index.json` holds no series and is not refused:
+    the frames are journaled, and finish, which cannot rename `index.json` over a folder (`EISDIR` or
+    `EPERM`), fails with the journal kept, so the series is reported unpublished. A writer that committed no frame for another reason (its first frame failed
+    the split cap or the free-space check before any file was opened, or its journal line could not be written
+    whole, or it was given none) writes no `index.json` either: its finish returns an empty series, so it
+    neither replaces another series' `index.json` nor hides that series' journal from recovery, and removes
+    a journal it created, which holds no whole line.
+    A split with frames that closes is recorded even when closing it or its index fails, since each of its
+    frames was fsynced and read back: both files are closed on their own, a rollover whose close fails
+    refuses the frame that rolled over (TDMS stops), and a close that fails at finish is reported, saying
+    that the split stays in `index.json` because its frames were synced and read back. A split left out
+    (torn, or holding no frame) whose close fails is reported the same way, saying that the split is left
+    out, and a torn split whose close fails refuses the next frame, as a rollover does; each refusal names the
+    series folder, as every stream's splits have the same names, and the Output channel prints each report as
+    the writer words it.
+  - Once a frame counts, the writer appends its `index.json` entry and the lengths of both files as a line of
+    `index.journal.jsonl` in the series folder, and a frame whose line cannot be written is rolled back like a
+    failed write; a split that closes adds its `index.json` entry. Finish writes `index.json`, then removes the
+    journal. Just before `index.json` is renamed into place, finish checks with `lstat` that each split it lists
+    and that split's `.tdms_index` are still the files the writer created (the device and inode each had then):
+    a split or index moved, removed or replaced since, a closed split after rollover included, fails finish
+    (`TDMS_VERIFY`, naming the file) without writing `index.json`, and the journal stays, so the series is
+    listed unpublished and recovery decides what it holds. `index.json` is always written whole to a new file created in the series folder (never through a
+    link), synced and renamed over `index.json`, so an `index.json` that is a hard or symbolic link is replaced
+    and the file it names is never written, and a write that fails leaves `index.json` as it was and removes its
+    temporary file; when `index.json` cannot be written, the journal stays for a later recovery and Stop lists the
+    stream's folder and error in `tdms.json` (`unpublished`, also when TDMS had already stopped) and the
+    Output channel. A series whose worker died is recovered (`recoverTdmsSeries`) from its journal when the
+    journal is there, even beside a whole `index.json` (one published before its writer or recovery could
+    remove the journal, or another series'), which is then neither read nor taken, only replaced by the series
+    rebuilt; a folder at `index.json`, which can be neither read nor replaced, fails that recovery (`EISDIR`)
+    before any file is changed, whether or not the folder's listing named it (one made at the name after the
+    listing fails the same way). With no journal, no frame was journaled since the series was published, and a
+    whole `index.json` of the series' own is returned as it is; an `index.json` is the series' own only when it is a regular file with one
+    link, read without following a link through a handle checked to be the file checked, so a hard or
+    symbolic link (to another series' `index.json`) or a file replaced while it is opened is not taken, nor
+    is one with a frame or split entry that lacks a field of the journal's records (below), nor one with a
+    frame outside the splits it lists (its split not listed, or its bytes ending past that split's size),
+    nor one with a split whose path is not exactly a split name joined to the series folder, as the writer
+    and recovery write it (copied from another series' folder, relative, in a folder below it, reached
+    through `..`, or not named as the writer names a split).
+    The journal is
+    read the same way, and one that is not the series' own fails recovery (`TDMS_VERIFY`) with every file
+    kept, since it could list another series' frames; with no journal, an `index.json` that is not taken
+    fails recovery (`TDMS_VERIFY`) too and is left as it is, not replaced by an empty series. The reader tells
+    a missing `index.json` from one it does not take, so this holds for one put there after the folder was
+    listed; with neither file there, recovery returns an empty series and writes nothing. The
+    replay stops at the first line that is not a whole JSON record of exactly one known kind, a frame or a
+    split, with every field of that kind (a frame's split, PNG and pixel SHA-256, capture time, size, offsets and
+    length and both file lengths, the split's ending exactly where the frame's pixels end; a split's path, times, size and SHA-256), and at a line longer than 1 MiB
+    (`TDMS_JOURNAL_MAX_RECORD_BYTES`, several times the longest the writer writes), whole or not, before it
+    is held;
+    a split number taken again drops the frames journaled for the earlier file; a closed split is kept only at
+    its journaled size, when every frame journaled in it ends within that size (where each split's frames
+    end is gathered once after the replay, so the check does not grow with frames times splits), with its
+    `.tdms_index` at the
+    length journaled for its last frame; an open split is kept only when both files are at least their journaled length and
+    each frame's pixels read back with their journaled SHA-256, and when its index holds a whole entry for each
+    segment in the split's journaled length, in order (a `TDSh` lead-in with the segment's fields, then the
+    segment's metadata), ending exactly at the index's journaled length (one that ends inside an entry or past
+    the last is left out with its frames), and is then cut back to its last journaled
+    frame. `index.json` is written, and only once it is in place are the split files the journal names that
+    are not kept and the temporary `index.json` files an earlier write of this process left removed, then
+    the journal (a split file the journal does not name, which the writer may never have created, and
+    another process's temporary file are not proven the series' own and stay). The journal is removed only
+    when recovery read it, and only while its name still leads to the file replayed (its device and inode):
+    a journal put at its name since fails recovery (`TDMS_VERIFY`) and is left as it is, so the series is
+    listed unpublished. A stop or a failed removal ends that
+    clean-up, and the recovered series is still returned (a later recovery replays the journal kept and
+    publishes the same series), while a folder replaced meanwhile (below) fails recovery even then.
+    Only a split
+    file that is missing, of another size or that fails these checks is left out: any other failure to read the
+    journal, `index.json` or a split, or to change a file (EIO, EACCES), before `index.json` is in place fails
+    recovery and leaves the files for
+    a later one, and an `index.json` that cannot be read is never taken for a missing one. Recovery touches and
+    publishes only files in the series folder, whatever folder the journal names: a record's split is taken by
+    the name it ends in, read with either platform's separators (a series journaled on Windows is recovered on
+    Linux and the other way round), and the replay also stops at a record naming no split of the writer's.
+    The `tdms` folder and each stream's folder are created, then checked with `lstat` to be folders of their
+    own, since `mkdir` accepts a symbolic link or junction already at the name: a link or junction (even to a
+    folder), or a file, stops TDMS at the first frame (`TDMS_VERIFY`) and nothing is written through it.
+    Each keeps the identity `lstat` gave it (device and inode), and a folder moved away and replaced since,
+    by another folder, a link or a junction at its name or a parent's, stops TDMS (`TDMS_VERIFY`): the `tdms`
+    folder is checked again before and after each stream's folder is made in it, and a series folder and the
+    `tdms` folder it is in before and after each file is created in it, before `index.json` is published
+    (before its temporary file is created, after it is opened, before it is renamed into place and before it
+    is removed) and before any file is removed from it: a `tdms` folder moved away and replaced by a junction
+    to it still leads to the series folder, which `lstat` finds unchanged through it, so the `tdms` folder's
+    own check is what refuses it. Through a folder replaced, nothing is written, published or removed, at most
+    an empty file or folder is made, and a file created there is closed unwritten. A folder found replaced once
+    `index.json` is in place, when the journal is to be removed, leaves no series at its name: the writer fails
+    its finish (`TDMS_VERIFY`), so the series is listed unpublished, as recovery does. A file the writer created
+    is removed only while its name still leads to it (the device and inode it had when it was created): a file
+    put at its name since is left as it is, and the failure to remove the writer's says so.
+    Recovery checks the series folder and the `tdms` folder it is in the same way before it reads anything,
+    and fails (`TDMS_VERIFY`) on a link, a junction or a file. It keeps both folders' identity and checks both
+    again before each change it makes (each cut, the temporary `index.json`'s creation and its rename into
+    place, each removal, and the removal of that temporary file after a failed write), and once the temporary
+    file is open, before it is written: one moved away and
+    replaced since, by another folder, a link or a junction, fails recovery (`TDMS_VERIFY`), and nothing more
+    is changed there, the temporary file and the journal included, also once `index.json` is in place.
+    Split files are checked with `lstat`, never through a link, and an open split and its index are read back
+    and cut through handles on the files checked (opened without following a link where the platform can, and
+    checked to be the file seen): a split file that is a link or has another name is left out with its frames,
+    and only its name in the series folder is removed, never the file it names. A read that returns fewer
+    bytes than asked for is followed by more reads, each after a stop check, until the bytes are there or a
+    read returns none, so a short read is never taken for the end of a split or its index. `index.json` and the journal
+    are read 64 KiB at a time (`TDMS_TEXT_CHUNK_BYTES`), and each journal line is replayed as the chunk that
+    ends it is read, so the journal is never held whole and is read no further than its first line that is
+    not a record. Recovery checks whether it was
+    stopped before each read (the checks of the series folder and the `tdms` folder, listing the folder, the
+    check, open, check of the opened file and each chunk read of `index.json` and of the journal, the `lstat`
+    of `index.json` beside a journal, each `lstat`, open, check of an opened split and read-back chunk, and each
+    block of an open split and its index read to check the index's entries) and
+    before each check of the two folders ahead of a change and each cut, removal and write (the temporary
+    `index.json`'s open, write, fsync and rename included), and
+    after every 1,024 journal records it replays (`TDMS_REPLAY_BATCH`), once it has let timers run, so that a
+    day-long journal neither blocks the extension host nor outlives the deadline. A stopped recovery reads
+    no further and leaves the journal for a later one.
+  - The first frame TDMS cannot take, a full drive or a worker that dies stops TDMS once, with a warning that
+    the PNG capture goes on; the capture itself is unaffected. TDMS writes at most 32 streams in a capture
+    (`TDMS_MAX_STREAMS`), as each keeps its split, its index and its journal open until Stop: a frame of a
+    33rd stream stops TDMS (`TDMS_STREAMS`) before any file of it is created, and the series already written
+    are still published. A recorder that cannot start, whether `spawn`
+    throws or ffmpeg emits `error` (a missing ffmpeg), still finishes the worker and replaces the run's
+    capturing beacon with a failed one (`capture-status.json`), and a worker that cannot start warns and leaves
+    the PNG capture as it is. A step that fails after the recorder started (the resource sampler, whose `spawn`
+    throws or which emits `error` before it starts, the GPU sampler or the status bar item) stops the recorder, finishes the ring and the worker with every frame it sent and fails
+    the start the same way, so no capture is left running that Stop cannot reach. A GPU sampler that cannot
+    write `gpu.json` when it starts is logged in the Output channel and the capture goes on without GPU
+    samples. An `error` the resource
+    sampler emits later, one a LabVIEW that cannot be run emits after `spawn` returns, and an `EPIPE` on
+    ffmpeg's stdin when Stop asks an ffmpeg that stopped reading to quit are logged in the Output channel and
+    never end the extension host; Stop then waits for ffmpeg to close as before. A second Capture command while one is starting or running is refused with a
+    warning, so two captures never share the ring's RAM or a TDMS worker; so is a Capture while the last one
+    is still stopping, with a warning of its own, and a second Stop then says the capture is already stopping.
+    A Stop while the capture is starting says so and stops the capture as soon as it has started, without
+    offering a Stop for it.
+  - Stop finishes TDMS after the ring (also when the ring fails, and also when the GPU series cannot be
+    finished, which is a warning) and writes `tdms.json` (schema
+    `labview-benchmark-actor/capture-tdms@1`: frames offered, selected, written, skipped while busy, skipped
+    while PNG frames waited for the drive, skipped to stay within its RAM and not written, splits, bytes,
+    first and last capture time, slowest decode and write, each stream in stream order with the frames, bytes,
+    first and last capture time and first split its `index.json` holds, the streams whose `index.json` could not
+    be written or recovered with their error, the streams whose last split failed to close at Stop with their
+    error (`closeFailures`, also when TDMS had already stopped for another reason; each such split stays in
+    its `index.json`), and why and with which code TDMS stopped, or
+    null). The frames written, bytes, splits and capture times are those the streams' `index.json` files hold.
+    A finish the worker cannot complete stops TDMS with its first failure, as `TDMS_VERIFY` when that is a
+    check that failed (a series or `tdms` folder replaced while `index.json` was published, say) and as
+    `TDMS_FINISH` otherwise. A split whose close failed at finish failed before its series could be published,
+    so when both fail, the close failure (with its folder) is the reason and the series is still listed
+    unpublished.
+    A finish that cannot be posted to the worker fails like one the worker cannot complete (`TDMS_FINISH`,
+    `the TDMS worker could not be told to finish:` and why): the worker is still closed, the frames it held
+    are counted not written and `tdms.json` is written. Such a worker never wrote its `index.json` files: once
+    its shutdown confirms that it exited, the series it journaled are recovered as for a worker that died.
+    When the worker dies, Stop recovers the series of every stream it was handed a frame of (a frame whose post
+    to the worker failed does not count, so a folder of that stream's name left by an earlier capture is not
+    recovered as this capture's) from their journals, once
+    the worker's shutdown confirms that it exited. A post that succeeded proves neither that the worker wrote a
+    frame there nor that the folder is this capture's, so each capture also names itself to the worker with a
+    random token: a writer that created its journal (and so met no earlier series' split, index or journal
+    there) creates `index.owner.json` beside it (`{"Capture": token}`, created new and synced) before its first
+    frame line, and a writer that cannot write it refuses the frame and removes the file. The file stays after
+    finish and recovery. Stop reads or recovers a stream's series only when that file, read as `index.json` is
+    (never through a link), names this capture: a series an earlier capture left, which the worker refused before
+    it died, is left as it is with its journal and is neither counted nor listed. A series of this capture whose recovery fails is listed in `unpublished`
+    (`recovery failed:` and why) with its journal kept, unless its folder is missing or the deadline stopped it.
+    Nothing is read or recovered through a `tdms` or stream folder that is a symbolic link, a junction or a file:
+    when recovering, such a `tdms` folder is listed in `unpublished` and such a stream folder fails its
+    recovery; otherwise the series behind it is left out. The worker has 120 s to finish and exit: Stop waits for its
+    shutdown only until then, also after a reply. A worker that has not finished, or whose shutdown has not
+    confirmed that it exited, within 120 s is given up on: Stop does not wait for it to close, its later
+    replies change nothing, and only the `index.json` files it has published count, while the other series
+    and their journals are left as they are. Reading or recovering the series also stops after 120 s: no
+    other stream is started then, and a recovery under way stops before its next read or change, as does a read of a published
+    `index.json` before its next check, open or read. `tdms.json`
+    is written without blocking the extension host within the same deadline, whole to a new file synced and
+    renamed over it, so a hard or symbolic link at its name is replaced and the file it names is never written,
+    and a failed write removes the new file (`TDMS_SUMMARY` when
+    it is not, and a `tdms.json` that cannot be written is named in the Output channel also when TDMS had
+    already stopped for another reason), so Stop waits at most 240 s for TDMS. These deadlines run on a monotonic clock, so a wall clock set
+    back while Stop waits does not extend them. The Output channel gives the counts and, for each stream
+    with a frame, the path of the first split its `index.json` lists, to open in Measurement Data Viewer; it
+    names each series left unpublished (any journal there is left in place for recovery) and each close failure
+    other than the one that stopped TDMS. A close failure that stops TDMS is the reason with its series folder,
+    so the Output names its stream, and another stream's close failure with the same text is still listed.
+- Verification: `node test/capture-tdms.mjs` and `node test/extension-activation.mjs` (T-110). Three hundred and
+  twenty-five mutants each fail a check: ignoring the IHDR compression and filter methods, the first-row Paeth filter, the
+  free-space margin, the index truncation, selecting every frame instead of one per second, the in-flight
+  limit, losing queued frames at finish, losing them on a worker crash, the worker's stop reason, the ring
+  tap, the RAM reserve, the setting, and finishing TDMS when the recorder cannot start; and, from the PR #7
+  review, leaving the index entry or the header's index copy out of the free-space check, giving up on the
+  index truncation after the split's fails, keeping a torn split's frames, not renumbering after a removed
+  split, writing on into a torn split, dropping the torn-split message, skipping the read-back, either fsync,
+  the pace before the fsyncs or between chunks, the write chunks, the worker's pace or its sleep between
+  re-checks, sorting the
+  streams, counting split bytes instead of frame bytes, waiting for a close after the deadline, taking replies
+  or a crash after close, the RAM stop, the RAM skip, never freeing a frame's RAM, the backlog skip, its 25%
+  limit taken as exclusive, the flag, its wake-up, clearing it at finish, the reconciliation with what
+  `index.json` holds, counting the frame just written as backlog, the wait for ffmpeg to spawn, the guard
+  around starting TDMS, the backlog wiring and its Output count; and, from its third round, a single wait
+  instead of waiting until the backlog clears, not recovering a dead worker's series, recovering after the
+  deadline, bounds from a stream with no frame, waiting again while finishing, a writer that keeps its
+  read-back buffer, not journaling a frame, keeping the frames of a split number taken again, keeping a
+  closed split of another size, an index shorter than journaled, frames whose pixels do not read back, a
+  record of no known kind, reading a last line without its newline, changing a file after recovery is
+  stopped, keeping the split files left out, keeping the journal,
+  touching the folder the journal names, listing splits in journal order, the ring not reporting its
+  backlog as frames arrive or as they leave it, a listener error stopping the ring, a second Capture while
+  one starts, the starting guard never cleared, no failed beacon, and the ring's backlog wiring; and, from its
+  fourth round, leaving the frame's journal line out of the free-space check, the pace before the index
+  fsync, taking a closed split that cannot be read for a missing one, leaving out an open split for any
+  error, failing recovery on an open split that does not read back or is missing, taking an `index.json` or
+  a journal that cannot be read for a missing or empty one, publishing the frame or split paths the journal
+  names instead of where the series is, a change with no stop check before it or one check for all of them,
+  cutting a split or its index, removing a stray, writing `index.json` or removing the journal without its
+  stop check, naming `images-00001.tdms` instead of the first split kept in `tdms.json` or the Output,
+  writing `tdms.json` past the deadline, a Capture while the last one stops, the stopping guard never set or
+  never cleared, and a second Stop's message; and, from its fifth round, recovering a dead worker whose
+  shutdown never ends or fails, no free-space check
+  after a wait, checking a frame's full size after a wait instead of what it has left, the worker not saying
+  it waited, closing a split's index only when the split's close succeeds, dropping a split whose close
+  fails, ignoring a close failure at rollover or at finish (in the writer or in the worker), keeping a closed
+  split whose index is not at its journaled length, and a `stat`, read-back open or read-back chunk with no
+  stop check before it or no stop handed to the read-back; and, from its sixth round, no free-space check
+  before the journal line or one checked as a new frame, an unpaced journal line or read-back, a paced split
+  line, closing a failed split header's file outside its own step or dropping the cleanup failures from the
+  error, removing the journal or dropping the error when `index.json` cannot be written, listing the folder,
+  reading `index.json` or reading the journal with no stop check before it, replaying a record that is not
+  checked, a frame line without its pixel SHA-256, a whole byte length or the index length, a split line
+  without its SHA-256, the worker not listing a stream it could not publish or listing it only while TDMS
+  runs, the sink dropping that list, the Output not naming it, a GPU series that cannot be finished failing
+  Stop, and dropping its warning; and, from its seventh round, reading split names with POSIX separators
+  only, replaying a record that names a file that is not a split or replaying past one, taking a split file
+  with another name or a closed split that is not the series' own, following a link to a closed or an open
+  split, keeping an open split replaced while it was opened, no stop check before opening a split, not
+  listing a series whose recovery failed or listing one with no folder or one
+  only read, the sink dropping that list, a start that fails after the recorder started not being caught,
+  not stopping the recorder, not finishing the ring or not failing the start then, and not finishing TDMS
+  when a start fails; and, from its eighth round, Stop's deadlines on the wall clock, no listener for an
+  `EPIPE` on ffmpeg's stdin or for a LabVIEW launch `error`, not waiting for the resource sampler to start,
+  and letting its start `error` pass; and, from its ninth round, writing `index.json` in place at finish or
+  in recovery, keeping the temporary file after a failed write at finish or in recovery, keeping a temporary
+  file an earlier write left, renaming `index.json` into place without its stop check, no stop check before
+  checking an opened split, keeping a `tdms.json` failure only as the reason TDMS stopped or not naming it in
+  the Output, an unhandled failure to write `gpu.json` at start, losing a Stop asked for while starting, not
+  recording it or not honouring it, and offering a Stop for a capture already asked to stop; and, from its
+  tenth round, opening a split, its index or the journal through a file already at its name, removing an
+  index file the writer did not create, taking a folder at `index.json` for a missing one, reading `index.json` by its path or through a handle not checked to
+  be the file checked, reading it with no stop check before its check, open, handle check or read, writing or
+  syncing the temporary `index.json` with no stop check before it, removing split files before `index.json`
+  is in place, failing a recovery whose `index.json` is in place when its clean-up fails, writing `tdms.json`
+  in place or keeping its new file after a failed write, throwing a frame that cannot be copied or posted to
+  the ring, keeping its place or not counting it, and copying a frame that wraps the ring outside the drain's
+  failure handling; and, from its eleventh round, publishing `index.json` after meeting a file at a split's,
+  index's or journal's name before a frame was journaled, not recording that file or the journal's
+  creation, reading the journal by its path, taking one that is not the series' own for a missing one,
+  removing a split file the journal does not name or one kept, removing another process's temporary
+  `index.json`, letting a finish that cannot be posted to the worker throw, reading a published
+  `index.json` with no stop at the deadline, not checking that a frame fits an empty split, checking it
+  without the stream header or as exclusive, and taking an `index.json` whose frame or split entries are
+  not whole; and, from its twelfth round, writing an empty `index.json` for a writer that committed no frame,
+  creating a series or `tdms` folder, or recovering a series, without checking that it is a folder of its own,
+  following a link in either check or no stop check before it, Stop not checking the `tdms` or a stream
+  folder, not naming a linked `tdms` folder or naming one that is missing or was not recovered, not recovering the series of a worker that could not be told to
+  finish or not recording that, reading `index.json` or the journal whole, in chunks larger than 64 KiB or with
+  one stop check for all its chunks, no limit on the streams or one stream too many, not listing a close failure
+  or listing it only while TDMS runs, the sink or `tdms.json` dropping that list, and the Output naming the
+  close failure or the `tdms.json` failure that stopped TDMS a second time; and, from its thirteenth round,
+  taking a writer whose first journal line was cut short as having journaled a frame, keeping the journal it
+  created, taking an `index.json` with a frame outside the splits it lists (with no such check, its split not
+  listed, its bytes past the split's size, or a frame ending at that size taken as past it), dropping the close
+  failure of a split left out or not saying that it is left out, a torn split's close failure not refusing the
+  next frame, and replaying the journal with no stop check between batches, without letting timers run or
+  letting only immediates run, or batching from the wrong record; and, from its fourteenth round, taking an
+  `index.json` whose splits are named only by their file name or not checked at all, replacing an `index.json`
+  not taken with an empty series when there is no journal, keeping a closed split shorter than a frame in it
+  (or one that a frame ends exactly at), throwing when a series or `tdms` folder's name is a file instead of
+  naming it, not saying that a kept split stays in `index.json` or the Output adding the old suffix, reading
+  the journal on past its first line that is not a record, only its first chunk, or dropping a line that
+  spans two chunks; and, from its fifteenth round, making a series folder in a `tdms` folder replaced since it
+  was made (no check before or after, or no folder handed to the writer), creating a split, index or journal
+  file through a series folder replaced meanwhile (no check before or after, or leaving the refused file open),
+  removing a file or publishing `index.json` through one (each of the four checks), taking a journal line of
+  both kinds, a split path through `..`, holding a line over 1 MiB, whole in a chunk or torn across chunks, or
+  refusing one of exactly 1 MiB, checking an open split against every frame, keeping the frames of a split left out, and the
+  Output telling close failures apart by their text or the reason not naming its folder; and, from its sixteenth round, a
+  writer not checking the `tdms` folder before each file it creates, publishes or removes, taking a series folder that
+  already holds an `index.json`, refusing one that holds a folder there, recovery returning a whole `index.json` beside a journal instead of replaying it, not
+  failing on a folder at `index.json` beside a journal before any change, changing a file without checking both folders
+  first, not checking the `tdms` folder at all, taking a folder at either name by its kind alone, dropping a replaced
+  folder's failure in the clean-up, removing the temporary `index.json` through a replaced folder, a refused rollover not
+  naming its folder, and the worker dropping `TDMS_VERIFY` as the finish code or the sink ignoring it or keeping any code; and,
+  from its seventeenth round, salvaging a stream whose only frame could not be posted to the worker, replaying a frame
+  line whose split length does not end at its pixels, removing a file put at the name of one the writer created or not
+  keeping the identity of each file it creates, a writer reporting a series published whose folder was found replaced
+  once its `index.json` was in place, checking for a folder at `index.json` only when the listing named it, keeping an
+  open split whose index is not checked against its segments, ends past its last entry, holds an entry without its `TDSh`
+  lead-in or one whose metadata is not its segment's, writing the temporary `index.json` with no folder check once it is
+  open, and the worker taking a series' failure to publish as the reason ahead of its split's close failure; and, from
+  its eighteenth round, a writer not naming its capture in `index.owner.json`, naming it before its journal is created
+  (so a series it was refused is claimed), naming it again on its next frame or keeping the file after a failed write,
+  a series taken as this capture's whatever capture its owner file names or with no owner file, the worker or the sink
+  dropping the token, Stop reading or recovering a series without checking its owner, publishing `index.json` without
+  checking its splits (finish not handing the check over or the write not running it), checking a split but not its index or only its
+  kind or device, taking a short read of an open split or its index for its end, returning no series for a folder
+  with neither `index.json` nor a journal, refusing an `index.json` not taken only when the listing named it, and
+  removing the journal by its name, by its device alone or with no stop check before it. Two older
+  mutants the seventeenth round's checks shadowed, a frame line of any byte length and an open split's index of any
+  size, are killed by a frame line whose negative byte length its split length matches and by a short index that leaves
+  its split out before the split is read back. Recording a stream as posted before its post, which the owner check
+  shadows, is killed by a file at the stream folder's name whose post fails. One more mutant, from the fifth round, starting another stream's recovery after the deadline, is
+  equivalent since the eleventh round: each read or recovery of a stream now checks the deadline before its first
+  step on the drive, so without the loop's own check no file is touched and the result is the same.
+
+### LBA-REQ-111: Capture frames are separated into streams, each announced by a short header
+
+- Status: Proven
+- Area: Actor / run-result (capture storage)
+- Statement: The extension shall separate the frames of every desktop and LabVIEW-launch capture into streams by PNG format and announce each stream with a short header before its first frame, in `frames.jsonl` and at the start of every TDMS split of that stream.
+- Rationale: Allocated from LBA-SYS-REQ-007 and LBA-SYS-REQ-008 of the [SyRS](./syrs.md).
+  A capture can change resolution while it runs (a display mode change, a window that is
+  resized, another monitor). The operator asked that each resolution travel as its own stream with its own
+  short-packet metadata header, so tooling that depends on the resolution for display (Measurement Data
+  Viewer, wei05 `pull`) learns it from the header instead of from each image. Frames still reach RAM first
+  (LBA-REQ-109); the stream is decided from the IHDR the splitter already walks, so it costs no extra copy.
+- Acceptance Criteria:
+  - `PngStreamSplitter` reads the 13-byte IHDR at the start of every frame, whatever the read sizes, and
+    returns its width, height, bit depth, colour type and interlace with the frame's last piece. A frame
+    whose first chunk is not a 13-byte IHDR is not PNG: as for any bad byte (LBA-REQ-109), the ring stops
+    taking frames, keeps the whole frames before it and fails stop, naming the chunk, its length and its byte.
+  - The ring numbers streams from 0 in order of first appearance; a change in any of the five fields starts
+    a new stream, and a format seen before rejoins its stream. Each short packet carries `stream`. A capture
+    takes at most 1,024 formats (`CAPTURE_MAX_STREAMS`), as each stream's key, header and counts stay in RAM
+    until Stop: a frame in a new format past that stops the ring taking frames, as the metadata budget does
+    (LBA-REQ-109), its bytes leave the ring, and the frames before it are still written.
+    `frames.jsonl` holds each stream's header (`"record": "stream"`, the stream number, the five fields,
+    `firstFrameIndex` and `firstEpochMs`) just before the first packet of that stream, appended with that
+    packet while the capture runs, and `ring.json` lists every stream with the frames it received and wrote.
+  - TDMS (LBA-REQ-110) keeps the first frame of each second of each stream, and each stream has its own
+    series in `tdms/stream-<n>-<W>x<H>/` with its own `index.json` (a wei05 series manifest). Every split of
+    a stream, and its `.tdms_index`, starts with a metadata-only header segment (ToC 0x6, no raw data) that
+    sets group `/'Images'` properties `Stream`, `Width` and `Height` (U32), `PixelFormat`
+    (`XRGB U32 LE (0x00RRGGBB)`) and `SourceFormat` (for example `PNG 8-bit RGBA`). After it, the image
+    segments are byte for byte what wei05 `build` writes, and the `index.json` offsets and split sizes count
+    the header.
+  - The split cap and the free-space check count the header of a split about to open; a stream's writer
+    refuses a frame of another size; a split whose header cannot be written is removed with its index and
+    its number is used again; a split that holds only its header takes the next frame and is removed at
+    finish if none comes.
+  - `tdms.json` lists each stream's folder, size, frames, splits and bytes. The Output channel names the
+    `images-00001.tdms` of each stream with a frame, with its stream number and size, to open in
+    Measurement Data Viewer.
+- Verification: `node test/capture-tdms.mjs` and `node test/extension-activation.mjs` (T-111). Twenty-eight
+  mutants each fail a check: leaving any of the five fields out of the stream key, never writing a stream
+  header, counting a deferred frame as written, accepting an IHDR of the wrong length, accepting any first
+  chunk, not resetting the IHDR copy or the chunk count between frames, sharing the one-per-second
+  selection across streams, giving the header the ToC of an image segment, rolling over a split that holds
+  only its header, leaving the header out of the free-space check, not counting a split's frames, keeping a
+  split that holds only its header, ignoring a width or a height mismatch, writing the wrong stream number,
+  leaving the header out of the index, keeping a split whose header failed, leaving the header out of the
+  split hash, opening a new series for every frame, dropping the whole frames before a bad first chunk, and
+  taking any number of formats or keeping a refused frame's bytes or place in the ring. Checked once by hand on a synthetic two-stream
+  capture: npTDMS 1.14.0, the Measurement Data Viewer 0.6.0 reader (commit `32b6302c`) and wei05 `pull` read
+  the five properties and every image, and the pulled pixels equal the source frames.
+
+### LBA-REQ-112: Captures take as many frames as the host ingests, up to a maximum frame rate
+
+- Status: Proven
+- Area: Actor / run-result (capture rate)
+- Statement: The extension shall take as many frames of a LabVIEW-launch capture as the host ingests, up to the maximum frame rate set in `labviewBenchmarkActor.captureMaxFps`, and write no copy of a frame to reach that rate.
+- Rationale: Allocated from LBA-SYS-REQ-009 of the [SyRS](./syrs.md). Capture LabVIEW Launch asked ffmpeg
+  for exactly 12 fps. ffmpeg's image2pipe output is constant-rate by default, so when `gdigrab` or `x11grab`
+  delivered fewer frames, ffmpeg wrote copies to make up 12 fps. Those copies cost the RAM ring
+  (LBA-REQ-109), the drive and TDMS (LBA-REQ-110) and carried no information. The operator asked that a
+  capture take what the host can ingest, up to a maximum that he can lower so the capture does not starve
+  the workload it measures (#8). A real `gdigrab` run in Windows Sandbox
+  (`test/fixtures/capture-fps/sandbox-fps-probe.json`) shows both effects: at a 30 fps maximum the
+  constant-rate default wrote 300 frames from 147 grabbed, while passthrough wrote 159 of the 160 grabbed
+  with no copy (15.85 fps achieved); fractional maximums of 12.5 and 1.3 were met at 12.50 and 1.30 fps.
+- Acceptance Criteria:
+  - `labviewBenchmarkActor.captureMaxFps` (number, default 12) accepts any finite number of at least 1
+    (`MIN_CAPTURE_MAX_FPS`) with no upper limit, fractions included (operator steer on #8: "1 to max"). A
+    maximum above what the host ingests lets the host set the rate; the ceiling of 30 fps
+    (`MAX_CAPTURE_FPS`) belongs only to the #134 local-model loop's desktop rate. Any other value, including
+    text, a boolean, a value below 1, NaN or infinity, makes Capture LabVIEW Launch fail with
+    `labviewBenchmarkActor.captureMaxFps must be a number of frames per second of at least 1, such as 12, 12.5 or 1.3`
+    before it makes a run folder or starts a process.
+  - On Windows and Xorg, ffmpeg grabs with `-framerate <maximum>` and writes only the frames that the grabber
+    delivered: `-fps_mode passthrough` when `ffmpeg -version` names release 5.1 or later (with or without
+    an `n` prefix, on any line), and `-vsync passthrough` for an older release or a version line without a
+    release number. Capture Desktop takes the same option, and its rate stays one frame every
+    `desktopCaptureIntervalSeconds`.
+  - On GNOME Wayland the recorder takes a whole frame rate, so it records at the maximum rounded up (13 for
+    12.5, 2 for 1.3); its rate is a signed 32-bit integer, so a maximum past 2,147,483,647 asks the recorder
+    for 2,147,483,647, while the selection below and the capture's metadata keep the configured maximum. A
+    maximum past 2,147,483,647 selects nothing: the recorder records no faster than that, so Stop keeps every
+    recorded frame; selecting at 1e308 would make `t*<maximum>` infinite after about 1.8 seconds and drop
+    every later frame. GNOME records only when the screen changes, so a recording can be slower than the
+    maximum or have gaps. Stop selects the recording's frames and never resamples them: it keeps the first
+    frame in each 1/maximum slot of the recording's own timestamps, with the slots centred on multiples of
+    1/maximum (`select` on `round(t*<maximum>)`, so a recording at the maximum keeps every frame even when
+    its timestamps jitter), and writes them with the passthrough option, so no frame is a copy and a gap
+    stays a gap. ffmpeg runs in the run folder and lists each frame it keeps in `wayland-frame-times.txt`,
+    with its timestamp as an integer `pts` in microseconds (`settb=1/1000000`); Stop reads that list,
+    removes it, and gives each frame, in number order, its listed time after the start. The time comes from
+    `pts`, not the printed `pts_time`: ffmpeg 4.4 prints `pts_time` to six significant digits, so past 1,000
+    seconds the times lose their milliseconds and past 10,000 seconds frames 83 ms apart can share one. A
+    configured `labviewBenchmarkActor.ffmpegPath` with a folder in it (`./tools/ffmpeg`) is made absolute
+    against the extension host's working directory when the capture starts, so it still names ffmpeg in the
+    run folder; a bare name (`ffmpeg`) is left for `PATH`. A frame with no time (`NOPTS`), or a number of
+    frames other than the number of times, fails the capture. Taking the frames with `fps=<maximum>`
+    instead, as before PR #11,
+    added copies whenever the recording was slower than the maximum, and timing them by position reported
+    the maximum as the rate achieved.
+    Centred slots keep at most one frame per slot, so a recording of T seconds gives at most T x maximum + 1
+    frames, the same bound as slots that start at multiples of 1/maximum (`floor`). The last frame can come
+    up to half a slot before its slot's centre, so over a short recording the rate achieved reads slightly
+    above the maximum: 12.61 for 12.5 and 12.1 for 12 over 4 seconds of a 30 fps recording.
+    In Windows Sandbox, a real ffmpeg (9.1, the gyan.dev essentials build) ran these arguments on 4-second
+    synthetic recordings (`test/fixtures/capture-fps/wayland-probe.json`). Of a steady 30 fps recording it
+    kept all 120 frames at a maximum of 60 or 30, 51 at 12.5 and 49 at 12. Of a 30 fps recording with no
+    frame between 1 and 2 seconds, it kept all 89 at 60 and 39 at 12.5, with the gap kept (1.1 seconds).
+    Of recordings at 12 and 13 fps whose timestamps are jittered by up to 6 ms, at a maximum equal to
+    their rate, it kept every frame (48 of 48 and 52 of 52), where `floor` slots keep 43 and 41. ffprobe
+    found those recordings 5.989 and 5.01 ms off their regular grid, so the jitter survived encoding
+    (`-enc_time_base 1:90000`). Every
+    kept frame was a distinct image with its own listed time, and the times matched the slot rule.
+  - `capture-meta.json` records the maximum as `framesPerSecond`, which `capture.json` keeps as `fps`. The
+    Output channel names the maximum and the passthrough option when the capture starts, and when it stops
+    the rate achieved, (frames - 1) * 1000 / (last `tMs` - first `tMs`) with two decimals ("rate unknown"
+    below two frames or with no time between them), beside the maximum. The start message tells the
+    operator the capture takes up to the maximum, as many frames as the computer takes in.
+- Verification: `node test/capture-platform.mjs` and `node test/extension-activation.mjs` (T-112).
+  Fifty-eight mutants each fail a check: refusing a maximum of exactly 1, dropping the minimum, putting
+  back a ceiling of 30, reading a recorded launch maximum through the local-model loop's 30 fps limit or
+  the loop's rate without it, accepting only whole numbers, accepting infinity or NaN, a default other than
+  12, picking `-fps_mode` for 5.0 or `-vsync` for 6.x, ignoring an `n` prefix or a banner before the
+  version line, always using either option, dropping the option from the pipe, the extension skipping
+  the version probe or the validation, reading no version text, counting the rate over a zero interval or
+  over every frame instead of every interval, rounding GNOME's rate down or not validating it, asking the
+  recorder for a rate past its signed 32-bit range or capping it one too high, selecting Wayland frames
+  past the recorder's top, or not selecting at it, or bypassing the selection only where `t*<maximum>`
+  overflows, a fixed
+  `-framerate 12` or an unvalidated one, not recording the maximum, a GNOME recorder at the default rate,
+  taking Wayland frames at 12 or timing them by position, ordering them by name, running ffmpeg outside the
+  run folder, keeping the list of times, not comparing the number of frames with the number of times, a
+  fixed `-vsync` or no passthrough option in the Wayland step, resampling with `fps=<maximum>`, keeping
+  frames 1/maximum apart instead of one per slot, slots that are not centred, dropping the passthrough
+  option or the list of times from the extraction arguments, not validating its maximum, accepting a frame
+  with no time or reading only the first time, listing the times without `settb` or reading them as 90 kHz
+  ticks, counting a `-version` probe that timed out as not started or any failed probe as started, leaving
+  a configured relative `ffmpegPath` relative or making a bare one absolute, and leaving the maximum, the
+  option or the achieved rate out of the Output or the start message.
+
+### LBA-REQ-113: Captures record each GPU's dedicated memory use and temperature
+
+- Status: Proven
+- Area: Capture / agentic infrastructure (GPU samples, ADR-0095)
+- Statement: The extension shall record, in every GPU sample of a capture, each NVIDIA GPU's dedicated memory in use with the card's dedicated memory total and the card's temperature as the NVIDIA driver reports it, and say which of them a GPU or its driver did not give.
+- Rationale: Allocated from LBA-SYS-REQ-010 of the [SyRS](./syrs.md). LBA-REQ-105 sampled utilization,
+  memory used and power. The operator reviews what a workload does to the card: how much of its dedicated
+  memory the workload fills, which needs the card's total beside the amount used, and how hot the card runs
+  as the NVIDIA driver reports it. He corrected an earlier draft that charted the memory temperature: the
+  indicators are the dedicated GPU memory usage and the card's temperature (#9). The operator's laptop
+  (NVIDIA RTX PRO 1000 Blackwell Generation Laptop GPU, driver 573.14) reported 43 °C and 0 of 8151 MiB on
+  2026-12-02 at 18:29, and `N/A` for `temperature.memory`
+  (`test/fixtures/gpu-indicators/rtx-pro-1000-laptop.json`).
+- Acceptance Criteria:
+  - Each one-shot sample runs
+    `nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used,power.draw,temperature.gpu,memory.total --format=csv,noheader,nounits`
+    and records `temperatureC` and `memoryTotalMb` beside `utilizationPct`, `memoryUsedMb` and `powerW`.
+    `temperature.memory` is never asked for. A row with more or fewer columns than were asked for fails the
+    sample, and `[N/A]` stays null, never 0.
+  - Until a sample succeeds, each sample asks the full query first. When nvidia-smi rejects a field of it
+    (its `Field "<name>" is not a valid field to query.` line, or its exit code 2, "A supplied argument or
+    flag is invalid") and then answers the base query (`timestamp,utilization.gpu,memory.used,power.draw`),
+    that sample and every later one use the base query, the samples carry no `temperatureC` or
+    `memoryTotalMb`, and `gpu.json` records `queryFallback: { fields: ["temperature.gpu", "memory.total"],
+    reason }` with nvidia-smi's own words, or the meaning of exit code 2 when it printed none. The fallback
+    is not a failed sample. Any other failure of the full query (a timeout, a missing nvidia-smi, output
+    that does not parse), or a base query that fails too, counts once in `failedSamples`, and the next
+    sample asks the full query again.
+  - At Stop, each GPU in `gpu.json` that never gave a number for one of the fields it was asked for lists
+    those fields in `neverReported`. A field that was not asked for is not listed, and a GPU that reported
+    every field, or an unavailable series, has no `neverReported`.
+  - `capture.json` carries `queryFallback` and each GPU's `neverReported`, and each frame's `gpus` carry the
+    nearest sample's `temperatureC` and `memoryTotalMb`. The Output channel's `GPU series:` line includes
+    `queryFallback`.
+  - The frame correlator labels each GPU's memory curve `GPU <n> dedicated memory MiB of <total>`, with the
+    largest total above 0 that the GPU reported in any sample of the capture, and shows the share of the
+    total beside the value (`402 (4.9%)`). The temperature is its own curve, `GPU <n> temperature °C`. A
+    sampled field that a GPU reported in no sample reads "not reported by this GPU" (for the total, in the
+    label); a field it reported only between frames shows `--` at a frame without it. The correlator model
+    carries `gpuSeries`, what each GPU reported over all its samples; a model without it decides from the
+    frames. A capture whose nvidia-smi rejected the fields reads "not sampled (nvidia-smi rejected
+    temperature.gpu)" and "(total not sampled)" and draws no temperature curve. A capture recorded before
+    LBA-REQ-113 charts utilization, memory and power as before. There is no memory-temperature indicator.
+- Verification: `node test/correlated-capture.mjs` and `node test/extension-activation.mjs` (T-113); the
+  operator's laptop reading parses to its recorded values. Fifty-seven mutants each fail a check: asking
+  for no temperature or no total, asking for the memory temperature, asking the base query for the
+  temperature, recording the temperature as the total, accepting extra columns, parsing with the base
+  fields by default, writing `[N/A]` as 0, never falling back, not keeping the fallback or the full
+  query, recording no fallback, listing every field or a fixed reason in it, listing no never-reported
+  fields, listing fields that were not asked for, counting `[N/A]` as reported, sharing one GPU's
+  reports with another, leaving the fallback out of `capture.json`, the correlator model or the Output
+  channel, and in the correlator dropping or always drawing the temperature curve, dropping the total
+  from the label or the share from the value, a whole-percent share, saying nothing for an unreported
+  field, an unreported or unsampled total or an unsampled temperature, ignoring which fields the GPUs
+  reported or which fields nvidia-smi rejected, dropping the fallback from the page's model, and taking a
+  total of 0 or the first total. After the Copilot review of PR #12, also: falling back on any failure or
+  on none, ignoring exit code 2 or taking any exit code as a rejection, not reading nvidia-smi's refusal
+  line, dropping nvidia-smi's output from the runner's error, giving only the generic exit-2 reason or the
+  `Command failed:` line, a per-GPU report that exists without samples, counts `[N/A]`, takes a total not
+  above 0 or the first total, mixes up the GPUs or leaves their index order, leaving `gpuSeries` out of
+  the correlator model or the page's model, and in the correlator ignoring the series, not using it for
+  "not reported" or for the total, no longer deciding from the frames without it, and taking a series
+  entry without a reported list or a series total not above 0.
+
+### LBA-REQ-114: Correlator markers are added on purpose at the reference line, with a label
+
+- Status: Proven
+- Area: Capture / agentic infrastructure (frame correlator markers)
+- Statement: The extension shall add a frame-correlator marker only when the user asks for one, at the frame under the reference line, with the label the user typed.
+- Rationale: A click on the correlator timeline put a marker where the pointer was, with no label. In the
+  field a marker was placed with a double left-click, and 1.6.7 wrote two identical markers for it. The
+  person reviewing a capture wants to place a marker on purpose, at the frame he is looking at, and to name
+  it. Agent cues already carry a label checked by `validateMarkerLabel` (#10).
+- Acceptance Criteria:
+  - The correlator has an **Add marker** button and a label field next to it. The button adds one marker at
+    the reference line: `frameIndex` is the frame under the red line, `instantMs` is that frame's `tMs`, and
+    `imageGrab` is that frame's image. The marker's `kind` is `user-marker`.
+  - Enter in the label field adds the marker. M adds one while the field does not have focus. M with Ctrl,
+    Cmd or Alt adds nothing.
+  - The label is trimmed and goes into the marker's `label`, the field agent cues use. It is at most 80
+    characters: the host sends the limit (`MAX_MARKER_LABEL_LENGTH`) in the correlator model, and the page
+    falls back to 80 when the model has no positive whole number. A longer label is refused and stays in the
+    field. The host stores a posted label only after `validateMarkerLabel` accepts it, and writes nothing
+    otherwise. An empty field adds a marker without a label.
+  - The field shows the characters left, and it clears after each marker. The same marker again (same frame,
+    kind and label) is not added a second time; the marker already there is selected.
+  - With the extension host, the page shows the new marker at once and posts `{ type: 'frame-marker', marker,
+    add }` with a request number. The host answers every add that has a request number with `{ type:
+    'frame-marker-add', add }`, with `failed` and the reason when `capture.json` did not store the marker: it
+    could not be read or written, the posted marker is not an object, `validateMarkerLabel` refused the label,
+    or `capture.json` already holds an exact twin of it (`isTwinMarker`, on the trimmed label). The page then
+    takes the marker off the timeline, the list and the selection, puts its label back into the label field
+    when the field is empty, and shows "Could not add marker at frame N (reason); it is not stored." A marker
+    removed while its add waits for the answer does not come back when its add fails. A later add or removal
+    replaces the message.
+  - While the label field has focus, every key edits the field only: the arrow keys, Home, End, M, [, ],
+    Delete, Backspace and Ctrl+Z do not move the line, add, step or remove. Enter while an input method is
+    composing does not add.
+  - A click, a drag or a double-click on the timeline only moves the reference line. It adds no marker.
+    Pressing on the timeline takes the focus out of the label field.
+  - Markers stored as `user-click` (1.6.7 and develop) are still shown and still readable by Export Clip and
+    the MCP tools.
+- Verification: `node test/correlated-capture.mjs` (the correlator page in JSDOM), `node
+  test/extension-activation.mjs` (the host) and the local gate `frame-correlator-markers`, which runs
+  `frameCorrelatorMarkers.selftest.mjs` and replays the committed real-Chromium receipt of
+  `frameCorrelatorMarkers.playwright.cjs` (T-114). Forty-six mutants each fail a check: dropping the
+  label, not trimming it, refusing 80 characters or accepting 81, a limit not taken from the model, a
+  fallback limit of 81, a fractional limit, a model limit of 81, a marker one frame late, at the next
+  frame's instant, with the next frame's image or the first frame's image, kind `user-click`, a click that
+  adds a marker, a drag that never ends, keys in the label field that reach the timeline, Enter that adds
+  while composing, M with a modifier, a label field that keeps the focus, no capital M, adding the same
+  marker twice, a field not cleared, and a host that stores the label unchecked or skips the check; for the
+  answered add, in the page, an add posted without a request number, an add not kept for its answer, an
+  answer nobody listens for, a failed add that is ignored, stays on the page or stays in the list, a label
+  not put back, put back over a label typed meanwhile or without updating the characters left, a failure
+  not shown, a failed add not marked as never stored (so a removal's failed answer brings it back), and an
+  add that keeps an old message; in the host, an add not answered, answered without a request number or
+  for another message, an answer without `failed` or without the request number, a refused label, an exact
+  twin or a marker that is not an object answered as stored, no twin check, and a twin check on the
+  untrimmed label.
+
+### LBA-REQ-115: Correlator markers can be listed, removed and restored
+
+- Status: Proven
+- Area: Capture / agentic infrastructure (frame correlator markers)
+- Statement: The extension shall let the user remove any marker of a capture, from the frame correlator with Undo or from a capture on disk, and let an agent remove one marker through MCP.
+- Rationale: Nothing removed a marker. The host only appended to `capture.json`, so a stray click or a 1.6.7
+  double-click twin stayed in the capture and in every clip made from it. An agent could add a cue with
+  `add_capture_marker` but could not take it back (#10).
+- Acceptance Criteria:
+  - A list under the timeline shows one row per marker, in time order: frame, time, kind, label and a **×**
+    button. Markers at the same instant (the 1.6.7 twins) are separate rows, in stored order. Clicking a
+    row or pressing a pin moves the reference line to that marker and selects it; pressing a pin does not
+    scrub. Moving the line off the marker clears the selection.
+  - **×**, Delete and Backspace remove the selected marker at once. The page shows "Removed marker at frame
+    N: Undo". **Undo** and Ctrl+Z (Cmd+Z) put back the latest removal first, and go back through every
+    removal made since the correlator opened. Ctrl+Shift+Z and Ctrl+Alt+Z do not undo. Until the host has
+    answered a removal, the page shows "Removing marker at frame N:" and Undo is disabled. Until it has
+    answered an Undo, the page shows "Restoring marker at frame N…" and Undo is disabled.
+  - **[** and **]** move the reference line to the previous and next marker, from the selected marker or
+    from the line.
+  - The page posts `{ type: 'frame-marker-removed', marker, removal }` with the marker as stored and a
+    request number. The host answers every removal that has a request number with `{ type:
+    'frame-marker-removal', removal, index }`: the index the marker had in `capture.json`, or `null` when
+    none matched (an agent removed it first) or the posted marker is not an object, which leaves nothing to
+    undo. When `capture.json` cannot be read or written (it is open in another program, or the folder is
+    read-only), the answer also carries `failed` with the reason. The marker is still stored, so the page
+    puts it back and shows "Could not remove marker at frame N (reason); it is still stored." with Undo
+    disabled. An entry of `capture.json` that is not an object is not a marker and is not listed. Undo
+    posts `{ type: 'frame-marker-restored', marker, index, restore }` with that index and a request number,
+    so a marker comes back at its place in `capture.json` even after an agent removed another marker through
+    MCP. The host answers every Undo that has a request number with `{ type: 'frame-marker-restore',
+    restore, index }`: the index `restoreCaptureMarker` put the marker back at, or `null` when `capture.json`
+    already holds it or the posted marker is not an object. Only then does the page show the marker again,
+    at its place in the list, and select it. When `capture.json` cannot be read or written, the answer also
+    carries `failed` with the reason: the marker stays removed, its removal goes back on top of the Undo
+    history, and the page shows "Could not restore marker at frame N (reason); it is still removed." with
+    Undo enabled while that removal is the one Undo brings back next, so Undo tries again once the file can
+    be written. Opened without the extension host, the page puts the marker back at once. A new marker never
+    takes the id of a marker whose removal or Undo waits for the answer, or of one that Undo can bring back.
+    `removeCaptureMarker`
+    removes the first stored marker whose `id`, `kind`, `instantMs` and `frameIndex` all equal the posted
+    one, because ids restart in each correlator session. `restoreCaptureMarker` puts it back at that index
+    (an index past the end, or one that is not a whole number of at least 0, appends), and refuses a marker
+    that is already stored. Both write with `writeCaptureRecord`, keep the other fields of `capture.json`,
+    and leave the file byte-identical when nothing matches. The Output line names each marker removed or
+    restored, with its full JSON.
+  - Once every add, removal and Undo is answered, the page shows exactly the markers `capture.json` holds,
+    each once. A marker `capture.json` does not hold is not shown and is in the Undo history at most once,
+    and a failed Undo loses no marker.
+  - **LabVIEW Benchmark Actor: Remove Capture Markers…** takes the latest capture, or asks which capture when
+    there are several. It lists every marker in a multi-select quick pick in time order (frame from 1, time,
+    kind, label, index and id). The later marker of each exact twin pair (`isTwinMarker`) is already
+    selected. The chosen markers are removed in one write; cancelling or choosing none writes nothing. If
+    the capture's markers changed while the pick was open (an agent added or removed one), the picked
+    indexes may name other markers, so nothing is removed and the error asks for the markers to be listed
+    again.
+  - The MCP tool `remove_capture_marker` (`runId`, and exactly one of `id` or `markerIndex`) removes one
+    marker and returns it, its index and the count left. An unknown id, an id that several markers have
+    (the error names their indexes) or an index out of range is refused, and nothing is written.
+  - Any marker kind can be removed. Export Clip and `export_capture_clip` use the markers that are left.
+- Verification: `node test/correlated-capture.mjs` (the page in JSDOM, with 200 seeded random sequences of
+  adds, removals and Undos while `capture.json` now and then cannot be written or read, the capture helpers
+  and the MCP tool), `node test/extension-activation.mjs` (the messages, the command and the Output lines), `node
+  test/mcp-server.mjs` (the tool list) and the local gate `frame-correlator-markers` (T-115). Ninety-three
+  mutants each fail a check: in the page, posting the drawn marker instead of the stored one on removal or
+  Undo, never removing the first stored marker, no Backspace or no Delete, Undo that appends or restores
+  the oldest removal first, Ctrl+Z only with a capital Z, Ctrl+Shift+Z or Ctrl+Alt+Z that undo, [ that
+  goes forward, ] that skips a marker, a list not in time order, a row or a pin that does not select or
+  that scrubs, a selection that sticks when the line moves, a removed marker that stays selected, an
+  Undo bar that stays, a new marker that takes the id of a marker in the Undo history or waiting for the
+  answer, Undo that posts the list's index or ignores the host's, a removal the host matched nothing for
+  that can be undone, Undo before a removal's answer, an Undo button enabled while waiting or never
+  enabled, a "Removed" toast while waiting, a removal answer nobody listens for and a removal without a
+  request number; for the answered Undo, a marker shown before the host answers, an Undo without a request
+  number, an answer nobody listens for or taken for another Undo, a failed Undo that shows the marker
+  anyway, drops its removal from the Undo history, cannot be tried again or is not shown, no "Restoring"
+  toast, an Undo button enabled while an Undo waits or for a removal that is not the next one, Ctrl+Z while
+  an Undo waits, a new marker that takes the id of a marker waiting to be restored, a restored marker not
+  selected or without its pin, a removal's failed answer that brings back a marker whose add failed, and a
+  removal that keeps an old message; in the host, ignoring or not routing a removal or a restore, dropping
+  the restore index, a removal not answered, answered without a request number or for a restore, an answer
+  without the index or the request number, an unmatched removal answered with index 0, an Undo not
+  answered, answered without a request number or for another message, an answer to it without `failed`,
+  the index or the request number, a restore index not passed on, a write failure answered without
+  `failed`, a marker that is its own twin, no twin
+  preselected, a quick pick in stored order, an empty or cancelled choice that writes or fails, never
+  asking for the capture, an unchecked cancel, and frames counted from 0; in the capture helpers,
+  matching a marker without its id, kind, instant or frame, a removal that writes when nothing matches,
+  restoring a marker twice, an unclamped or negative restore index, a shared or unknown id that is not
+  refused, an index at the end that is accepted, a stale pick list that removes (unchecked in the helper
+  or not passed by the host), and captures listed oldest first; in the MCP tool, accepting both an id
+  and an index, an empty id or an unknown argument, not routing the tool, dropping index 0, and
+  reporting the index as the count left.
+
+### LBA-REQ-116: A capture's frame source that stops or stalls is reported
+
+- Status: Proven
+- Area: Capture / agentic infrastructure (capture lifecycle, `capture-status.json`)
+- Statement: The extension shall tell the user and record in `capture-status.json` when a capture's frame source stops or stops delivering frames, with the reason, the time of the last frame and the frame count.
+- Rationale: An ffmpeg that exited during a capture was named only in the Output channel. The status bar
+  still said capturing, `capture-status.json` still said `capturing`, and an agent or a person waiting on
+  the capture learned it at Stop, if at all. A recorder that stays open but sends no frames said nothing
+  (#17, upstream svelderrainruiz/labview-benchmark-actor#146).
+- Acceptance Criteria:
+  - The frame source is the recorder that feeds the capture: ffmpeg on the RAM-ring path (Windows
+    `gdigrab`, Xorg `x11grab`, Capture Desktop) or the GNOME Shell recorder on Ubuntu Wayland. Frames are
+    counted as the ring takes them in from ffmpeg's stdout. The GNOME Shell recorder writes a video that
+    Stop extracts frames from (LBA-REQ-112), so no frame is seen while it runs: on Wayland only an exit is
+    reported, and `frames`, `lastFrameAt` and `stallThresholdMs` stay null.
+  - A recorder that exits before Stop asks it to (any exit code or signal) stops the frame source. The
+    Output channel says `capture frame source stopped: <recorder> exited with exit code N|signal S during
+    the capture, after N frame(s), the last at <ISO time>; it is not restarted.`, followed by the last 10
+    non-blank lines of its stderr. The user gets one warning that says the same and to Stop the capture to
+    keep the frames taken so far. The GNOME Shell recorder's stderr is now kept for this as well.
+  - The recorder is not restarted. Stop assembles the frames it sent, and does not fail because it exited
+    before Stop (this amends LBA-REQ-109, whose other failures still fail Stop: an exit after Stop asked, a
+    kill, a drive or ring failure, a cut-off last frame).
+  - On the ffmpeg ring path a watchdog looks at the frame count once a second (`FRAME_SOURCE_TICK_MS`),
+    from the moment the capture is handed over until the recorder exits or Stop. No frame for longer than
+    the threshold, the larger of 5 s (`FRAME_SOURCE_STALL_FLOOR_MS`) and 10 frame periods
+    (`FRAME_SOURCE_STALL_PERIODS`, a period being 1 / `captureMaxFps` for a launch and
+    `desktopCaptureIntervalSeconds` for Capture Desktop) rounded up to a millisecond, marks the source
+    stalled: one warning and the Output line `capture frame source stalled: no frame for more than <s> s,
+    after N frame(s), the last at <ISO time>` (or `, before any frame`). The time is measured from the last
+    frame, or from the handover when no frame came. The capture goes on. The first frame after that marks
+    the source running again, with the Output line `capture frame source running again: N frame(s), the
+    last at <ISO time>` and no warning. Each stall warns once; a later stall warns again.
+  - `capture-status.json` gets an optional `frameSource` object, in the capturing beacons and in the
+    final `stopped` or `failed` beacon; the top-level states do not change. Its fields are `state`
+    (`running`, `stalled` or `stopped`), `frames` (the frame count, or null), `lastFrameAt` (ISO time of
+    the last frame, or null), `stallThresholdMs` (or null), `stalls` (how many times it stalled),
+    `reason` (null while running), `exitCode`, `signal` and `stderrTail` (null unless it exited) and
+    `updatedAt`. The capturing beacon is rewritten at the handover, at each stall, resume and exit, and at a
+    tick when the frame count changed: at most once a tick, never once per frame. The beacon of a start
+    that failed has no `frameSource`.
+  - The watchdog timer is cleared when the recorder exits, at Stop and when the start fails, and no report
+    follows Stop.
+- Verification: `node test/frame-source-watch.mjs` (the watchdog on a fake clock and timer), `node
+  test/extension-activation.mjs` (fake ffmpeg and GNOME Shell recorders that stall, die and exit at Stop)
+  and the capture-status self-test in the gate `handoff-capture-status` (T-116). Thirty-seven mutants each
+  fail a check: ignoring the 5 s floor, nine frame periods instead of ten, a stall at exactly the threshold,
+  timing the stall from the creation or the handover instead of the last frame, a repeated stall warning, a
+  stall never cleared or cleared without a frame, a status written per frame or every tick, a frame count off
+  by one, `lastFrameAt` set to the handover, an exit reported twice or after Stop, a timer left running after
+  an exit, at Stop or after a failed start, eleven stderr lines, a signal reported as an exit code, no
+  warning, a beacon without `frameSource` (capturing, stopped, failed, or in the staged builder), frames not
+  counted, the exit not watched, the watch never started, an exit before Stop failing Stop, an exit at Stop
+  passing Stop, a Wayland recorder timed, a desktop capture timed at the maximum frame rate or a launch at
+  the desktop interval, the GNOME Shell recorder's stderr dropped, and the self-test accepting a wrong
+  state, a stall without a reason or a null `frameSource`.
+
+### LBA-REQ-117: Each frame is timed when ffmpeg grabbed it
+
+- Status: Proven
+- Area: Actor / run-result (capture timing)
+- Statement: The extension shall time each frame that ffmpeg records for a desktop or LabVIEW-launch capture by when ffmpeg grabbed it and, from the first grab time it cannot trust, by each frame's arrival for the rest of the capture, recording which clock it used and why.
+- Rationale: A frame was timed when its PNG finished arriving on ffmpeg's stdout (LBA-REQ-109 kept "every
+  frame's arrival time"). ffmpeg holds several frames between grabbing the screen and writing a PNG, and
+  encoding a large desktop as PNG is slow, so every frame, every marker and every frame-to-resource
+  alignment was late by the depth of that pipeline. The operator's 1.6.7 capture with a Desktop Execution
+  Trace Toolkit trace (Windows, gdigrab, two monitors, 12 fps maximum, 2,273 frames over 189.28 s) showed a
+  DETT event's redraw first in a frame 566.7 ms later at p50 (868.2 ms at p95, 903.9 ms at most), and a new
+  second on the taskbar clock 539.7 ms after the second boundary (630.3 ms at p95). A painted clock in the
+  offline Windows Sandbox put the arrival 685 ms after the screen at p50. gdigrab and x11grab already stamp
+  each frame with the wall clock when they grab it (`av_gettime()`, in microseconds), as the GPU series is
+  timed by its source's `timestamp` column, not by its arrival (#19).
+- Acceptance Criteria:
+  - Support: Capture Desktop and Capture LabVIEW Launch on Windows and Xorg run
+    `<ffmpeg> -hide_banner -h filter=metadata` (`ffmpegMetadataFilterHelpText`, src/captureHost.ts) at the
+    start, and list grab times only when it lists the metadata filter's `direct` option
+    (`ffmpegFrameGrabTimesSupported`, src/capturePlatform.ts; ffmpeg 4.3 added it). Otherwise ffmpeg gets
+    the arguments it had and every frame is timed by its arrival, for the reason `this ffmpeg cannot list
+    the time it grabs each frame (its metadata filter has no direct option, which ffmpeg 4.3 added)`, or,
+    when the probe printed nothing within its 5 s (a first start can take longer while a new binary is
+    scanned), `ffmpeg did not say whether it can list the time it grabs each frame (-hide_banner -h
+    filter=metadata printed nothing within 5 s)`.
+  - Arguments: with support, `ffmpegPipeCaptureArgsForPlatform` adds `-copyts -vf
+    settb=1/1000000,metadata=mode=add:key=lba_frame:value=1,metadata=mode=print:key=lba_frame:direct=1:file=frame-grab-times.txt
+    -enc_time_base 1/1000000` after the passthrough option and before `-f image2pipe`; without support the
+    arguments are what they were, byte for byte. `-copyts` keeps the grabber's wall-clock timestamps, the
+    filter prints each frame's timestamp as it passes, and `-enc_time_base` keeps two frames grabbed in the
+    same 1/maximum slot from logging "non monotonically increasing dts". ffmpeg runs in the run folder, so
+    `frame-grab-times.txt` (`FRAME_GRAB_TIMES_FILE`) lands there and the filter needs no path escaping; a
+    configured `ffmpegPath` with a folder in it is already made absolute (LBA-REQ-112).
+  - The list: `FrameGrabTimesReader` (src/frameGrabTimes.ts) reads `frame-grab-times.txt` from where it
+    stopped, keeps a partial last line for the next read, takes the `frame:N pts:P` lines and skips the
+    others, ignores a line longer than 1 KiB, and keeps no entry for a frame already passed, so its memory
+    stays bounded however long the capture. `P` is the grab time in integer microseconds; the printed
+    `pts_time` has too few digits and is not read, and a `NOPTS` time is not a time.
+  - Trust: `FrameGrabStamper` times ring frame k (from 1) by the listed frame k-1's `P` / 1000 when, as the
+    frame arrives, that time is listed, finite, later than the previous frame's time (gdigrab and x11grab read
+    the wall clock in microseconds before each copy of the screen, so two frames never share one, and a time
+    equal to the previous frame's is refused as `the frame's grab time equals the previous frame's`), at most
+    50 ms (`FRAME_GRAB_MAX_AHEAD_MS`) after the wall clock and at most 60 s (`FRAME_GRAB_MAX_AGE_MS`) plus
+    two frame periods before it (`frameGrabMaxAgeMs`; a period is 1 /
+    `captureMaxFps` for a launch and `desktopCaptureIntervalSeconds` for Capture Desktop, whose encoder
+    hands a frame back only when the next one is grabbed). The first frame that fails, or a list that cannot
+    be read, times that frame and every later frame of the capture by its arrival, so a capture never mixes
+    the two clocks, and the Output channel says once `frame times: from frame N on, each frame is timed by
+    its arrival instead of by when ffmpeg grabbed it, because <reason> (LBA-REQ-117)`. The start's Output
+    names the clock and the list, or the reason for arrival times.
+  - Ring: `CaptureRing`'s `frameTime` option gives each frame's time. `publish()` puts it in the frame's
+    short packet as `epochMs` and in a new stream's header as `firstEpochMs`, so the file's mtime, the TDMS
+    time (LBA-REQ-110), `capture.json` `tMs` and the rate achieved (LBA-REQ-112) follow it, while
+    `timingTicks64` stays the arrival tick that orders the frames and times the drain (LBA-REQ-109). A
+    `frameTime` that throws or gives a number that is not finite leaves that frame its arrival.
+  - Record: at Stop, after the ring has written every frame and before assembly, `capture-meta.json`, and
+    through it `capture.json` `meta`, gets `frameClock`: `recorder` for grab times; `arrival` with
+    `frameClockReason` and, after a fallback, the first such frame as `frameClockFallbackFrame`; or
+    `recording` on GNOME Wayland, whose frames Stop already times by the recording's own timestamps after
+    the start (LBA-REQ-112). `frame-grab-times.txt` stays in the run folder as evidence.
+  - Unchanged: the GNOME Wayland path, resource and GPU sample times, the local-model capture loop, whose
+    ffmpeg writes its frames itself, and the frame-source watchdog of LBA-REQ-116, which still counts
+    frames as they arrive.
+- Verification: `node test/frame-grab-times.mjs` (the reader on 16-byte reads, and the stamper on a fake
+  clock), `node test/capture-platform.mjs` (the arguments and the support check) and `node
+  test/extension-activation.mjs` (the ring's `frameTime`, and a fake ffmpeg that lists grab times in its
+  working directory, lists none, lists one ahead of the clock, lists ones over a minute old for Capture
+  Desktop, cannot list them, or prints no help) (T-117). `experiments/mprr-capture-ring/frame-clock`
+  captured a painted clock for 20 s at a 12 fps maximum with a real gdigrab (ffmpeg 8.1.2, 3050x1668) in the
+  offline Windows Sandbox, through the extension's compiled argument builder, ring and stamper: all 239
+  frames were timed by their grab and decoded, frame time − painted time had a p50 of −8.2 ms and a p95 of
+  its absolute value of 25.2 ms (−29.1 to 14.8 ms), against an arrival lag of 830 ms at p50 (610.2 to 952.7
+  ms) in the same run, each mtime was its frame time, and ffmpeg logged no "non monotonically increasing
+  dts" (9 times in 10 s without `-enc_time_base`) and quit with exit 0 at Stop. Sixty-nine mutants each
+  fail a check: in the reader, a line matched other than from its start, a time with a fraction taken, a gap
+  in the list not seen, lines kept once passed, a closed list read, the end of the file never reached, the
+  offset never advanced, a line split between two reads lost, an overlong line's tail taken as a line, never
+  ended or kept whole, and the file left open; in the stamper, frame k timed by listed frame k, the time
+  read in seconds, a frame with no time taken, an equal time taken or said to be earlier, the order
+  unchecked, the previous time forgotten, no slack
+  ahead of the clock, 500 ms of it or a time exactly 50 ms ahead refused, the age unchecked, two minutes of
+  it, its option or its two frame periods ignored or a time exactly at the limit refused, a clock at zero,
+  the fallback not kept, the list left open after it or at close, a throwing Output handler let through,
+  the frame that falls back timed 0 and a state without its reason; in the arguments, any `direct` or one
+  on the first line only taken as support, grab times by default or without the passthrough option, no
+  `-copyts`, `direct=0`, a millisecond encoder or filter time base, the options after `-f image2pipe` and
+  the list under another name; the help of another filter asked or not read; in the ring, the option
+  dropped, the next frame's time asked, the header or the packet left at the arrival, and a time that is
+  not a number kept or a throw let through; and in the extension, support ignored or assumed, the help's
+  answer not kept, an ffmpeg that printed no help said to have no `direct` option or the reverse, ffmpeg
+  run outside the run folder, the ring not timed, the age without its frame periods, a silent fallback, no
+  start line for either clock, the clock not recorded, the list left open at Stop, Wayland recorded as
+  arrival, arrival without its reason, grab times recorded as arrival and a fallback without its frame.
 
 ## Traceability (requirement → architecture view / test)
 

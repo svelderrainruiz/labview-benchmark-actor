@@ -16,6 +16,7 @@
 | --- | --- | --- | --- | --- |
 | Specification Package Overview | `README.md` | Maintainers | scope, standards-baseline, or move-status change | standards-release stamp and lane links stay resolvable |
 | Software Specification | `docs/requirements/srs.md` | Maintainers | benchmarking, UI, transport, or install-route change | active `LBA-REQ` IDs and criteria stay current |
+| System Specification | `docs/requirements/syrs.md` | Maintainers | change to what the host, its RAM or drives, ffmpeg, or a capture's readers must do | `LBA-SYS-REQ` rows have fit criteria and name, in CodeRef, the `LBA-REQ` rows they allocate |
 | Architecture Description | `docs/architecture/overview.md` | Maintainers | topology, transport, or view/decision change | viewpoints and decisions trace to `LBA-REQ` IDs |
 | Autonomous Actor Protocol Decision | `docs/architecture/adr/ADR-0081-signed-autonomous-actor-protocol.md` | Maintainers | actor authorization, task transport, candidate binding, replay, or outcome-signing change | `LBA-REQ-098` and `T-098` re-run the signed request/response fail-closed contract |
 | Autonomous Actor Service Decision | `docs/architecture/adr/ADR-0082-persistent-lbabus-autonomous-actor-service.md` | Maintainers | actor daemon, durable delivery state, workload adapter, CAS bounds, or local key configuration change | `LBA-REQ-099` and `T-099` re-run the persistent service and `lbabus` daemon contract |

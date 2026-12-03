@@ -5,9 +5,9 @@ name: extension-release
 # Release and installs it into the guest (mirrors how the lbabus nupkg ships as a Release asset).
 #
 # Trigger: workflow_dispatch (input: version X.Y.Z) is the live path -- it builds, agreement-gates,
-# keyless-signs, and uploads the signed .vsix as a run artifact; a maintainer then cuts the immutable
-# GitHub Release locally with an authorized bypass token (the org ruleset blocks `git push` of the tag,
-# so the retained `push: tags: ext-v*` trigger cannot fire for a new release). X.Y.Z must match "version"
+# keyless-signs, and uploads the signed .vsix as a run artifact; after the operator approves the release (he
+# approves every LBA deployment) a maintainer cuts the immutable GitHub Release locally from that artifact, which
+# creates the tag and fires the retained `push: tags: ext-v*` trigger as a re-validation. X.Y.Z must match "version"
 # in package.json. The publish is fail-closed behind the bidirectional WIN <-> LINUX agreement gate
 # (component: extension) - neither plane may unilaterally ship the extension.
 
@@ -15,11 +15,10 @@ on:
   push:
     tags:
       - 'ext-v*.*.*'
-  # Under the org tag-creation ruleset a maintainer cannot `git push` an ext-v* tag, so the push trigger above
-  # cannot fire for a new release; workflow_dispatch is the live path. It builds, agreement-gates, keyless-signs,
-  # and UPLOADS the signed .vsix (+ .sigstore/.pem/.sig) as a run artifact; a maintainer then cuts the immutable
-  # release locally with an authorized bypass token (`gh release create ext-vX.Y.Z staging/*`), attaching the
-  # signed .vsix AT CREATION (immutable-safe). The push path is retained for if the ruleset is ever lifted.
+  # workflow_dispatch is the live path. It builds, agreement-gates, keyless-signs, and UPLOADS the signed .vsix
+  # (+ .sigstore/.pem/.sig) as a run artifact; after the operator approves the release a maintainer cuts the
+  # immutable release locally (`gh release create ext-vX.Y.Z staging/*`), attaching the signed .vsix AT CREATION
+  # (immutable-safe). That creates the ext-v* tag, so the push trigger above fires and only re-validates at the tag.
   workflow_dispatch:
     inputs:
       version:
@@ -207,8 +206,8 @@ jobs:
       # (COLLAB_TRANSPORT=net). This drops the last GitHub-Discussion dependency from the publish pipeline.
 
       - name: Upload the keyless-signed release assets (immutable-release + org-ruleset safe)
-        # Under the org tag-creation ruleset the in-Actions github.token cannot create the ext-v* tag; only a
-        # maintainer's authorized bypass token can (via the releases API). So the reliable output of this job is
+        # This job does not cut the release: a maintainer cuts it after the operator approves it (he approves
+        # every LBA deployment). So the reliable output of this job is
         # the SIGNED staging set (.vsix + its .sigstore/.pem/.sig) as a run artifact. After the bidirectional
         # agreement gate is green a maintainer downloads it and runs `gh release create ext-vX.Y.Z staging/*`,
         # attaching the signed .vsix AT CREATION (immutable-safe). Mirrors how acg-attest-v0.0.2 was cut.
@@ -219,12 +218,12 @@ jobs:
           if-no-files-found: error
 
       - name: Create GitHub Release
-        # Under the org tag-creation ruleset the maintainer cuts the release LOCALLY from the signed artifact
-        # with a bypass token; that `gh release create` also creates the ext-v* tag, which FIRES this push
+        # The maintainer cuts the release LOCALLY from the signed artifact after the operator's approval;
+        # that `gh release create` also creates the ext-v* tag, which FIRES this push
         # trigger. So on push the release usually ALREADY exists -- detect it and no-op (this run then serves as
         # a post-cut re-validation of build + agreement + agent-last-gate at the tagged commit). Only if the
-        # release is somehow absent (e.g. a future world where the ruleset is lifted and the tag was pushed
-        # directly) do we create it from the freshly staged + signed assets.
+        # release is somehow absent (e.g. the tag was pushed directly) do we create it from the freshly staged +
+        # signed assets.
         if: ${{ github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -244,7 +243,8 @@ jobs:
   publish:
     # Marketplace publish with Trusted Publishing (GitHub OIDC): the svelderrainruiz publisher's policy trusts this
     # repository, this workflow file, and the `marketplace` environment, so no publishing secret is stored and the
-    # Marketplace credential lives 15 minutes. The environment's required reviewer approves each deployment AFTER
+    # Marketplace credential lives 15 minutes. The operator alone approves each `marketplace` deployment (the agent
+    # never calls the pending_deployments API), AFTER
     # the human reviewer-VM last gate and the bidirectional WIN <-> LINUX agreement gate (the `release` job's
     # needs). It publishes the canonical GitHub Release asset only when its sha256 equals the artifact staged,
     # tested, and agreement-gated by this run. Packaging stays on the repository's pinned vsce; only the upload

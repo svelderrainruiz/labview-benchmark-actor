@@ -161,12 +161,103 @@ export function appendCaptureMarker(capturePath: string, marker: unknown): numbe
 }
 
 /**
- * Resolve one capture directory under a captures root: `run-<uuid>` for an explicit run id, or the latest
- * capture (by capture-meta.json/capture.json time) for `latest`/undefined. Only real directories holding a
- * capture.json qualify; symlinks and other names are ignored. Throws a readable error otherwise.
+ * LBA-REQ-115: the same stored marker. Correlator ids restart in each session, so a marker is identified by its
+ * `id`, `kind`, `instantMs` and `frameIndex` together.
  */
-export function resolveCaptureDir(root: string, runId?: string): { dir: string; runId: string } {
-  if (!root || !existsSync(root)) throw new Error('no capture root is configured or it does not exist');
+export function sameStoredMarker(a: unknown, b: unknown): boolean {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  return x.id === y.id && x.kind === y.kind && x.instantMs === y.instantMs && x.frameIndex === y.frameIndex;
+}
+
+function readCaptureMarkers(capturePath: string): { record: CaptureRecordLike; markers: unknown[] } {
+  const record = JSON.parse(readFileSync(capturePath, 'utf8')) as CaptureRecordLike;
+  return { record, markers: Array.isArray(record.markers) ? record.markers : [] };
+}
+
+/**
+ * LBA-REQ-115: remove exactly one stored marker, the first that is {@link sameStoredMarker} as `marker`, and
+ * return it with its index. When none matches, capture.json is not written and null is returned.
+ */
+export function removeCaptureMarker(capturePath: string, marker: unknown): { marker: unknown; index: number } | null {
+  const { record, markers } = readCaptureMarkers(capturePath);
+  const index = markers.findIndex((stored) => sameStoredMarker(stored, marker));
+  if (index < 0) return null;
+  const [removed] = markers.splice(index, 1);
+  record.markers = markers;
+  writeCaptureRecord(capturePath, record);
+  return { marker: removed, index };
+}
+
+/**
+ * LBA-REQ-115: put a removed marker back at `index` (clamped to the list; any other value appends). When the
+ * same marker is already stored, or `marker` is not an object, capture.json is not written and null is returned.
+ */
+export function restoreCaptureMarker(capturePath: string, marker: unknown, index: unknown): number | null {
+  if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return null;
+  const { record, markers } = readCaptureMarkers(capturePath);
+  if (markers.some((stored) => sameStoredMarker(stored, marker))) return null;
+  const at = typeof index === 'number' && Number.isInteger(index) && index >= 0 ? Math.min(index, markers.length) : markers.length;
+  markers.splice(at, 0, marker);
+  record.markers = markers;
+  writeCaptureRecord(capturePath, record);
+  return at;
+}
+
+/**
+ * LBA-REQ-115: remove the stored markers at `indexes` in one write; returns each removed marker with the index
+ * it had. Indexes outside the list are ignored; when none is left, capture.json is not written. Given the markers
+ * the indexes were chosen from, it removes nothing and throws when the stored markers are no longer exactly those,
+ * since the indexes may then name other markers.
+ */
+export function removeCaptureMarkersAt(capturePath: string, indexes: readonly number[], listed?: readonly unknown[]): Array<{ marker: unknown; index: number }> {
+  const { record, markers } = readCaptureMarkers(capturePath);
+  if (listed !== undefined && JSON.stringify(markers) !== JSON.stringify(listed)) {
+    throw new Error(`the markers in ${capturePath} changed after they were listed, so none was removed: list them again`);
+  }
+  const chosen = new Set(indexes.filter((i) => Number.isInteger(i) && i >= 0 && i < markers.length));
+  if (chosen.size === 0) return [];
+  const removed = markers.map((marker, index) => ({ marker, index })).filter(({ index }) => chosen.has(index));
+  record.markers = markers.filter((_marker, index) => !chosen.has(index));
+  writeCaptureRecord(capturePath, record);
+  return removed;
+}
+
+/**
+ * LBA-REQ-115 (MCP `remove_capture_marker`): remove the marker an agent names by `id` or by `markerIndex`.
+ * An unknown id, an id more than one stored marker has, or an index outside the list is refused (no write).
+ */
+export function removeCaptureMarkerByRef(
+  capturePath: string,
+  ref: { id?: string; markerIndex?: number }
+): { marker: unknown; index: number; remaining: number } {
+  const { markers } = readCaptureMarkers(capturePath);
+  let index: number;
+  if (ref.markerIndex !== undefined) {
+    index = ref.markerIndex;
+    if (!Number.isInteger(index) || index < 0 || index >= markers.length) {
+      throw new Error(`markerIndex ${String(ref.markerIndex)} is out of range: the capture has ${markers.length} marker(s)`);
+    }
+  } else {
+    if (typeof ref.id !== 'string' || ref.id.length === 0) throw new Error('give a marker id or a markerIndex');
+    const holders = markers
+      .map((m, i) => (m && typeof m === 'object' && (m as Record<string, unknown>).id === ref.id ? i : -1))
+      .filter((i) => i >= 0);
+    if (holders.length === 0) throw new Error(`no marker has id ${JSON.stringify(ref.id)}`);
+    if (holders.length > 1) throw new Error(`id ${JSON.stringify(ref.id)} is held by markers ${holders.join(', ')}; give markerIndex instead`);
+    index = holders[0];
+  }
+  const [removed] = removeCaptureMarkersAt(capturePath, [index], markers);
+  return { marker: removed.marker, index, remaining: markers.length - 1 };
+}
+
+/**
+ * The capture directories under a captures root, latest first (by capture-meta.json/capture.json time): only real
+ * `run-<uuid>` directories holding a capture.json qualify; symlinks and other names are ignored.
+ */
+export function listCaptureDirs(root: string): Array<{ dir: string; runId: string }> {
+  if (!root || !existsSync(root)) return [];
   const base = realpathSync(root);
   const candidates = readdirSync(base)
     .map((name) => ({ name, match: RUN_DIRECTORY.exec(name) }))
@@ -175,18 +266,30 @@ export function resolveCaptureDir(root: string, runId?: string): { dir: string; 
       const dir = path.join(base, name);
       return !lstatSync(dir).isSymbolicLink() && lstatSync(dir).isDirectory() && existsSync(path.join(dir, 'capture.json'));
     });
-  if (runId !== undefined && runId !== 'latest') {
-    const hit = candidates.find(({ match }) => match![1].toLowerCase() === runId.toLowerCase());
-    if (!hit) throw new Error(`capture ${runId} not found under the capture root`);
-    return { dir: path.join(base, hit.name), runId: hit.match![1] };
-  }
-  if (candidates.length === 0) throw new Error('no assembled capture (capture.json) under the capture root');
   const timeOf = (name: string): number => {
     const meta = path.join(base, name, 'capture-meta.json');
     return statSync(existsSync(meta) ? meta : path.join(base, name, 'capture.json')).mtimeMs;
   };
-  const latest = candidates.sort((a, b) => timeOf(b.name) - timeOf(a.name) || b.name.localeCompare(a.name))[0];
-  return { dir: path.join(base, latest.name), runId: latest.match![1] };
+  return candidates
+    .sort((a, b) => timeOf(b.name) - timeOf(a.name) || b.name.localeCompare(a.name))
+    .map(({ name, match }) => ({ dir: path.join(base, name), runId: match![1] }));
+}
+
+/**
+ * Resolve one capture directory under a captures root: `run-<uuid>` for an explicit run id, or the latest
+ * capture (by capture-meta.json/capture.json time) for `latest`/undefined. Only real directories holding a
+ * capture.json qualify; symlinks and other names are ignored. Throws a readable error otherwise.
+ */
+export function resolveCaptureDir(root: string, runId?: string): { dir: string; runId: string } {
+  if (!root || !existsSync(root)) throw new Error('no capture root is configured or it does not exist');
+  const captures = listCaptureDirs(root);
+  if (runId !== undefined && runId !== 'latest') {
+    const hit = captures.find((capture) => capture.runId.toLowerCase() === runId.toLowerCase());
+    if (!hit) throw new Error(`capture ${runId} not found under the capture root`);
+    return hit;
+  }
+  if (captures.length === 0) throw new Error('no assembled capture (capture.json) under the capture root');
+  return captures[0];
 }
 
 /** The capture id of a capture directory: the uuid of `run-<uuid>`, else the directory name. */

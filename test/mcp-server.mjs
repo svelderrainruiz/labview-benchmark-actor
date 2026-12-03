@@ -54,8 +54,8 @@ assert(init.result.capabilities && init.result.capabilities.tools, 'initialize a
 
 const listed = await core.handleBenchmarkActorMcpMessage({ id: 2, method: 'tools/list' }, deps);
 const names = listed.result.tools.map((t) => t.name);
-assert(names.length === 6, 'tools/list publishes 6 tools');
-for (const n of ['get_host_capabilities', 'get_benchmark_series', 'poll_coordination_bus', 'post_coordination_note', 'export_capture_clip', 'add_capture_marker']) {
+assert(names.length === 7, 'tools/list publishes 7 tools');
+for (const n of ['get_host_capabilities', 'get_benchmark_series', 'poll_coordination_bus', 'post_coordination_note', 'export_capture_clip', 'add_capture_marker', 'remove_capture_marker']) {
   assert(names.includes(n), `tools/list includes ${n}`);
 }
 for (const t of listed.result.tools) {
@@ -163,7 +163,7 @@ const extraDeps = {
   },
 };
 const extraList = await core.handleBenchmarkActorMcpMessage({ id: 20, method: 'tools/list' }, extraDeps);
-assert(extraList.result.tools.length === 7 && extraList.result.tools.some((t) => t.name === 'demo_grid_tool'), 'tools/list folds injected extra tools alongside the 6 core tools');
+assert(extraList.result.tools.length === 8 && extraList.result.tools.some((t) => t.name === 'demo_grid_tool'), 'tools/list folds injected extra tools alongside the 7 core tools');
 const extraCall = await core.handleBenchmarkActorMcpMessage({ id: 21, method: 'tools/call', params: { name: 'demo_grid_tool', arguments: { x: 1 } } }, extraDeps);
 assert(JSON.parse(extraCall.result.content[0].text).ok === true, 'tools/call routes a folded tool to dispatchExtraTool and wraps its plain result');
 const alreadyWrappedDeps = {
@@ -193,7 +193,7 @@ assert(
   'loadAcgGridTools folds the 9 ACG grid tools into the server deps from the staged bundle'
 );
 const gridList = await core.handleBenchmarkActorMcpMessage({ id: 30, method: 'tools/list' }, gridDeps);
-assert(gridList.result.tools.length === 15, 'the folded deps publish all 15 tools (6 core + 9 grid)');
+assert(gridList.result.tools.length === 16, 'the folded deps publish all 16 tools (7 core + 9 grid)');
 const gridOk = await core.handleBenchmarkActorMcpMessage({ id: 31, method: 'tools/call', params: { name: 'spin_up_witness', arguments: { plane: 'WIN' } } }, gridDeps);
 assert(JSON.parse(gridOk.result.content[0].text).plane === 'WIN', 'a folded grid tool executes via the loaded deps');
 const gridBad = await core.handleBenchmarkActorMcpMessage({ id: 32, method: 'tools/call', params: { name: 'run_quorum', arguments: {} } }, gridDeps);
@@ -311,6 +311,13 @@ assert(envCapture.LBA_CAPTURE_ROOT === '/private/global-storage/captures', 'busE
 assert(envCapture.LBA_FFMPEG_PATH === undefined, 'busEnvFromConfig omits LBA_FFMPEG_PATH when the ffmpegPath setting is empty');
 const envFfmpeg = providerMod.busEnvFromConfig({ netHosts: '', netLog: '' }, '', '/opt/ffmpeg/bin/ffmpeg');
 assert(envFfmpeg.LBA_FFMPEG_PATH === '/opt/ffmpeg/bin/ffmpeg' && envFfmpeg.LBA_CAPTURE_ROOT === undefined, 'busEnvFromConfig passes the configured ffmpegPath to the MCP server for export_capture_clip');
+// LBA-REQ-108: the MCP capture tools read the same captures folder as the capture commands.
+const storageRoot = join(root, 'capture-drive');
+const gsDir = join(root, 'global-storage');
+assert(providerMod.mcpCaptureRoot('', gsDir) === join(gsDir, 'captures'), 'mcpCaptureRoot keeps global storage when captureStorageRoot is empty');
+assert(providerMod.mcpCaptureRoot(storageRoot, gsDir) === join(storageRoot, 'captures') && providerMod.mcpCaptureRoot(storageRoot, undefined) === join(storageRoot, 'captures'), 'mcpCaptureRoot follows captureStorageRoot');
+assert(providerMod.mcpCaptureRoot('relative', gsDir) === '' && providerMod.mcpCaptureRoot('', undefined) === '', 'mcpCaptureRoot gives no root for an invalid setting or a host without global storage');
+assert(providerMod.mcpCaptureRoot(null, gsDir) === '' && providerMod.mcpCaptureRoot(5, gsDir) === '', 'mcpCaptureRoot gives no root, not global storage, for a non-string setting');
 const fDefault = providerMod.buildBenchmarkActorMcpServerDefinitionFields({ extensionPath: '/x', execPath: '/node', version: '1.2.3' });
 assert(fDefault.args[0] === providerMod.resolveBenchmarkActorMcpServerScriptPath('/x') && fDefault.version === '1.2.3', 'buildFields resolves the default script path + carries the version');
 const capturedDirect = [];
@@ -358,7 +365,7 @@ await new Promise((resolve, reject) => {
       assert(got.get(1).result.protocolVersion === '2025-06-18', '[stdio] initialize protocol version');
       assert(got.get(1).result.serverInfo.name === 'labview-benchmark-actor', '[stdio] initialize serverInfo name');
       const stdioTools = got.get(2).result.tools.map((t) => t.name);
-      assert(stdioTools.length === 15, '[stdio] tools/list folds the 6 core + 9 ACG grid tools (15 total)');
+      assert(stdioTools.length === 16, '[stdio] tools/list folds the 7 core + 9 ACG grid tools (16 total)');
       for (const g of ['run_quorum', 'verify_attestation', 'verify_inclusion', 'verify_before_install', 'spin_up_witness']) {
         assert(stdioTools.includes(g), `[stdio] tools/list includes the folded grid tool ${g}`);
       }

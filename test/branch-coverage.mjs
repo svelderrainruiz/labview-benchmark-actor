@@ -376,6 +376,16 @@ assert.deepEqual(richCapture.counterKeys, ['x']);
 assert.deepEqual(richCapture.diskNames, ['C:']);
 assert.equal(richCapture.dualPacket.authoritativeFrames, 1);
 assert.equal(buildLaunchCapture({ frames: [{ imageFile: 'x', imageBytes: 1 }], capacityBytes: 1 }).dualPacket.outcome, 'short-protection-blocked');
+// Short packets without a long payload (the capture ring deferred or lost the PNG): they join the receipt in
+// frame-number order; a number that also has an image counts as written, and repeats count once.
+throws(() => buildLaunchCapture({ frames: [{ imageFile: 'a.png', imageBytes: 1 }], framesWithoutPayload: [2] }), /frameNumber/);
+throws(() => buildLaunchCapture({ frames: [{ imageFile: 'a.png', imageBytes: 1, frameNumber: 1 }], framesWithoutPayload: ['2'] }), /not a frame number/);
+const ringReceipt = buildLaunchCapture({
+  frames: [{ imageFile: 'frame-00004.png', imageBytes: 5, frameNumber: 4 }, { imageFile: 'frame-00001.png', imageBytes: 7, frameNumber: 1 }],
+  framesWithoutPayload: [3, 2, 3, 4],
+}).dualPacket;
+assert.deepEqual(ringReceipt.frames.map((f) => [f.frameIndex, f.longBytes]), [[0, 7], [1, 0], [2, 0], [3, 5]]);
+assert.equal(ringReceipt.outcome, 'degraded-long-deferred');
 
 assert.equal(buildCapturingStatus().runDir, null);
 assert.equal(buildFailedStatus({ error: null }).error, 'unknown');

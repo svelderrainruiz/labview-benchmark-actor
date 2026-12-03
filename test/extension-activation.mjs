@@ -8,9 +8,9 @@
 // Usage: npm test   (== npm run compile && node test/extension-activation.mjs)
 
 import Module, { createRequire } from 'node:module';
-import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, rmSync, statSync, copyFileSync, chmodSync, utimesSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, statSync, copyFileSync, chmodSync, utimesSync, readlinkSync, realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, posix, relative as relativePath, resolve as resolvePath, sep, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -50,14 +50,21 @@ const warnMessages = [];
 const warnResponseQueue = [];
 const sentCommands = [];
 const inputQueue = [];
+// LBA-REQ-115: each showQuickPick call is recorded; the queued answer is a function of the items (undefined cancels).
+const quickPickCalls = [];
+const quickPickQueue = [];
 const errorResponseQueue = [];
 const openedExternal = [];
-const configStore = {};
+// LBA-REQ-110: what the extension tells the reviewer in its Output channel.
+const outputLines = [];
+// The host's free disk space must not decide unrelated capture tests; the LBA-REQ-108 tests set their own minimum.
+// Captures use the smallest RAM ring (16 MiB) so each test capture does not commit the 256 MiB default.
+const configStore = { captureMinFreeGiB: 0, captureRingMiB: 16 };
 const taskProviders = [];
 let agentsContentProvider = null;
 const mockVscode = {
   window: {
-    createOutputChannel: () => ({ append() {}, appendLine() {}, show() {}, dispose() {} }),
+    createOutputChannel: () => ({ append() {}, appendLine(line) { outputLines.push(String(line)); }, show() {}, dispose() {} }),
     showInputBox: async (options) => {
       const value = inputQueue.shift();
       if (options && typeof options.validateInput === 'function' && value !== undefined) {
@@ -71,6 +78,12 @@ const mockVscode = {
     showInformationMessage: (message) => {
       infoMessages.push(message);
       return Promise.resolve(infoResponseQueue.length ? infoResponseQueue.shift() : undefined);
+    },
+    showQuickPick: async (items, options) => {
+      const resolved = await items;
+      quickPickCalls.push({ items: resolved, options });
+      const answer = quickPickQueue.shift();
+      return typeof answer === 'function' ? answer(resolved) : answer;
     },
     withProgress: async (_options, task) => task({ report() {} }),
     showWarningMessage: (message) => {
@@ -95,6 +108,11 @@ const mockVscode = {
         webview: {
           _html: '',
           _msgHandler: null,
+          _posted: [],
+          postMessage(message) {
+            this._posted.push(message);
+            return Promise.resolve(true);
+          },
           asWebviewUri: (u) => ({ toString: () => `vscode-resource://${u && u.path ? u.path : u}` }),
           cspSource: 'vscode-webview:',
           onDidReceiveMessage(handler, _thisArg, disposables) {
@@ -202,6 +220,13 @@ const mockVscode = {
 // success / non-zero-exit / spawn-error branches deterministically (the test sets `spawnMode`).
 let spawnMode = { code: 0 };
 const spawnCalls = [];
+// An 'error' a mocked child or its stdin emits with no listener: Node would crash the extension host with it.
+const unhandledErrors = [];
+// LBA-REQ-109: what a recorder started with `-f image2pipe` writes to its stdout (PNG bytes, in these reads).
+let pipeChunks = [];
+// How a piped recorder ends (its exit code) and what it writes to stderr; with `ignoresQuit` it sends its frames and
+// closes only when killed.
+let pipeExit = { code: 0, stderr: [] };
 let execFileHandler = () => {
   throw Object.assign(new Error('spawn lbabus ENOENT'), { code: 'ENOENT' });
 };
@@ -218,24 +243,70 @@ const execFileMock = (_file, _args, optionsOrCallback, maybeCallback) => {
     callback(error);
   }
 };
-execFileMock[Symbol.for('nodejs.util.promisify.custom')] = async (file, args) => execFileHandler(file, args);
+execFileMock[Symbol.for('nodejs.util.promisify.custom')] = async (file, args, options) => execFileHandler(file, args, options);
 const childProcessMock = {
   spawnSync: (...args) => spawnSyncHandler(...args),
   execFile: execFileMock,
   spawn: (_file, _args, opts) => {
     const streamOutput = _file === 'gjs' ? `READY:${_args.at(-1)}.mp4\n` : '[mprr] run\n';
-    const mkStream = () => ({ on(event, cb) { if (event === 'data') { cb(Buffer.from(streamOutput)); } return this; } });
+    const piped = Array.isArray(_args) && _args.includes('image2pipe');
+    if (piped && spawnMode.throwPiped) throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' });
+    // With `throwSampler`, the resource sampler (bash or powershell) throws as spawn can (EMFILE), after the recorder started.
+    if ((_file === 'bash' || _file === 'powershell') && spawnMode.throwSampler) throw Object.assign(new Error('spawn EMFILE'), { code: 'EMFILE' });
+    const mkStream = (chunks) => ({ on(event, cb) { if (event === 'data') { for (const chunk of chunks) cb(chunk); } return this; } });
     const handlers = {};
-    const emitClose = () => { if (handlers.close) handlers.close(spawnMode.code); };
+    const emitClose = (signal = null) => { if (handlers.close) handlers.close(signal ? null : piped ? pipeExit.code : spawnMode.code, signal); };
+    // LBA-REQ-109: a piped recorder writes its frames only when asked to quit, just before it closes, so a Stop
+    // that finished the ring without waiting for the close would lose them.
+    let flushPiped = () => {};
+    const pipedStream = (chunks) => ({ on(event, cb) { if (event === 'data') flushPiped = () => { for (const chunk of chunks) cb(chunk); }; return this; } });
+    const ignoresQuit = piped && pipeExit.ignoresQuit === true;
+    const emitError = (on, error) => { if (on.error) on.error(error); else unhandledErrors.push(error); };
+    // With `epipeStdin`, the quit request fails the way a write to an ffmpeg that stopped reading does: an 'error' on stdin.
+    const stdinHandlers = {};
     const proc = {
-      stdout: mkStream(), stderr: mkStream(), stdin: { write() { setImmediate(emitClose); } }, killed: false,
+      stdout: piped ? pipedStream(pipeChunks) : mkStream([Buffer.from(streamOutput)]), stderr: mkStream(piped ? pipeExit.stderr : [Buffer.from(streamOutput)]),
+      stdin: {
+        on(event, cb) { stdinHandlers[event] = cb; return this; },
+        write() {
+          if (spawnMode.epipeStdin) setImmediate(() => emitError(stdinHandlers, Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })));
+          if (!ignoresQuit) setImmediate(() => { flushPiped(); emitClose(); });
+        },
+      },
+      killed: false,
       on(event, cb) { handlers[event] = cb; return this; },
       once(event, cb) { handlers[event] = cb; return this; },
       off(event, cb) { if (handlers[event] === cb) delete handlers[event]; return this; },
-      kill(signal) { this.killed = true; this.signal = signal; setImmediate(emitClose); return true; },
+      kill(signal) {
+        this.killed = true; this.signal = signal;
+        setImmediate(() => { if (ignoresQuit) { flushPiped(); emitClose(signal ?? 'SIGTERM'); } else emitClose(); });
+        return true;
+      },
       unref() { return this; },
     };
     spawnCalls.push({ file: _file, args: _args, opts, proc });
+    // A piped recorder announces that it started; with `errorPiped` it fails the way Node reports a binary that cannot
+    // start: an 'error' event, then a close, never a throw. With `holdPiped` (a function) it announces only when the
+    // test calls the function it is given.
+    const announce = () => {
+      if (spawnMode.errorPiped) {
+        handlers.error?.(Object.assign(new Error('spawn ffmpeg ENOENT'), { code: 'ENOENT' }));
+        handlers.close?.(-4058, null);
+      } else handlers.spawn?.();
+    };
+    if (piped) {
+      if (typeof spawnMode.holdPiped === 'function') spawnMode.holdPiped(announce);
+      else setImmediate(announce);
+    }
+    // The resource sampler announces that it started too; with `errorSampler` it fails as a missing shell does.
+    if (_file === 'bash' || _file === 'powershell') setImmediate(() => {
+      if (spawnMode.errorSampler) {
+        emitError(handlers, Object.assign(new Error(`spawn ${_file} ENOENT`), { code: 'ENOENT' }));
+        handlers.close?.(-4058, null);
+      } else handlers.spawn?.();
+    });
+    // With `errorLabview`, the detached LabVIEW fails as a file that cannot be run does: an 'error' after spawn returns.
+    if (opts?.detached && spawnMode.errorLabview) setImmediate(() => emitError(handlers, Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })));
     if (_file === 'node') setImmediate(() => {
       if (spawnMode.error) { if (handlers.error) { handlers.error(new Error('spawn node ENOENT')); } return; }
       const outTrend = opts && opts.env && opts.env.LBA_OUT;
@@ -250,6 +321,18 @@ const childProcessMock = {
   },
 };
 
+// LBA-REQ-110: with `workerThrows`, starting the TDMS worker throws, as `new Worker()` can (ERR_WORKER_INIT_FAILED).
+let workerThrows = false;
+const realWorkerThreads = require('node:worker_threads');
+const workerThreadsMock = new Proxy(realWorkerThreads, {
+  get(target, key) {
+    if (key === 'Worker' && workerThrows) {
+      return class { constructor() { throw Object.assign(new Error('Worker initialization failure'), { code: 'ERR_WORKER_INIT_FAILED' }); } };
+    }
+    return Reflect.get(target, key);
+  },
+});
+
 const originalLoad = Module._load;
 Module._load = function patchedLoad(request, parent, isMain) {
   if (request === 'vscode') {
@@ -257,6 +340,9 @@ Module._load = function patchedLoad(request, parent, isMain) {
   }
   if (request === 'node:child_process' || request === 'child_process') {
     return childProcessMock;
+  }
+  if (request === 'node:worker_threads') {
+    return workerThreadsMock;
   }
   return originalLoad.call(this, request, parent, isMain);
 };
@@ -293,6 +379,7 @@ try {
     'labviewBenchmarkActor.showAgents',
     'labviewBenchmarkActor.checkAgents',
     'labviewBenchmarkActor.exportClip',
+    'labviewBenchmarkActor.removeCaptureMarkers',
   ];
   const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   // Issue #88: VS Code caches the MCP definition per workspace and the agent host launches it without activating
@@ -636,6 +723,29 @@ try {
     rmSync(capDir, { recursive: true, force: true });
     rmSync(capEmpty, { recursive: true, force: true });
 
+    // LBA-REQ-107: past frame 99,999 ffmpeg's `frame-%05d.png` writes frame-100000.png, which a text sort puts
+    // before frame-99998.png. Frames keep their numeric order, so index and tMs rise together across it.
+    assert(
+      JSON.stringify(ext.frameFilesInSequence(['frame-100000.png', 'notes.txt', 'frame-10001.png', 'frame-1.png', 'frame-99999.png', 'frame-x.png', 'frame-00001.png', 'frame-10000.png']))
+        === JSON.stringify(['frame-00001.png', 'frame-1.png', 'frame-10000.png', 'frame-10001.png', 'frame-99999.png', 'frame-100000.png']),
+      'frameFilesInSequence orders frame-<n>.png by n, skips other names and breaks equal numbers by name'
+    );
+    const capOrder = join(tmpdir(), 'lba-test-capture-order-xyz');
+    rmSync(capOrder, { recursive: true, force: true });
+    mkdirSync(capOrder, { recursive: true });
+    const boundary = ['frame-99998.png', 'frame-99999.png', 'frame-100000.png', 'frame-100001.png'];
+    boundary.forEach((name, i) => {
+      writeFileSync(join(capOrder, name), 'x'.repeat(100 + i));
+      utimesSync(join(capOrder, name), 1_700_000_000 + i, 1_700_000_000 + i);
+    });
+    const orderRec = ext.assembleCaptureFromDir(capOrder, capBuilder);
+    assert(
+      orderRec.frames.map((f) => f.image).join(',') === boundary.join(',')
+        && orderRec.frames.every((f, i) => f.index === i && f.tMs === i * 1000),
+      `frames across 99,999 -> 100,000 assemble in capture order, got ${orderRec.frames.map((f) => `${f.image}@${f.tMs}`).join(',')}`
+    );
+    rmSync(capOrder, { recursive: true, force: true });
+
     // PerformanceCounter sampler script: CPU %, used RAM (TotalVisible - Available), disk % busy, AND
     // per-physical-disk write/read throughput; plus a single-quote-escaped out path (no injection).
     const script = ext.samplerScript("C:\\lba\\res'ources.jsonl");
@@ -713,10 +823,17 @@ try {
     assert(ext.clampFrameIndex(2, 5) === 2 && ext.clampFrameIndex(99, 5) === 0 && ext.clampFrameIndex(-1, 5) === 0 && ext.clampFrameIndex(0, 0) === 0, 'clampFrameIndex bounds the auto-jump target into [0,count)');
     const cm = ext.buildCorrelatorModel([{ index: 0 }, { index: 1 }, { index: 2 }], 2, [{ frameIndex: 1 }], ['0 C:']);
     assert(cm.selectedIndex === 2 && cm.frames.length === 3 && cm.markers.length === 1 && cm.diskNames[0] === '0 C:' && cm.fps === 12, 'buildCorrelatorModel builds the model + clamps to the auto-jump index');
+    assert(cm.maxMarkerLabelLength === 80, 'LBA-REQ-114: the correlator model carries the shared 80-character marker label limit');
     const desktopModel = ext.buildCorrelatorModel([], 0, [], [], { workload: 'desktop-capture', fps: 1 / 60 });
     assert(desktopModel.title === 'Desktop capture' && desktopModel.fps === 1 / 60, 'desktop correlator retains its actual workload and capture cadence');
     assert(ext.buildCorrelatorModel([], 0, [], [], { fps: Infinity }).fps === 12, 'nonfinite correlator cadence cannot reach the viewer');
     assert(ext.buildCorrelatorModel(null, 99, null, undefined).selectedIndex === 0 && ext.buildCorrelatorModel(null, 0, null, undefined).frames.length === 0, 'buildCorrelatorModel tolerates non-array frames/markers');
+    const queryFallback = { fields: ['temperature.gpu', 'memory.total'], reason: 'rejected' };
+    assert(ext.buildCorrelatorModel([], 0, [], [], { gpu: { available: true, queryFallback } }).gpuQueryFallback === queryFallback, 'LBA-REQ-113: the correlator model carries the GPU query fallback');
+    assert(!('gpuQueryFallback' in cm) && !('gpuQueryFallback' in ext.buildCorrelatorModel([], 0, [], [], { gpu: { available: true } })) && !('gpuQueryFallback' in ext.buildCorrelatorModel([], 0, [], [], { gpu: 'x' })), 'a capture without a GPU fallback adds none to the model');
+    const seriesModel = ext.buildCorrelatorModel([], 0, [], [], { gpu: { available: true, samples: [{ gpus: [{ index: 0, utilizationPct: null, temperatureC: 50, memoryTotalMb: 8151 }] }] } });
+    assert(JSON.stringify(seriesModel.gpuSeries) === JSON.stringify([{ index: 0, reported: ['temperatureC', 'memoryTotalMb'], memoryTotalMb: 8151 }]), 'LBA-REQ-113: the correlator model carries what each GPU reported over all its samples');
+    assert(!('gpuSeries' in cm) && !('gpuSeries' in ext.buildCorrelatorModel([], 0, [], [], { gpu: { available: true, samples: [] } })) && !('gpuSeries' in ext.buildCorrelatorModel([], 0, [], [], { gpu: 'x' })), 'a capture without GPU samples adds no gpuSeries to the model');
     const fr = ext.buildCorrelatorFrame({ index: 3, tMs: 250, cpuPct: 10, ramMb: 200, diskPct: 5, disks: [{ name: '0 C:' }], counters: { a: 1 } }, 'vscode-webview://img.png');
     assert(fr.index === 3 && fr.tMs === 250 && fr.cpuPct === 10 && fr.ramMb === 200 && fr.diskPct === 5 && fr.imageSrc === 'vscode-webview://img.png' && fr.disks[0].name === '0 C:' && fr.counters.a === 1, 'buildCorrelatorFrame maps a capture frame + webview image src');
     const rdir = join(tmpdir(), 'lba-test-resamples-xyz');
@@ -1010,6 +1127,87 @@ try {
         execFileHandler = savedClipHandler;
         inputQueue.push(...pendingInputs);
       }
+
+      // A GPU series that cannot be finished (gpu.json turned into a folder) warns, and Stop still ends the capture.
+      const beforeGpuRun = new Set(readdirSync(captureRoot));
+      await desktopCommand.handler();
+      const gpuRun = join(captureRoot, readdirSync(captureRoot).find((name) => !beforeGpuRun.has(name)));
+      for (let waited = 0; !existsSync(join(gpuRun, 'gpu.json')) && waited < 5000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+      rmSync(join(gpuRun, 'gpu.json'));
+      mkdirSync(join(gpuRun, 'gpu.json'));
+      writeFileSync(join(gpuRun, 'frame-00001.png'), image);
+      writeFileSync(join(gpuRun, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+      const warningsBeforeGpu = warnMessages.length;
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      const gpuWarnings = warnMessages.slice(warningsBeforeGpu);
+      assert(gpuWarnings.some((message) => /^The GPU series \(gpu\.json\) could not be finished: EISDIR.*\. The capture stops without it\.$/.test(message)),
+        `a GPU series that cannot be finished warns (got ${JSON.stringify(gpuWarnings)})`);
+      assert(outputLines.some((line) => /^GPU series: gpu\.json could not be finished \(EISDIR.*\); the capture stops without it$/.test(line)), 'and says so in the Output channel');
+      const gpuBeacon = JSON.parse(readFileSync(join(gpuRun, 'active-capture-session.json'), 'utf8'));
+      const gpuRecord = JSON.parse(readFileSync(join(gpuRun, 'capture.json'), 'utf8'));
+      assert(gpuBeacon.state === 'stopped' && /gpu\.json unreadable/.test(gpuRecord.gpu.reason) && gpuRecord.frameCount === 1,
+        `the capture is still stopped and assembled, with the GPU series marked unreadable (got ${JSON.stringify([gpuBeacon.state, gpuRecord.gpu])})`);
+      const infosBeforeSecondStop = infoMessages.length;
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      assert(infoMessages.slice(infosBeforeSecondStop).includes('No LabVIEW capture is running.'), 'a second Stop finds no capture left running');
+
+      // A gpu.json that cannot be written when the capture starts (here a folder made where it goes before nvidia-smi
+      // answers) is reported then, not left as an unhandled rejection until Stop: the capture goes on without GPU
+      // samples, and Stop ends it as above.
+      const savedGpuHandler = execFileHandler;
+      const beforeGpuStart = new Set(readdirSync(captureRoot));
+      const linesBeforeGpuStart = outputLines.length;
+      const gpuStartLine = /^GPU series: gpu\.json could not be written \(EISDIR.*\); the capture goes on without GPU samples$/;
+      execFileHandler = (file, args) => {
+        if (file === 'nvidia-smi') {
+          const starting = readdirSync(captureRoot).find((name) => !beforeGpuStart.has(name));
+          mkdirSync(join(captureRoot, starting, 'gpu.json'), { recursive: true });
+        }
+        return savedGpuHandler(file, args);
+      };
+      let gpuStartRun;
+      try {
+        await desktopCommand.handler();
+        gpuStartRun = join(captureRoot, readdirSync(captureRoot).find((name) => !beforeGpuStart.has(name)));
+        for (let waited = 0; !outputLines.slice(linesBeforeGpuStart).some((line) => gpuStartLine.test(line)) && waited < 5000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+      } finally {
+        execFileHandler = savedGpuHandler;
+      }
+      assert(outputLines.slice(linesBeforeGpuStart).some((line) => gpuStartLine.test(line)),
+        `a gpu.json that cannot be written at start is reported while the capture runs (got ${JSON.stringify(outputLines.slice(linesBeforeGpuStart))})`);
+      writeFileSync(join(gpuStartRun, 'frame-00001.png'), image);
+      writeFileSync(join(gpuStartRun, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      assert(JSON.parse(readFileSync(join(gpuStartRun, 'capture.json'), 'utf8')).frameCount === 1, 'the capture still stops and is assembled');
+
+      // LBA-REQ-113: an nvidia-smi that rejects temperature.gpu falls back to the base query, and the Output channel
+      // and capture.json say which fields were not sampled and why.
+      const savedFallbackHandler = execFileHandler;
+      const rejection = 'Field "temperature.gpu" is not a valid field to query.';
+      execFileHandler = (file, args) => {
+        if (file !== 'nvidia-smi') return savedFallbackHandler(file, args);
+        if (args[0] === '--query-gpu=index,name') return { stdout: '0, NVIDIA Test GPU\n' };
+        if (args[0].includes('temperature.gpu')) throw new Error(rejection);
+        return { stdout: '2026/12/02 18:29:58.813, 7, 400, 9.15\n' };
+      };
+      try {
+        const beforeFallbackRun = new Set(readdirSync(captureRoot));
+        await desktopCommand.handler();
+        const fallbackRun = join(captureRoot, readdirSync(captureRoot).find((name) => !beforeFallbackRun.has(name)));
+        writeFileSync(join(fallbackRun, 'frame-00001.png'), image);
+        writeFileSync(join(fallbackRun, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+        const outputBeforeFallback = outputLines.length;
+        await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+        const expected = { fields: ['temperature.gpu', 'memory.total'], reason: rejection };
+        const gpuLine = outputLines.slice(outputBeforeFallback).find((line) => line.startsWith('GPU series: '));
+        assert(gpuLine && JSON.stringify(JSON.parse(gpuLine.slice('GPU series: '.length)).queryFallback) === JSON.stringify(expected),
+          `the Output channel's GPU series line names the fields nvidia-smi rejected and why (got ${gpuLine})`);
+        const fallbackRecord = JSON.parse(readFileSync(join(fallbackRun, 'capture.json'), 'utf8'));
+        assert(fallbackRecord.gpu.available && JSON.stringify(fallbackRecord.gpu.queryFallback) === JSON.stringify(expected) && fallbackRecord.gpu.samples[0].gpus[0].memoryUsedMb === 400 && !('temperatureC' in fallbackRecord.gpu.samples[0].gpus[0]),
+          `capture.json keeps the base samples and the fallback (got ${JSON.stringify(fallbackRecord.gpu)})`);
+      } finally {
+        execFileHandler = savedFallbackHandler;
+      }
     } finally {
       delete configStore.labviewPath;
       delete configStore.ffmpegPath;
@@ -1024,6 +1222,1356 @@ try {
       await registered.find((command) => command.id === 'labviewBenchmarkActor.captureDesktop').handler();
       assert(errorMessages.slice(before).some((message) => /desktop capture currently requires Windows/.test(message)), 'standalone desktop capture does not silently select a different platform');
     } finally { restorePlatform(); }
+  }
+
+  // LBA-REQ-108 (#3 slice 1): captureStorageRoot holds every run folder, and the storage guard runs before any
+  // capture process starts.
+  {
+    const storageMod = require(join(repoRoot, 'out', 'captureStorage.js'));
+    const GiB = 1024 ** 3;
+    const gs = join(tmpdir(), 'lba-gs');
+    const unset = storageMod.resolveCaptureStorage('  ', gs);
+    assert(unset.root === gs && unset.capturesDir === join(gs, 'captures') && unset.configured === false, 'an empty captureStorageRoot keeps captures in the extension global storage');
+    const someRoot = join(tmpdir(), 'lba-root');
+    const set = storageMod.resolveCaptureStorage(` ${someRoot} `, gs);
+    assert(set.root === someRoot && set.capturesDir === join(someRoot, 'captures') && set.configured === true, 'a configured root holds the captures folder');
+    let relative = '';
+    try { storageMod.resolveCaptureStorage('lba-captures', gs); } catch (error) { relative = error.message; }
+    assert(/labviewBenchmarkActor\.captureStorageRoot must be an absolute path/.test(relative), `a relative root is refused (got ${relative})`);
+    assert(storageMod.resolveCaptureStorage('D:', gs, win32).root === 'D:\\', 'a bare drive letter is read as that drive\'s root');
+    for (const named of ['D:\\lba-captures', 'd:/lba-captures', '\\\\server\\share\\lba', '//server/share/lba', '\\\\?\\D:\\lba']) {
+      assert(storageMod.resolveCaptureStorage(named, gs, win32).root === named, `${named} names its drive or share and is accepted on Windows`);
+    }
+    for (const driveless of ['\\lba-captures', '/lba-captures', '\\\\server']) {
+      let message = '';
+      try { storageMod.resolveCaptureStorage(driveless, gs, win32); } catch (error) { message = error.message; }
+      assert(/captureStorageRoot must name its drive/.test(message) && message.includes('would follow the current drive'), `${driveless} omits the drive and is refused on Windows (got ${message})`);
+    }
+    assert(/must be an absolute path/.test((() => { try { storageMod.resolveCaptureStorage('D:lba-captures', gs, win32); return ''; } catch (error) { return error.message; } })()), 'a drive-relative path is refused on Windows');
+    assert(storageMod.resolveCaptureStorage('/lba-captures', gs, posix).root === '/lba-captures', 'a rooted path is a full path outside Windows');
+    assert(storageMod.resolveCaptureStorage(undefined, gs).configured === false, 'an unset captureStorageRoot keeps the global storage');
+    for (const bad of [null, 5, false, ['D:\\'], {}]) {
+      let message = '';
+      try { storageMod.resolveCaptureStorage(bad, gs); } catch (error) { message = error.message; }
+      assert(/captureStorageRoot must be a path in quotes/.test(message), `a ${JSON.stringify(bad)} captureStorageRoot is refused instead of falling back to global storage (got ${message})`);
+    }
+    for (const bad of [-1, '50', Number.NaN, Infinity, null]) {
+      let message = '';
+      try { storageMod.captureMinFreeBytes(bad); } catch (error) { message = error.message; }
+      assert(/captureMinFreeGiB must be a number of GiB, 0 or more/.test(message), `captureMinFreeGiB ${String(bad)} is refused`);
+    }
+    assert(storageMod.captureMinFreeBytes(0) === 0 && storageMod.captureMinFreeBytes(50) === 50 * GiB, 'captureMinFreeGiB is read in GiB');
+    const preflight = (storage, minFreeGiB, fake) => {
+      const calls = [];
+      const probe = {
+        kind: (dir) => { calls.push(['kind', dir]); if (fake.kindError) throw fake.kindError; return fake.kind ?? 'dir'; },
+        ensureDir: (dir) => { calls.push(['ensureDir', dir]); },
+        probeWrite: (dir) => { calls.push(['probeWrite', dir]); if (fake.writeError) throw fake.writeError; },
+        freeBytes: (dir) => { calls.push(['freeBytes', dir]); if (fake.freeError) throw fake.freeError; return fake.free ?? 100 * GiB; },
+      };
+      try {
+        return { check: storageMod.preflightCaptureStorage(storage, minFreeGiB, probe), message: '', ops: calls.map(([op]) => op) };
+      } catch (error) {
+        return { check: undefined, message: error.message, ops: calls.map(([op]) => op) };
+      }
+    };
+    let result = preflight(set, 50, { kind: 'missing' });
+    assert(/does not exist/.test(result.message) && !result.ops.includes('ensureDir') && !result.ops.includes('probeWrite'), 'a missing configured root is refused and never created');
+    result = preflight(unset, 50, {});
+    assert(result.message === '' && result.ops[0] === 'ensureDir', 'the default global storage is created as before');
+    result = preflight(set, 50, { kind: 'other' });
+    assert(/is not a directory/.test(result.message) && !result.ops.includes('probeWrite'), 'a file given as the root is refused');
+    result = preflight(set, 50, { kindError: Object.assign(new Error('denied'), { code: 'EACCES' }) });
+    assert(/cannot be checked \(EACCES\)/.test(result.message) && !/does not exist/.test(result.message) && !result.ops.includes('probeWrite'), `a root that cannot be read is reported with its error, not as missing (got ${result.message})`);
+    result = preflight(set, 50, { writeError: Object.assign(new Error('denied'), { code: 'EACCES' }) });
+    assert(/is not writable \(EACCES\)/.test(result.message) && !result.ops.includes('freeBytes'), 'an unwritable root is refused');
+    result = preflight(set, 50, { free: 49.9 * GiB });
+    assert(/has 49\.9 GiB free, less than labviewBenchmarkActor\.captureMinFreeGiB \(50\.0 GiB\)/.test(result.message), `a root below the minimum is refused with both numbers (got ${result.message})`);
+    assert(/less than/.test(preflight(set, 50, { free: 50 * GiB - 1 }).message), 'one byte under the minimum is refused');
+    result = preflight(set, 50, { free: 50 * GiB });
+    assert(result.check && result.check.freeBytes === 50 * GiB && result.check.minFreeBytes === 50 * GiB, 'exactly the minimum is admitted');
+    result = preflight(set, 0, { freeError: Object.assign(new Error('statfs unsupported'), { code: 'ENOSYS' }) });
+    assert(result.message === '' && result.check.freeBytes === null && result.ops.includes('probeWrite'), `with captureMinFreeGiB 0 a drive that cannot report free space is still admitted after the write check (got ${result.message})`);
+    assert(/statfs unsupported/.test(preflight(set, 1, { freeError: new Error('statfs unsupported') }).message), 'with a minimum set, a free-space query that fails refuses the capture');
+    result = preflight(set, 0, { free: 0 });
+    assert(result.message === '' && result.check.freeBytes === 0, 'with captureMinFreeGiB 0 a full drive is admitted and its free space still reported');
+    result = preflight(set, 0, { kind: 'other' });
+    assert(/is not a directory/.test(result.message), 'captureMinFreeGiB 0 keeps the directory check');
+
+    const realRoot = mkdtempSync(join(tmpdir(), 'lba-storage-root-'));
+    const restorePlatform = setPlatform('win32');
+    const gsCaptures = join(gsRoot, 'captures');
+    const gsRunsBefore = existsSync(gsCaptures) ? readdirSync(gsCaptures).length : 0;
+    try {
+      const probe = storageMod.nodeCaptureStorageProbe;
+      probe.probeWrite(realRoot);
+      assert(readdirSync(realRoot).length === 0, 'the write probe leaves nothing behind');
+      assert(probe.freeBytes(realRoot) > 0, 'statfs reports the root\'s free space');
+      writeFileSync(join(realRoot, 'not-a-dir'), '');
+      assert(probe.kind(realRoot) === 'dir' && probe.kind(join(realRoot, 'not-a-dir')) === 'other' && probe.kind(join(realRoot, 'absent')) === 'missing', 'the probe tells folders, files and missing paths apart');
+      let unreadable = '';
+      try { probe.kind(join(realRoot, 'bad\0name')); } catch (error) { unreadable = error.code ?? error.message; }
+      assert(unreadable !== '' && unreadable !== 'ENOENT', `the probe passes on failures other than a missing path (got ${unreadable})`);
+      rmSync(join(realRoot, 'not-a-dir'));
+
+      const desktopCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.captureDesktop');
+      const launchCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.captureLaunch');
+      configStore.ffmpegPath = process.execPath;
+      configStore.desktopCaptureIntervalSeconds = 60;
+      const refused = async (command, pattern, label) => {
+        const errorsBefore = errorMessages.length;
+        const spawnsBefore = spawnCalls.length;
+        await command.handler();
+        const errors = errorMessages.slice(errorsBefore);
+        assert(errors.some((message) => pattern.test(message)), `${label} (got ${JSON.stringify(errors)})`);
+        assert(spawnCalls.length === spawnsBefore, `${label}: no process is started`);
+      };
+      const unplugged = join(realRoot, 'unplugged');
+      configStore.captureStorageRoot = unplugged;
+      await refused(desktopCommand, /^Capture Desktop failed: Capture storage root .*unplugged does not exist/, 'a missing root refuses the desktop capture');
+      assert(!existsSync(unplugged), 'a missing root is not created');
+      configStore.captureStorageRoot = 'relative-captures';
+      await refused(desktopCommand, /must be an absolute path/, 'a relative root refuses the desktop capture');
+      configStore.captureStorageRoot = realRoot;
+      configStore.captureMinFreeGiB = 1e6;
+      await refused(desktopCommand, /less than labviewBenchmarkActor\.captureMinFreeGiB \(1000000\.0 GiB\)/, 'a root below captureMinFreeGiB refuses the desktop capture');
+      configStore.labviewPath = join(realRoot, 'no-labview', 'LabVIEW.exe');
+      await refused(launchCommand, /^Capture LabVIEW Launch failed: .*less than labviewBenchmarkActor\.captureMinFreeGiB/, 'the storage guard runs before LabVIEW is resolved');
+      assert(!existsSync(join(realRoot, 'captures')), 'a refused capture leaves no run folder');
+
+      configStore.captureMinFreeGiB = 0;
+      const spawnsBefore = spawnCalls.length;
+      await desktopCommand.handler();
+      const runs = existsSync(join(realRoot, 'captures')) ? readdirSync(join(realRoot, 'captures')) : [];
+      assert(runs.length === 1 && /^run-/.test(runs[0]) && spawnCalls.slice(spawnsBefore).some((call) => call.args?.includes('gdigrab')), 'the configured root receives the run folder');
+      assert((existsSync(gsCaptures) ? readdirSync(gsCaptures).length : 0) === gsRunsBefore, 'a configured root keeps the run out of global storage');
+      const runDir = join(realRoot, 'captures', runs[0]);
+      const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgAI/ScL9WQAAAABJRU5ErkJggg==', 'base64');
+      const { crc32 } = require('node:zlib');
+      for (let offset = 8; offset + 12 <= image.length;) {
+        const length = image.readUInt32BE(offset);
+        image.writeUInt32BE(crc32(image.subarray(offset + 4, offset + 8 + length)), offset + 8 + length);
+        offset += 12 + length;
+      }
+      writeFileSync(join(runDir, 'frame-00001.png'), image);
+      writeFileSync(join(runDir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      assert(existsSync(join(runDir, 'capture.json')), 'a capture under the configured root finalizes in place');
+      const pendingInputs = inputQueue.splice(0);
+      const clipErrors = errorMessages.length;
+      inputQueue.push('');
+      try {
+        await registered.find((command) => command.id === 'labviewBenchmarkActor.exportClip').handler();
+      } finally {
+        inputQueue.splice(0);
+        inputQueue.push(...pendingInputs);
+      }
+      assert(errorMessages.slice(clipErrors).some((message) => message.includes(runs[0].slice('run-'.length)) && /has 0 marker\(s\)/.test(message)), 'Export Clip reads the latest capture from the configured root');
+    } finally {
+      delete configStore.captureStorageRoot;
+      delete configStore.labviewPath;
+      delete configStore.ffmpegPath;
+      delete configStore.desktopCaptureIntervalSeconds;
+      configStore.captureMinFreeGiB = 0;
+      restorePlatform();
+      rmSync(realRoot, { recursive: true, force: true });
+    }
+  }
+
+  // LBA-REQ-109 (#3 slice 2): ffmpeg streams PNG frames into a RAM ring; the extension writes each frame to the
+  // drive, stamped with its time (its arrival unless the frameTime option of LBA-REQ-117 says when ffmpeg grabbed it),
+  // and defers (never corrupts) frames when the ring is full.
+  {
+    const ringMod = require(join(repoRoot, 'out', 'captureRing.js'));
+    const platformMod = require(join(repoRoot, 'out', 'capturePlatform.js'));
+    const { crc32, deflateSync } = require('node:zlib');
+    const MiB = 1024 ** 2;
+    const pngChunk = (type, data) => {
+      const out = Buffer.alloc(12 + data.length);
+      out.writeUInt32BE(data.length, 0);
+      out.write(type, 4, 'latin1');
+      data.copy(out, 8);
+      out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+      return out;
+    };
+    // A valid grayscale PNG whose pixels depend on `seed`; `text` adds a tEXt chunk before the image data.
+    const png = (seed, size = 8, text) => {
+      const header = Buffer.alloc(13);
+      header.writeUInt32BE(size, 0);
+      header.writeUInt32BE(size, 4);
+      header[8] = 8;
+      const raw = Buffer.alloc(size * (size + 1));
+      for (let y = 0; y < size; y += 1) for (let x = 0; x < size; x += 1) raw[y * (size + 1) + 1 + x] = (seed * 31 + x * 7 + y * 13) & 0xff;
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        pngChunk('IHDR', header),
+        ...(text ? [pngChunk('tEXt', Buffer.from(text, 'latin1'))] : []),
+        pngChunk('IDAT', deflateSync(raw)),
+        pngChunk('IEND', Buffer.alloc(0)),
+      ]);
+    };
+    const reads = (buffer, size) => {
+      const out = [];
+      for (let offset = 0; offset < buffer.length; offset += size) out.push(buffer.subarray(offset, offset + size));
+      return out;
+    };
+
+    const frames = [png(1), png(2, 8, 'Comment\0IEND inside the text'), png(3, 32)];
+    const stream = Buffer.concat(frames);
+    for (const size of [1, 7, 13, 64, stream.length]) {
+      const splitter = new ringMod.PngStreamSplitter();
+      const out = [];
+      const formats = [];
+      let current = [];
+      for (const read of reads(stream, size)) {
+        for (const piece of splitter.push(read)) {
+          current.push(piece.bytes);
+          if (piece.end) { out.push(Buffer.concat(current)); formats.push(piece.format); current = []; }
+        }
+      }
+      assert(out.length === 3 && out.every((frame, i) => frame.equals(frames[i])) && current.length === 0, `the PNG splitter recovers every frame, by chunk length, from ${size}-byte reads`);
+      // LBA-REQ-111: the last piece of each frame carries the IHDR fields that put it in a stream.
+      assert(JSON.stringify(formats) === JSON.stringify([8, 8, 32].map((side) => ({ width: side, height: side, bitDepth: 8, colourType: 0, interlace: 0 }))),
+        `the PNG splitter reads the IHDR of each frame, even across ${size}-byte reads (got ${JSON.stringify(formats)})`);
+    }
+    let notPng = '';
+    try { new ringMod.PngStreamSplitter().push(Buffer.from('[mprr] run\n')); } catch (error) { notPng = error.message; }
+    assert(/not a PNG stream \(bad signature at byte 0\)/.test(notPng), `a non-PNG stream is refused (got ${notPng})`);
+    let suffixError;
+    try { new ringMod.PngStreamSplitter().push(Buffer.concat([frames[0], Buffer.from('[mprr] run\n')])); } catch (error) { suffixError = error; }
+    assert(suffixError instanceof ringMod.PngStreamError && suffixError.pieces.length === 1 && suffixError.pieces[0].end && suffixError.pieces[0].bytes.equals(frames[0])
+      && new RegExp(`bad signature at byte ${frames[0].length}\\)`).test(suffixError.message),
+      `a bad byte after a whole frame in the same read still returns that frame (got ${suffixError?.message})`);
+    const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const [bytes, expected, framesBefore] of [
+      [Buffer.concat([signature, pngChunk('tEXt', Buffer.from('x')), png(1).subarray(8)]), '(the first chunk is "tEXt" of 1 bytes, not a 13-byte IHDR, at byte 8)', 0],
+      [Buffer.concat([signature, pngChunk('IHDR', Buffer.alloc(12)), png(1).subarray(33)]), '(the first chunk is "IHDR" of 12 bytes, not a 13-byte IHDR, at byte 8)', 0],
+      [Buffer.concat([png(1), signature, pngChunk('IDAT', Buffer.alloc(2))]), `(the first chunk is "IDAT" of 2 bytes, not a 13-byte IHDR, at byte ${png(1).length + 8})`, 1],
+    ]) {
+      let refused;
+      try { new ringMod.PngStreamSplitter().push(bytes); } catch (error) { refused = error; }
+      assert(refused instanceof ringMod.PngStreamError && refused.message === `ffmpeg output is not a PNG stream ${expected}`
+        && refused.pieces.filter((piece) => piece.end).length === framesBefore,
+        `a frame that does not start with a 13-byte IHDR is refused, keeping the ${framesBefore} whole frame(s) before it (got ${refused?.message}, ${refused?.pieces?.length} piece(s))`);
+    }
+
+    const clock = () => {
+      let ticks = 0n;
+      return { now: () => { ticks += 833_333n; return { ticks, epochMs: 1_700_000_000_000 + Number(ticks) / 10_000 }; } };
+    };
+    // A drive whose writes can be held (a stall) or fail; it records what each frame file received.
+    const drive = () => {
+      const files = new Map();
+      let held = false;
+      let waiting = null;
+      let failure = null;
+      return {
+        files,
+        hold() { held = true; },
+        async release() {
+          held = false;
+          const resume = waiting;
+          waiting = null;
+          resume?.();
+          await new Promise((resolve) => setImmediate(resolve));
+        },
+        failWith(error) { failure = error; },
+        writer: {
+          async write(file, data, epochMs) {
+            if (held) await new Promise((resolve) => { waiting = resolve; });
+            if (failure) throw failure;
+            files.set(basename(file), { data: Buffer.from(data), epochMs });
+          },
+        },
+      };
+    };
+    const ringDir = mkdtempSync(join(tmpdir(), 'lba-ring-'));
+    try {
+      const sized = [1, 2, 3, 4, 5, 6].map((seed) => png(seed, 10));
+      const capacity = Math.ceil(sized[0].length + sized[1].length + sized[2].length / 2);
+      const disk = drive();
+      const errors = [];
+      const ring = new ringMod.CaptureRing(ringDir, capacity, { clock: clock(), writer: disk.writer, onError: (error) => errors.push(error) });
+      disk.hold();
+      for (const read of reads(Buffer.concat(sized.slice(0, 3)), 5)) ring.write(read);
+      const held = ring.stats();
+      assert(held.framesReceived === 3 && held.framesDeferred === 1 && held.usedBytes === sized[0].length + sized[1].length,
+        `while frame 1 is being written its bytes stay pinned, so frame 3 does not fit and is deferred (got ${JSON.stringify(held)})`);
+      await disk.release();
+      for (const frame of sized.slice(3)) {
+        for (const read of reads(frame, 11)) ring.write(read);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const summary = await ring.finish();
+      const written = [1, 2, 4, 5, 6];
+      assert(written.every((n) => disk.files.get(`frame-0000${n}.png`)?.data.equals(sized[n - 1])) && !disk.files.has('frame-00003.png'),
+        'every frame that fit reaches its own file byte for byte, and the deferred frame has none');
+      assert(written.reduce((sum, n) => sum + sized[n - 1].length, 0) > capacity, 'the frames written wrap around the ring');
+      const [ringStream, ...packets] = readFileSync(join(ringDir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      assert(packets.length === 6 && packets.map((p) => p.frameIndex).join() === '1,2,3,4,5,6' && packets.every((p) => p.stream === 0),
+        'every frame has a short packet in stream 0, deferred ones included');
+      // LBA-REQ-111: the stream header comes first, before the stream's first packet.
+      const header10 = { record: 'stream', stream: 0, width: 10, height: 10, bitDepth: 8, colourType: 0, interlace: 0, firstFrameIndex: 1, firstEpochMs: packets[0].epochMs };
+      assert(JSON.stringify(ringStream) === JSON.stringify(header10), `frames.jsonl starts with the stream header (got ${JSON.stringify(ringStream)})`);
+      assert(packets[2].file === null && packets[2].written === false && packets[2].deferred === 'ring-full' && packets[2].bytes === sized[2].length,
+        'the deferred frame keeps its time and size');
+      assert(packets.every((p, i) => p.timingTicks64 === String(833_333n * BigInt(i + 1))), 'each packet carries its arrival in 100 ns ticks');
+      assert(written.every((n) => disk.files.get(`frame-0000${n}.png`).epochMs === packets[n - 1].epochMs), 'each frame file is stamped with its packet\'s time, here its arrival');
+      const ringJson = JSON.parse(readFileSync(join(ringDir, 'ring.json'), 'utf8'));
+      assert(ringJson.schema === 'labview-benchmark-actor/capture-ring@1' && summary.framesReceived === 6 && summary.framesWritten === 5
+        && summary.framesDeferred === 1 && summary.framesLost === 0 && summary.truncatedTailBytes === 0 && summary.peakUsedBytes <= capacity
+        && ringJson.framesWritten === 5 && errors.length === 0, `ring.json reports what happened (got ${JSON.stringify(summary)})`);
+      const { record: _record, ...stream10 } = header10;
+      assert(JSON.stringify(ringJson.streams) === JSON.stringify([{ ...stream10, framesReceived: 6, framesWritten: 5 }]),
+        `ring.json counts the frames of each stream (got ${JSON.stringify(ringJson.streams)})`);
+
+      // The deferred frame leaves a gap in the frame numbers. Assembly keeps every frame after it, at its arrival
+      // time, and a clip shows the frame before the gap until the next frame arrived.
+      const gapDir = mkdtempSync(join(tmpdir(), 'lba-ring-gap-'));
+      try {
+        for (const n of written) await ringMod.nodeFrameFileWriter.write(join(gapDir, packets[n - 1].file), sized[n - 1], packets[n - 1].epochMs);
+        const gapBuilder = await import(pathToFileURL(join(repoRoot, 'media', 'launch-capture.mjs')).href);
+        const gapRecord = ext.assembleCaptureFromDir(gapDir, gapBuilder);
+        assert(gapRecord.frames.map((f) => f.image).join() === written.map((n) => packets[n - 1].file).join()
+          && gapRecord.frames.map((f) => f.tMs).join() === '0,83,250,333,417',
+          `the frames after a deferred frame are assembled in order at their arrival times (got ${JSON.stringify(gapRecord.frames.map((f) => [f.image, f.tMs]))})`);
+        const gapClip = require(join(repoRoot, 'out', 'captureClip.js')).planClip(gapRecord, gapDir, { fromFrame: 0, toFrame: 4 });
+        assert(gapClip.images.length === 5 && gapClip.durationsMs.slice(0, 4).join() === '83,167,83,84',
+          `a clip across the gap holds frame 2 until frame 4 arrived (got ${gapClip.durationsMs.join()})`);
+        assert(gapRecord.dualPacket.authoritative === true && gapRecord.dualPacket.frameCount === 5,
+          'without frames.jsonl nothing says a frame is missing, so every frame on disk is authoritative');
+
+        // With the ring's frames.jsonl beside the frames, the dual-packet receipt counts the deferred frame's short
+        // packet as a missing long payload (mprr: short continuity before long completeness), while frames[] and its
+        // positional index stay as they were.
+        copyFileSync(join(ringDir, 'frames.jsonl'), join(gapDir, 'frames.jsonl'));
+        const { framesWithoutPayload } = require(join(repoRoot, 'out', 'captureAssemble.js'));
+        assert(framesWithoutPayload(gapDir).join() === '3', `frames.jsonl names frame 3 as the one without a PNG (got ${framesWithoutPayload(gapDir).join()})`);
+        const ringRecord = ext.assembleCaptureFromDir(gapDir, gapBuilder);
+        const receipt = ringRecord.dualPacket;
+        assert(ringRecord.frameCount === 5 && ringRecord.frames.map((f) => f.index).join() === '0,1,2,3,4'
+          && ringRecord.frames.map((f) => f.tMs).join() === '0,83,250,333,417',
+          `frames[] still holds the five frames with an image at their positions (got ${JSON.stringify(ringRecord.frames.map((f) => [f.index, f.tMs]))})`);
+        assert(receipt.authoritative === false && receipt.outcome === 'degraded-long-deferred' && receipt.frameCount === 6 && receipt.authoritativeFrames === 5
+          && receipt.frames.map((f) => f.frameIndex).join() === '0,1,2,3,4,5'
+          && receipt.frames[2].longBytes === 0 && receipt.frames[2].driftClass === 'missing-long-payload'
+          && receipt.frames[3].longBytes === sized[3].length && receipt.frames[3].outcome === 'authoritative',
+          `the receipt covers all six short packets and marks frame 3 missing (got ${JSON.stringify(receipt)})`);
+        writeFileSync(join(gapDir, 'frames.jsonl'), [
+          '{"record":"stream","stream":0}',
+          '{"frameIndex":1,"file":"frame-00001.png","written":true}',
+          '',
+          '{"frameIndex":2,"file":null,"written":false,"deferred":"drain-failed"}',
+          '{"frameIndex":0,"file":null}',
+          '{"frameIndex":7,"file":nu',
+        ].join('\n'));
+        assert(framesWithoutPayload(gapDir).join() === '2',
+          `only whole short packets of numbered frames without a PNG count; headers, written frames and a cut-off tail do not (got ${framesWithoutPayload(gapDir).join()})`);
+      } finally {
+        rmSync(gapDir, { recursive: true, force: true });
+      }
+
+      const failing = drive();
+      const failures = [];
+      const broken = new ringMod.CaptureRing(ringDir, 4096, { clock: clock(), writer: failing.writer, onError: (error) => failures.push(error) });
+      failing.failWith(Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' }));
+      broken.write(Buffer.concat([sized[0], sized[1].subarray(0, 20)]));
+      let failed = '';
+      try { await broken.finish(); } catch (error) { failed = error.message; }
+      assert(/failed after 0 frame\(s\): EIO: i\/o error, write; 1 frame\(s\) held in RAM were not written; ffmpeg output ended 20 byte\(s\) into frame 2, so that frame is missing$/.test(failed) && failures.length === 1,
+        `a drive that fails is reported once and at stop, beside the frame the stream cut off (got ${failed})`);
+      const lost = readFileSync(join(ringDir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      const brokenJson = JSON.parse(readFileSync(join(ringDir, 'ring.json'), 'utf8'));
+      assert(lost.length === 2 && lost[0].record === 'stream' && lost[1].deferred === 'drain-failed' && brokenJson.framesLost === 1 && brokenJson.truncatedTailBytes === 20,
+        'the unwritten frame and the partial frame at stop are both recorded');
+
+      // A stream that ends inside a frame fails the stop, because that frame is missing; the frames before it are kept.
+      const cutDrive = drive();
+      const cutErrors = [];
+      const cut = new ringMod.CaptureRing(ringDir, 4096, { clock: clock(), writer: cutDrive.writer, onError: (error) => cutErrors.push(error) });
+      cut.write(Buffer.concat([sized[0], sized[1].subarray(0, 20)]));
+      let cutOff = '';
+      try { await cut.finish(); } catch (error) { cutOff = error.message; }
+      const cutPackets = readFileSync(join(ringDir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      const cutJson = JSON.parse(readFileSync(join(ringDir, 'ring.json'), 'utf8'));
+      assert(cutOff === 'ffmpeg output ended 20 byte(s) into frame 2, so that frame is missing' && cutErrors.length === 0,
+        `a stream that ends inside a frame fails the stop (got ${cutOff})`);
+      assert(cutPackets.length === 2 && cutPackets[0].record === 'stream' && cutPackets[1].written && cutDrive.files.get('frame-00001.png')?.data.equals(sized[0])
+        && cutJson.framesWritten === 1 && cutJson.truncatedTailBytes === 20, 'the frame before the cut is written and the cut bytes are counted');
+      // A stream refused inside a frame names that cause only.
+      const refused = new ringMod.CaptureRing(ringDir, 4096, { clock: clock(), writer: drive().writer });
+      refused.write(sized[1].subarray(0, 33));
+      refused.write(Buffer.from([0xff, 0xff, 0xff, 0xff, 0x49, 0x44, 0x41, 0x54]));
+      let refusedMessage = '';
+      try { await refused.finish(); } catch (error) { refusedMessage = error.message; }
+      assert(/^The capture stopped taking frames after 0 frame\(s\): ffmpeg output is not a PNG stream \(chunk length 4294967295 at byte 33\)$/.test(refusedMessage)
+        && JSON.parse(readFileSync(join(ringDir, 'ring.json'), 'utf8')).truncatedTailBytes === 33,
+        `a stream refused inside a frame is not also reported as cut off (got ${refusedMessage})`);
+
+      const garbage = [];
+      const confused = new ringMod.CaptureRing(ringDir, 4096, { clock: clock(), writer: drive().writer, onError: (error) => garbage.push(error) });
+      confused.write(Buffer.from('[mprr] run\n'));
+      confused.write(sized[0]);
+      let garbled = '';
+      try { await confused.finish(); } catch (error) { garbled = error.message; }
+      assert(garbage.length === 1 && /not a PNG stream/.test(garbled), 'a non-PNG stream stops the ring and fails the stop');
+
+      // A malformed suffix stops the intake only: the frames before it are kept whatever the read boundaries,
+      // and frames already in RAM still reach the drive.
+      for (const [label, split] of [['one read', false], ['separate reads', true]]) {
+        const slow = drive();
+        const suffixErrors = [];
+        const tail = new ringMod.CaptureRing(ringDir, 4096, { clock: clock(), writer: slow.writer, onError: (error) => suffixErrors.push(error) });
+        slow.hold();
+        const bytes = [sized[0], sized[1], Buffer.from('[mprr] run\n')];
+        if (split) for (const read of bytes) tail.write(read);
+        else tail.write(Buffer.concat(bytes));
+        tail.write(sized[2]);
+        await slow.release();
+        let stopped = '';
+        try { await tail.finish(); } catch (error) { stopped = error.message; }
+        const kept = readFileSync(join(ringDir, 'frames.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+        assert(/^The capture stopped taking frames after 2 frame\(s\): ffmpeg output is not a PNG stream \(bad signature/.test(stopped) && suffixErrors.length === 1,
+          `${label}: a malformed suffix fails the stop after the frames before it (got ${stopped})`);
+        assert(kept.length === 3 && kept[0].record === 'stream' && kept.slice(1).every((p) => p.written) && slow.files.get('frame-00001.png')?.data.equals(sized[0]) && slow.files.get('frame-00002.png')?.data.equals(sized[1]),
+          `${label}: the frames before the malformed bytes are written and recorded (got ${JSON.stringify(kept)})`);
+      }
+
+      // frames.jsonl grows while the capture runs, so RAM holds only the packets behind a frame still being written.
+      const live = drive();
+      rmSync(join(ringDir, 'frames.jsonl'), { force: true });
+      const streaming = new ringMod.CaptureRing(ringDir, 4096, { clock: clock(), writer: live.writer });
+      for (const frame of sized.slice(0, 2)) streaming.write(frame);
+      let onDisk = [];
+      // The appended lines can be read before appendFile's promise settles and the ring counts them as written.
+      for (let tries = 0; tries < 400 && (onDisk.length < 3 || streaming.stats().packetsWaiting > 0); tries += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        onDisk = existsSync(join(ringDir, 'frames.jsonl')) ? readFileSync(join(ringDir, 'frames.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+      }
+      assert(onDisk.map((r) => (r.record === 'stream' ? 'stream' : r.frameIndex)).join() === 'stream,1,2' && streaming.stats().packetsWaiting === 0,
+        `written frames reach frames.jsonl, after their stream header, before stop (got ${JSON.stringify(onDisk)}, ${streaming.stats().packetsWaiting} waiting)`);
+      await streaming.finish();
+
+      // A drive that stops keeping up cannot grow RAM: at the metadata budget the ring stops taking frames.
+      const stalled = drive();
+      const budgetErrors = [];
+      const bounded = new ringMod.CaptureRing(ringDir, 4096, { clock: clock(), writer: stalled.writer, metadataBudget: 3, onError: (error) => budgetErrors.push(error) });
+      stalled.hold();
+      for (const frame of sized.slice(0, 5)) bounded.write(frame);
+      const full = bounded.stats();
+      assert(full.framesReceived === 3 && full.packetsWaiting === 3 && budgetErrors.length === 1 && /3 short packets are waiting in RAM for frames\.jsonl \(budget 3\)/.test(budgetErrors[0].message),
+        `the third waiting packet stops the intake (got ${JSON.stringify(full)}, ${budgetErrors[0]?.message})`);
+      await stalled.release();
+      let exhausted = '';
+      try { await bounded.finish(); } catch (error) { exhausted = error.message; }
+      const budgeted = readFileSync(join(ringDir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      assert(/^The capture stopped taking frames after 3 frame\(s\): 3 short packets are waiting/.test(exhausted) && budgeted.map((p) => (p.record === 'stream' ? 'stream' : p.frameIndex)).join() === 'stream,1,2,3',
+        `a used-up budget fails the stop and keeps the packets it held (got ${exhausted})`);
+      // The packets in a frames.jsonl append that has not completed still count against the budget.
+      const appending = drive();
+      let releaseAppend;
+      const appendGate = new Promise((resolve) => { releaseAppend = resolve; });
+      let appends = 0;
+      const slowLog = new ringMod.CaptureRing(ringDir, 4096, {
+        clock: clock(), writer: appending.writer, metadataBudget: 3, onError: () => {},
+        openLog: async () => ({ async appendFile() { appends += 1; if (appends === 1) await appendGate; }, async close() {} }),
+      });
+      const settled = async (count) => { for (let tries = 0; tries < 400 && slowLog.stats().framesWritten < Math.min(count, slowLog.stats().framesReceived); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5)); };
+      for (const [n, frame] of sized.slice(0, 5).entries()) {
+        slowLog.write(frame);
+        await settled(n + 1);
+      }
+      const inFlight = slowLog.stats();
+      assert(inFlight.framesReceived === 3 && inFlight.packetsWaiting === 3, `a stalled append keeps its packets counted (got ${JSON.stringify(inFlight)})`);
+      releaseAppend();
+      try { await slowLog.finish(); } catch { /* the used-up budget fails the stop */ }
+
+      assert(ringMod.captureMetadataBudget(16 * MiB) === 16384 && ringMod.captureMetadataBudget(8192 * MiB) === 2 * MiB,
+        'the default budget is one packet per 4 KiB of ring, and at least 16384');
+
+      // Each picture format's stream stays in RAM until Stop: the first frame of a format past the limit stops the
+      // intake, is not taken, and the frames before it, of formats already taken, still reach the drive.
+      const formats = drive();
+      const formatErrors = [];
+      const capped = new ringMod.CaptureRing(ringDir, 4096, { clock: clock(), writer: formats.writer, maxStreams: 2, onError: (error) => formatErrors.push(error) });
+      for (const frame of [png(1, 8), png(2, 10), png(3, 8), png(4, 12), png(5, 8)]) capped.write(frame);
+      // Finish puts the ring's head back at the frame start anyway: the refused frame's bytes must be gone before it.
+      for (let tries = 0; tries < 400 && capped.stats().framesWritten < 3; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+      const usedAfterRefusal = capped.stats().usedBytes;
+      let tooMany = '';
+      try { await capped.finish(); } catch (error) { tooMany = error.message; }
+      const cappedLog = readFileSync(join(ringDir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      const cappedSummary = JSON.parse(readFileSync(join(ringDir, 'ring.json'), 'utf8'));
+      assert(tooMany === 'The capture stopped taking frames after 3 frame(s): frame 4 is 12x12 in a new picture format, and a capture takes at most 2 formats, each kept in RAM until Stop'
+        && formatErrors.length === 1 && formatErrors[0].message === tooMany.replace(/^.*?: /, ''),
+        `a frame of one format more stops the intake (got ${tooMany}, ${formatErrors.map((e) => e.message)})`);
+      assert(cappedLog.map((p) => (p.record === 'stream' ? `stream${p.stream}` : `${p.frameIndex}${p.written ? '' : '?'}`)).join() === 'stream0,1,stream1,2,3'
+        && [...formats.files.keys()].sort().join() === 'frame-00001.png,frame-00002.png,frame-00003.png'
+        && cappedSummary.framesReceived === 3 && cappedSummary.truncatedTailBytes === 0 && cappedSummary.streams.map((s) => s.width).join() === '8,10'
+        && usedAfterRefusal === 0,
+        `the frames of the formats taken are written, and the refused one leaves no packet, file, stream or byte in the ring (got ${JSON.stringify(cappedLog)}, ${JSON.stringify(cappedSummary.streams)}, ${usedAfterRefusal} bytes used)`);
+
+      // Stop finishes the ring only after the recorder has closed: ask, then kill, then SIGKILL, then fail.
+      const recorderThat = (closesOn) => {
+        let close;
+        const closed = new Promise((resolve) => { close = resolve; });
+        const kills = [];
+        if (closesOn === 'ask') close();
+        return { closed, kills, kill(signal) { kills.push(signal ?? 'TERM'); if ((closesOn === 'kill' && kills.length === 1) || (closesOn === 'SIGKILL' && signal === 'SIGKILL')) close(); return true; } };
+      };
+      for (const [closesOn, expected, kills] of [['ask', 'quit', ''], ['kill', 'killed', 'TERM'], ['SIGKILL', 'killed', 'TERM,SIGKILL']]) {
+        const recorder = recorderThat(closesOn);
+        const outcome = await ringMod.stopRecorder(recorder, recorder.closed, 5);
+        assert(outcome === expected && recorder.kills.join() === kills, `a recorder that closes on ${closesOn} is ${expected} (got ${outcome}, kills ${recorder.kills.join()})`);
+      }
+      const stuck = recorderThat('never');
+      let neverClosed = '';
+      try { await ringMod.stopRecorder(stuck, stuck.closed, 5); } catch (error) { neverClosed = error.message; }
+      assert(/did not close within 0\.015 s of Stop, even when killed/.test(neverClosed) && stuck.kills.join() === 'TERM,SIGKILL',
+        `a recorder that never closes fails the stop (got ${neverClosed})`);
+      assert(ringMod.recorderExitFailure('ffmpeg', { code: 0, signal: null }, 'quit') === undefined
+        && ringMod.recorderExitFailure('the GNOME Shell recorder', { code: 1, signal: null }, 'quit', false) === undefined
+        && /^ffmpeg ended with signal SIGSEGV instead of quitting when Stop asked, so the recording is incomplete$/.test(ringMod.recorderExitFailure('ffmpeg', { code: null, signal: 'SIGSEGV', stderrTail: ' \n' }, 'quit')?.message ?? ''),
+        'only a recorder that quits with exit code 0 when asked ended as asked; the GNOME recorder\'s exit code is not checked');
+      for (const [name, checkExit] of [['ffmpeg', true], ['the GNOME Shell recorder', false]]) {
+        const killedFailure = ringMod.recorderExitFailure(name, { code: null, signal: 'SIGTERM' }, 'killed', checkExit)?.message ?? '';
+        assert(killedFailure === `${name} did not quit within 4 s of Stop and was killed, so the frames it had not sent yet are missing`,
+          `a recorder that Stop had to kill fails the stop once, as a kill (got ${killedFailure})`);
+      }
+
+      // LBA-REQ-117 (#19): with the frameTime option, asked once per frame in order with the frame's arrival, each frame's
+      // time is the one it returns (when ffmpeg grabbed the frame): the packet, its stream's header, the frame file's
+      // mtime and what onFrameWritten hands to TDMS follow it, while timingTicks64 stays the arrival. A time that is not
+      // a number, or a frameTime that throws, leaves that frame at its arrival.
+      const timedDisk = drive();
+      const asked = [];
+      const offered = [];
+      const grabbed = (frameIndex) => 1_600_000_000_000 + frameIndex * 100.25;
+      rmSync(join(ringDir, 'frames.jsonl'), { force: true });
+      const timed = new ringMod.CaptureRing(ringDir, 4096, {
+        clock: clock(),
+        writer: timedDisk.writer,
+        frameTime: (frameIndex, arrivalEpochMs) => {
+          asked.push([frameIndex, arrivalEpochMs]);
+          if (frameIndex === 4) return Number.NaN;
+          if (frameIndex === 5) throw new Error('no grab time');
+          return grabbed(frameIndex);
+        },
+        onFrameWritten: (packet, _bytes, header) => offered.push([packet.frameIndex, packet.epochMs, header.firstEpochMs]),
+      });
+      for (const frame of [sized[0], sized[1], png(7, 12), sized[3], sized[4]]) timed.write(frame);
+      await timed.finish();
+      const arrivedAt = (n) => 1_700_000_000_000 + Number(833_333n * BigInt(n)) / 10_000;
+      const frameTimes = [grabbed(1), grabbed(2), grabbed(3), arrivedAt(4), arrivedAt(5)];
+      const timedRecords = readFileSync(join(ringDir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      const timedPackets = timedRecords.filter((r) => r.record !== 'stream');
+      assert(JSON.stringify(asked) === JSON.stringify([1, 2, 3, 4, 5].map((n) => [n, arrivedAt(n)])),
+        `frameTime is asked once per frame, in order, with the frame's arrival (got ${JSON.stringify(asked)})`);
+      assert(JSON.stringify(timedPackets.map((p) => p.epochMs)) === JSON.stringify(frameTimes)
+        && timedPackets.every((p, i) => p.timingTicks64 === String(833_333n * BigInt(i + 1))),
+        `each packet carries the frame's time, and its arrival in 100 ns ticks (got ${JSON.stringify(timedPackets)})`);
+      assert(JSON.stringify(timedRecords.filter((r) => r.record === 'stream').map((h) => [h.stream, h.firstFrameIndex, h.firstEpochMs])) === JSON.stringify([[0, 1, grabbed(1)], [1, 3, grabbed(3)]])
+        && JSON.stringify(JSON.parse(readFileSync(join(ringDir, 'ring.json'), 'utf8')).streams.map((s) => s.firstEpochMs)) === JSON.stringify([grabbed(1), grabbed(3)]),
+        `each stream starts at its first frame's time (got ${JSON.stringify(timedRecords.filter((r) => r.record === 'stream'))})`);
+      assert([1, 2, 3, 4, 5].every((n) => timedDisk.files.get(`frame-0000${n}.png`)?.epochMs === frameTimes[n - 1]),
+        'each frame file is stamped with the frame\'s time');
+      assert(JSON.stringify(offered) === JSON.stringify([1, 2, 3, 4, 5].map((n) => [n, frameTimes[n - 1], n === 3 ? grabbed(3) : grabbed(1)])),
+        `onFrameWritten, which feeds TDMS, gets each frame at its time (got ${JSON.stringify(offered)})`);
+
+      const frameFile = join(ringDir, 'frame-00001.png');
+      await ringMod.nodeFrameFileWriter.write(frameFile, sized[0], 1_700_000_123_456.5);
+      assert(readFileSync(frameFile).equals(sized[0]) && !existsSync(`${frameFile}.tmp`), 'the drive writer leaves the whole frame and no temporary file');
+      assert(Math.abs(statSync(frameFile).mtimeMs - 1_700_000_123_456.5) < 1, `the frame file's mtime is the frame's time it is given (got ${statSync(frameFile).mtimeMs})`);
+    } finally {
+      rmSync(ringDir, { recursive: true, force: true });
+    }
+
+    for (const bad of [15, 8193, 256.5, '256', null]) {
+      let message = '';
+      try { ringMod.captureRingBytes(bad); } catch (error) { message = error.message; }
+      assert(/captureRingMiB must be a whole number of MiB from 16 through 8192/.test(message), `captureRingMiB ${String(bad)} is refused`);
+    }
+    assert(ringMod.captureRingBytes(256) === 256 * MiB, 'captureRingMiB is read in MiB');
+    ringMod.admitCaptureRing(256 * MiB, 512 * MiB);
+    let tight = '';
+    try { ringMod.admitCaptureRing(256 * MiB, 511 * MiB); } catch (error) { tight = error.message; }
+    assert(/needs 256 MiB of RAM plus the same again as headroom, but only 511 MiB is free/.test(tight), `a ring that would leave less than its own size free is refused (got ${tight})`);
+    assert(JSON.stringify(platformMod.ffmpegPipeCaptureArgsForPlatform('win32', {}, undefined, 60))
+      === JSON.stringify(['-y', '-f', 'gdigrab', '-framerate', '1/60', '-i', 'desktop', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1']),
+      'the capture argv streams PNG frames to stdout instead of naming files');
+
+    const root = mkdtempSync(join(tmpdir(), 'lba-ring-root-'));
+    const os = require('node:os');
+    const realFreemem = os.freemem;
+    const restorePlatform = setPlatform('win32');
+    try {
+      const desktopCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.captureDesktop');
+      configStore.ffmpegPath = process.execPath;
+      configStore.desktopCaptureIntervalSeconds = 60;
+      configStore.captureStorageRoot = root;
+      for (const [setting, freeBytes, pattern, tdms] of [
+        [8, 64 * 1024 * MiB, /^Capture Desktop failed: labviewBenchmarkActor\.captureRingMiB must be a whole number/],
+        [256, 300 * MiB, /^Capture Desktop failed: The capture ring needs 256 MiB of RAM plus the same again as headroom and 256 MiB for TDMS, but only 300 MiB is free\. Lower labviewBenchmarkActor\.captureRingMiB, turn off labviewBenchmarkActor\.captureTdms or close other programs\.$/],
+        [128, 300 * MiB, /^Capture Desktop failed: The capture ring needs 128 MiB of RAM plus the same again as headroom and 256 MiB for TDMS, but only 300 MiB is free/],
+        [256, 300 * MiB, /^Capture Desktop failed: The capture ring needs 256 MiB of RAM plus the same again as headroom, but only 300 MiB is free\. Lower labviewBenchmarkActor\.captureRingMiB or close other programs\.$/, false],
+      ]) {
+        configStore.captureRingMiB = setting;
+        if (tdms !== undefined) configStore.captureTdms = tdms;
+        os.freemem = () => freeBytes;
+        const errorsBefore = errorMessages.length;
+        const spawnsBefore = spawnCalls.length;
+        await desktopCommand.handler();
+        delete configStore.captureTdms;
+        assert(errorMessages.slice(errorsBefore).some((message) => pattern.test(message)), `captureRingMiB ${setting} with ${freeBytes / MiB} MiB free is refused (got ${JSON.stringify(errorMessages.slice(errorsBefore))})`);
+        assert(spawnCalls.length === spawnsBefore && !existsSync(join(root, 'captures')), 'a refused ring starts nothing and creates no run folder');
+      }
+      os.freemem = realFreemem;
+      configStore.captureRingMiB = 16;
+
+      const piped = [png(7, 16), png(8, 24)];
+      pipeChunks = reads(Buffer.concat(piped), 9);
+      const spawnsBefore = spawnCalls.length;
+      await desktopCommand.handler();
+      pipeChunks = [];
+      const recorder = spawnCalls.slice(spawnsBefore).find((call) => call.args?.includes('gdigrab'));
+      assert(recorder && recorder.args.slice(-9).join(' ') === '-i desktop -vsync passthrough -f image2pipe -c:v png pipe:1' && recorder.opts.stdio[1] === 'pipe',
+        `Capture Desktop reads PNG frames from ffmpeg stdout, without duplicates (got ${recorder?.args.join(' ')})`);
+      const runDir = join(root, 'captures', readdirSync(join(root, 'captures'))[0]);
+      writeFileSync(join(runDir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      const streamed = (n) => existsSync(join(runDir, `frame-0000${n}.png`)) && readFileSync(join(runDir, `frame-0000${n}.png`)).equals(piped[n - 1]);
+      assert(streamed(1) && streamed(2), 'stopping waits for the ring to write every streamed frame to the drive');
+      const records = readFileSync(join(runDir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      assert(records.map((r) => (r.record === 'stream' ? `stream ${r.width}x${r.height}` : r.frameIndex)).join() === 'stream 16x16,1,stream 24x24,2',
+        `a frame of a new size opens a new stream, announced before its first packet (got ${JSON.stringify(records)})`);
+      const packets = records.filter((r) => r.record !== 'stream');
+      const record = JSON.parse(readFileSync(join(runDir, 'capture.json'), 'utf8'));
+      const ringJson = JSON.parse(readFileSync(join(runDir, 'ring.json'), 'utf8'));
+      assert(record.frameCount === 2 && ringJson.ringBytes === 16 * MiB && ringJson.framesWritten === 2 && packets.length === 2, 'the capture assembles the frames the ring wrote');
+      assert(packets.every((packet) => Math.abs(statSync(join(runDir, packet.file)).mtimeMs - packet.epochMs) < 1), 'each streamed frame carries its packet\'s time as its mtime');
+      // LBA-REQ-117: this ffmpeg (node) prints no metadata filter help, so it has not said it can list grab times: the
+      // frames are timed by their arrival, and capture-meta.json says so and why.
+      const desktopMeta = JSON.parse(readFileSync(join(runDir, 'capture-meta.json'), 'utf8'));
+      const unanswered = 'ffmpeg did not say whether it can list the time it grabs each frame (-hide_banner -h filter=metadata printed nothing within 5 s)';
+      assert(desktopMeta.frameClock === 'arrival' && desktopMeta.frameClockReason === unanswered && record.meta?.frameClock === 'arrival'
+        && record.meta?.frameClockReason === unanswered && !recorder.args.includes('-copyts'),
+        `a desktop capture records that its frames are timed by their arrival, and that ffmpeg did not answer (got ${JSON.stringify(desktopMeta)})`);
+
+      // An ffmpeg that fails after sending frames fails the stop with its exit code and stderr, after its frames are on the drive.
+      const runsBefore = readdirSync(join(root, 'captures'));
+      pipeChunks = reads(Buffer.concat(piped), 9);
+      pipeExit = { code: 1, stderr: [Buffer.from('[gdigrab @ 0x1] Failed to capture image (error 6)\n')] };
+      await desktopCommand.handler();
+      pipeChunks = [];
+      const failedDir = join(root, 'captures', readdirSync(join(root, 'captures')).find((name) => !runsBefore.includes(name)));
+      const errorsBeforeStop = errorMessages.length;
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      pipeExit = { code: 0, stderr: [] };
+      const stopErrors = errorMessages.slice(errorsBeforeStop);
+      assert(stopErrors.some((message) => /ffmpeg ended with exit code 1 instead of quitting when Stop asked, so the recording is incomplete \(ffmpeg said: \[gdigrab @ 0x1\] Failed to capture image \(error 6\)\)/.test(message)),
+        `a failed ffmpeg fails the stop with its exit code and stderr (got ${JSON.stringify(stopErrors)})`);
+      assert(readFileSync(join(failedDir, 'frame-00002.png')).equals(piped[1]) && JSON.parse(readFileSync(join(failedDir, 'ring.json'), 'utf8')).framesWritten === 2
+        && !existsSync(join(failedDir, 'capture.json')), 'the frames a failed ffmpeg sent reach the drive, and no capture is assembled from them');
+
+      // An ffmpeg that ignores the ask is killed after 4 s, and that fails the stop too, because the frames it had not
+      // sent yet are missing; the frames it did send still reach the drive.
+      const runsBeforeKill = readdirSync(join(root, 'captures'));
+      pipeChunks = reads(Buffer.concat(piped), 9);
+      pipeExit = { code: 0, stderr: [Buffer.from('[gdigrab @ 0x2] still grabbing\n')], ignoresQuit: true };
+      const spawnsBeforeKill = spawnCalls.length;
+      await desktopCommand.handler();
+      pipeChunks = [];
+      const killedRecorder = spawnCalls.slice(spawnsBeforeKill).find((call) => call.args?.includes('gdigrab'));
+      const killedDir = join(root, 'captures', readdirSync(join(root, 'captures')).find((name) => !runsBeforeKill.includes(name)));
+      const errorsBeforeKill = errorMessages.length;
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      pipeExit = { code: 0, stderr: [] };
+      const killErrors = errorMessages.slice(errorsBeforeKill);
+      assert(killedRecorder?.proc.killed === true
+        && killErrors.some((message) => /ffmpeg did not quit within 4 s of Stop and was killed, so the frames it had not sent yet are missing \(ffmpeg said: \[gdigrab @ 0x2\] still grabbing\)/.test(message)),
+        `an ffmpeg that Stop had to kill fails the stop (got ${JSON.stringify(killErrors)})`);
+      assert(readFileSync(join(killedDir, 'frame-00002.png')).equals(piped[1]) && JSON.parse(readFileSync(join(killedDir, 'ring.json'), 'utf8')).framesWritten === 2
+        && !existsSync(join(killedDir, 'capture.json')), 'the frames a killed ffmpeg sent reach the drive, and no capture is assembled from them');
+
+      // An ffmpeg that quits when asked but whose output ends inside a frame fails the stop too: that frame is missing.
+      const runsBeforeCut = readdirSync(join(root, 'captures'));
+      pipeChunks = reads(Buffer.concat([piped[0], piped[1].subarray(0, 20)]), 9);
+      await desktopCommand.handler();
+      pipeChunks = [];
+      const cutDir = join(root, 'captures', readdirSync(join(root, 'captures')).find((name) => !runsBeforeCut.includes(name)));
+      const errorsBeforeCut = errorMessages.length;
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      const cutStopErrors = errorMessages.slice(errorsBeforeCut);
+      const cutRing = JSON.parse(readFileSync(join(cutDir, 'ring.json'), 'utf8'));
+      assert(cutStopErrors.some((message) => /ffmpeg output ended 20 byte\(s\) into frame 2, so that frame is missing/.test(message)),
+        `an ffmpeg output that ends inside a frame fails the stop (got ${JSON.stringify(cutStopErrors)})`);
+      assert(readFileSync(join(cutDir, 'frame-00001.png')).equals(piped[0]) && !existsSync(join(cutDir, 'frame-00002.png'))
+        && cutRing.framesWritten === 1 && cutRing.truncatedTailBytes === 20 && !existsSync(join(cutDir, 'capture.json')),
+        'the frame before the cut reaches the drive, and no capture is assembled from them');
+
+      // LBA-REQ-110/111: TDMS is on by default; the first frame of each second of each stream becomes a TDMS image in
+      // that stream's series, for Measurement Data Viewer.
+      const tdmsJson = JSON.parse(readFileSync(join(runDir, 'tdms.json'), 'utf8'));
+      const tdmsDir = join(runDir, 'tdms', 'stream-0-16x16');
+      const tdmsIndex = JSON.parse(readFileSync(join(tdmsDir, 'index.json'), 'utf8'));
+      assert(tdmsJson.schema === 'labview-benchmark-actor/capture-tdms@1' && tdmsJson.framesOffered === 2 && tdmsJson.framesWritten === 2
+        && tdmsJson.stopped === null && tdmsIndex.Frames.length === 1
+        && JSON.stringify(tdmsJson.streams.map((s) => [s.stream, s.width, s.height, s.frames])) === '[[0,16,16,1],[1,24,24,1]]',
+      `each stream writes its first frame as TDMS, in a series of its own (got ${JSON.stringify(tdmsJson)})`);
+      assert(tdmsIndex.Frames[0].CaptureMs === Math.floor(packets[0].epochMs) && tdmsIndex.Frames[0].Width === 16 && tdmsIndex.Frames[0].Height === 16
+        && statSync(join(tdmsDir, 'images-00001.tdms')).size === tdmsIndex.Splits[0].ByteSize, 'the TDMS image is the first frame, at the frame\'s time');
+      for (const [n, size] of [[0, 16], [1, 24]]) {
+        const line = `TDMS: review ${join(runDir, 'tdms', `stream-${n}-${size}x${size}`, 'images-00001.tdms')} (stream ${n}, ${size}x${size}) in Measurement Data Viewer (VS Code extension wovalab.tdms-viewer).`;
+        assert(outputLines.includes(line), `the Output channel names the split of stream ${n} to open in Measurement Data Viewer (got ${JSON.stringify(outputLines.filter((l) => l.startsWith('TDMS')))})`);
+      }
+
+      const runs = () => new Set(readdirSync(join(root, 'captures')));
+      const capture = async (chunks, { stop = true } = {}) => {
+        const before = runs();
+        pipeChunks = chunks;
+        await desktopCommand.handler();
+        pipeChunks = [];
+        const dir = join(root, 'captures', [...runs()].find((name) => !before.has(name)));
+        if (stop) {
+          writeFileSync(join(dir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+          await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+        }
+        return dir;
+      };
+
+      configStore.captureTdms = false;
+      const off = await capture(reads(Buffer.concat(piped), 9));
+      delete configStore.captureTdms;
+      assert(existsSync(join(off, 'frame-00002.png')) && !existsSync(join(off, 'tdms')) && !existsSync(join(off, 'tdms.json')),
+        'with labviewBenchmarkActor.captureTdms off, the capture writes PNG frames only');
+
+      // LBA-REQ-112 (#8): Capture LabVIEW Launch takes as many frames as the host ingests, up to captureMaxFps
+      // (default 12, at least 1 with no upper limit, fractions allowed), and ffmpeg writes only the frames it grabbed.
+      {
+        const launchCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.captureLaunch');
+        configStore.labviewPath = process.execPath;
+        for (const bad of [0.99, 0, '12', true]) {
+          configStore.captureMaxFps = bad;
+          const errorsBefore = errorMessages.length;
+          const spawnsBefore = spawnCalls.length;
+          const runsBefore = runs().size;
+          await launchCommand.handler();
+          assert(errorMessages.slice(errorsBefore).some((message) => /^Capture LabVIEW Launch failed: labviewBenchmarkActor\.captureMaxFps must be a number of frames per second of at least 1, such as 12, 12\.5 or 1\.3$/.test(message)),
+            `captureMaxFps ${JSON.stringify(bad)} is refused (got ${JSON.stringify(errorMessages.slice(errorsBefore))})`);
+          assert(spawnCalls.length === spawnsBefore && runs().size === runsBefore, `captureMaxFps ${JSON.stringify(bad)} starts nothing and makes no run folder`);
+        }
+        const launch = async (maxFps, versionText) => {
+          if (maxFps === undefined) delete configStore.captureMaxFps; else configStore.captureMaxFps = maxFps;
+          spawnSyncHandler = (command, args, options) => (args?.[0] === '-version' ? { stdout: versionText, stderr: '', status: 0 } : realChildProcess.spawnSync(command, args, options));
+          const before = runs();
+          const spawnsBefore = spawnCalls.length;
+          const linesBefore = outputLines.length;
+          const infoBefore = infoMessages.length;
+          pipeChunks = [png(9, 16), png(10, 16)];
+          try {
+            await launchCommand.handler();
+          } finally {
+            pipeChunks = [];
+            spawnSyncHandler = (...args) => realChildProcess.spawnSync(...args);
+          }
+          const dir = join(root, 'captures', [...runs()].find((name) => !before.has(name)));
+          writeFileSync(join(dir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+          await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+          return {
+            args: spawnCalls.slice(spawnsBefore).find((call) => call.args?.includes('gdigrab'))?.args.join(' '),
+            meta: JSON.parse(readFileSync(join(dir, 'capture-meta.json'), 'utf8')),
+            record: JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8')),
+            lines: outputLines.slice(linesBefore),
+            info: infoMessages.slice(infoBefore),
+          };
+        };
+        const modern = await launch(12.5, 'ffmpeg version 8.1.2-full_build-www.gyan.dev Copyright (c) 2000-2025 the FFmpeg developers\n');
+        assert(modern.args === '-y -f gdigrab -framerate 12.5 -i desktop -fps_mode passthrough -f image2pipe -c:v png pipe:1',
+          `ffmpeg 8.1 grabs at the maximum and writes only the frames it grabbed (got ${modern.args})`);
+        assert(modern.meta.framesPerSecond === 12.5 && modern.record.fps === 12.5 && modern.record.frameCount === 2, 'capture-meta.json and capture.json record the maximum');
+        assert(modern.lines.some((line) => /^capture started: .+ \(ffmpeg-gdigrab up to 12\.5 fps, -fps_mode passthrough \+ CPU\/RAM\/disk; LabVIEW launching\)/.test(line)),
+          `the Output names the maximum and the passthrough option (got ${JSON.stringify(modern.lines.filter((line) => line.startsWith('capture started')))})`);
+        const [firstMs, secondMs] = modern.record.frames.map((frame) => Number(frame.tMs));
+        const achievedText = secondMs > firstMs ? `${(1000 / (secondMs - firstMs)).toFixed(2)} fps achieved` : 'rate unknown';
+        assert(modern.lines.some((line) => line.startsWith(`capture stopped: 2 frames, ${achievedText} (maximum 12.5 fps) -> correlator @ frame `)),
+          `the Output reports the rate achieved by capture.json's frame times (${achievedText}) beside the maximum (got ${JSON.stringify(modern.lines.filter((line) => line.startsWith('capture stopped')))})`);
+        assert(modern.info.some((message) => message.startsWith('Capturing the visible LabVIEW launch at up to 12.5 fps, as many frames as this computer takes in.')),
+          `the operator is told the capture takes up to the maximum (got ${JSON.stringify(modern.info)})`);
+        const ubuntu2204 = await launch(1.3, 'ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright (c) 2000-2021 the FFmpeg developers\n');
+        assert(ubuntu2204.args === '-y -f gdigrab -framerate 1.3 -i desktop -vsync passthrough -f image2pipe -c:v png pipe:1' && ubuntu2204.meta.framesPerSecond === 1.3,
+          `ffmpeg 4.4, which has no -fps_mode, takes -vsync passthrough (got ${ubuntu2204.args})`);
+        const high = await launch(240, 'ffmpeg version 7.1 Copyright (c) 2000-2024 the FFmpeg developers\n');
+        assert(high.args === '-y -f gdigrab -framerate 240 -i desktop -fps_mode passthrough -f image2pipe -c:v png pipe:1' && high.meta.framesPerSecond === 240 && high.record.fps === 240,
+          `a maximum above 30 is accepted and recorded, since the maximum has no upper limit (got ${high.args})`);
+        const unset = await launch(undefined, '');
+        assert(unset.args === '-y -f gdigrab -framerate 12 -i desktop -vsync passthrough -f image2pipe -c:v png pipe:1' && unset.meta.framesPerSecond === 12 && unset.record.fps === 12,
+          `with captureMaxFps unset the maximum is 12, and an ffmpeg that names no version takes -vsync (got ${unset.args})`);
+        delete configStore.labviewPath;
+      }
+
+      // LBA-REQ-117 (#19): an ffmpeg whose metadata filter has the direct option lists the time it grabbed each frame in
+      // frame-grab-times.txt, in the run folder it runs in, and each frame's time is that grab time. An ffmpeg that
+      // cannot, or a grab time that cannot be trusted when its frame arrives, times the frames by their arrival from
+      // then on; capture-meta.json and capture.json say which clock the frames use and why.
+      {
+        const launchCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.captureLaunch');
+        configStore.labviewPath = process.execPath;
+        configStore.captureMaxFps = 12;
+        const metadataHelp = (direct) => [
+          'Filter metadata',
+          '  Manipulate video frame metadata.',
+          'metadata AVOptions:',
+          '   file              <string>     ..FV....... set file where to print metadata information',
+          ...(direct ? ['   direct            <boolean>    ..FV....... reduce buffering when printing to user-set file or pipe (default false)'] : []),
+          '',
+        ].join('\n');
+        // What ffmpeg lists for frames grabbed at these epoch milliseconds: from frame 0, an integer pts in microseconds.
+        const grabList = (times) => times.map((ms, k) => `frame:${String(k).padEnd(4)} pts:${String(ms * 1000).padEnd(7)} pts_time:${(ms / 1000).toFixed(6)}\nlba_frame=1\n`).join('');
+        const timedLaunch = async ({ direct, listed, capture = launchCommand }) => {
+          spawnSyncHandler = (command, args, options) => {
+            if (args?.[0] === '-version') return { stdout: 'ffmpeg version 8.1.2-full_build-www.gyan.dev Copyright (c) 2000-2025 the FFmpeg developers\n', stderr: '', status: 0 };
+            if (args?.includes('filter=metadata')) return { stdout: metadataHelp(direct), stderr: '', status: 0 };
+            return realChildProcess.spawnSync(command, args, options);
+          };
+          const before = runs();
+          const spawnsBefore = spawnCalls.length;
+          const linesBefore = outputLines.length;
+          pipeChunks = [png(15, 16), png(16, 16), png(17, 16)];
+          try {
+            await capture.handler();
+          } finally {
+            pipeChunks = [];
+            spawnSyncHandler = (...args) => realChildProcess.spawnSync(...args);
+          }
+          const dir = join(root, 'captures', [...runs()].find((name) => !before.has(name)));
+          const recorder = spawnCalls.slice(spawnsBefore).find((call) => call.args?.includes('gdigrab'));
+          // This ffmpeg sends its frames when Stop asks it to quit; it lists their grab times before, as ffmpeg does.
+          const grabMs = listed?.();
+          if (grabMs) writeFileSync(join(recorder.opts.cwd, 'frame-grab-times.txt'), grabList(grabMs));
+          writeFileSync(join(dir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+          const stopAt = Date.now();
+          await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+          return {
+            dir,
+            recorder,
+            grabMs,
+            stopAt,
+            packets: readFileSync(join(dir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((r) => r.record !== 'stream'),
+            mtimes: [1, 2, 3].map((n) => statSync(join(dir, `frame-0000${n}.png`)).mtimeMs),
+            meta: JSON.parse(readFileSync(join(dir, 'capture-meta.json'), 'utf8')),
+            record: JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8')),
+            lines: outputLines.slice(linesBefore),
+          };
+        };
+        const grabArgs = '-copyts -vf settb=1/1000000,metadata=mode=add:key=lba_frame:value=1,metadata=mode=print:key=lba_frame:direct=1:file=frame-grab-times.txt -enc_time_base 1/1000000';
+        const frameTimeLines = (run) => JSON.stringify(run.lines.filter((line) => /^(frame times|capture stopped)/.test(line)));
+        try {
+          // Three frames grabbed 83 ms apart, the first 3 s before they reach the extension.
+          const grabbed = await timedLaunch({ direct: true, listed: () => { const first = Date.now() - 3000; return [first, first + 83, first + 166]; } });
+          assert(grabbed.recorder.args.join(' ') === `-y -f gdigrab -framerate 12 -i desktop -fps_mode passthrough ${grabArgs} -f image2pipe -c:v png pipe:1`
+            && grabbed.recorder.opts.cwd === grabbed.dir,
+            `an ffmpeg that can list grab times lists them in the run folder it runs in (got ${grabbed.recorder.args.join(' ')} in ${grabbed.recorder.opts.cwd})`);
+          assert(JSON.stringify(grabbed.packets.map((p) => p.epochMs)) === JSON.stringify(grabbed.grabMs)
+            && grabbed.mtimes.every((ms, i) => Math.abs(ms - grabbed.grabMs[i]) < 1)
+            && grabbed.record.frames.map((f) => f.tMs).join() === '0,83,166',
+            `each frame's time is when ffmpeg grabbed it, not its arrival 3 s later (got ${JSON.stringify(grabbed.packets.map((p) => p.epochMs))} for ${JSON.stringify(grabbed.grabMs)}, tMs ${grabbed.record.frames.map((f) => f.tMs).join()})`);
+          assert(grabbed.meta.frameClock === 'recorder' && grabbed.record.meta?.frameClock === 'recorder' && !('frameClockReason' in grabbed.meta)
+            && !('frameClockFallbackFrame' in grabbed.meta) && existsSync(join(grabbed.dir, 'frame-grab-times.txt')),
+            `capture-meta.json and capture.json say the frames are timed by ffmpeg, whose list stays in the run folder (got ${JSON.stringify(grabbed.meta)})`);
+          // Stop closes the list it read (seen where the process lists its open files).
+          if (existsSync('/proc/self/fd')) {
+            const list = realpathSync(join(grabbed.dir, 'frame-grab-times.txt'));
+            const open = readdirSync('/proc/self/fd').filter((fd) => { try { return readlinkSync(`/proc/self/fd/${fd}`) === list; } catch { return false; } });
+            assert(open.length === 0, `Stop closes frame-grab-times.txt (still open as fd ${open.join(', ')})`);
+          }
+          assert(grabbed.lines.includes(`frame times: when ffmpeg grabbed each frame, as it lists them in ${join(grabbed.dir, 'frame-grab-times.txt')} (LBA-REQ-117)`)
+            && grabbed.lines.some((line) => line.startsWith('capture stopped: 3 frames, 12.05 fps achieved (maximum 12 fps)')),
+            `the Output names the list, and the rate achieved comes from the grab times (got ${frameTimeLines(grabbed)})`);
+
+          // The list is missing when the first frame arrives: every frame is timed by its arrival, and the capture finishes.
+          const unlisted = await timedLaunch({ direct: true });
+          assert(unlisted.recorder.args.join(' ').includes(grabArgs) && unlisted.record.frameCount === 3
+            && unlisted.meta.frameClock === 'arrival' && unlisted.meta.frameClockFallbackFrame === 1 && unlisted.record.meta?.frameClock === 'arrival'
+            && /^frame-grab-times\.txt could not be read \(ENOENT/.test(unlisted.meta.frameClockReason),
+            `a missing list times every frame by its arrival and says why (got ${JSON.stringify(unlisted.meta)})`);
+          assert(unlisted.packets.every((p, i) => p.epochMs >= unlisted.stopAt - 1000 && Math.abs(unlisted.mtimes[i] - p.epochMs) < 1),
+            `the frames are timed by their arrival, after Stop asked ffmpeg to quit (got ${JSON.stringify(unlisted.packets.map((p) => p.epochMs))}, Stop at ${unlisted.stopAt})`);
+          assert(unlisted.lines.some((line) => /^frame times: from frame 1 on, each frame is timed by its arrival instead of by when ffmpeg grabbed it, because frame-grab-times\.txt could not be read \(ENOENT.*\) \(LBA-REQ-117\)$/.test(line)),
+            `the Output says from which frame and why (got ${frameTimeLines(unlisted)})`);
+
+          // A grab time later than the wall clock cannot be when the frame was grabbed: that frame and the ones after it
+          // are timed by their arrival, and the frame before it keeps its grab time.
+          const ahead = await timedLaunch({ direct: true, listed: () => { const first = Date.now() - 3000; return [first, Date.now() + 600_000, first + 166]; } });
+          assert(ahead.meta.frameClock === 'arrival' && ahead.meta.frameClockFallbackFrame === 2
+            && /^the frame's grab time is \d+\.\d ms after the wall clock$/.test(ahead.meta.frameClockReason)
+            && ahead.packets[0].epochMs === ahead.grabMs[0] && ahead.packets.slice(1).every((p) => p.epochMs >= ahead.stopAt - 1000 && p.epochMs < ahead.grabMs[1])
+            && ahead.record.frameCount === 3,
+            `a grab time in the future sends that frame and the later ones to their arrival (got ${JSON.stringify(ahead.meta)}, ${JSON.stringify(ahead.packets.map((p) => p.epochMs))})`);
+          assert(ahead.lines.some((line) => line.startsWith('frame times: from frame 2 on, each frame is timed by its arrival')),
+            `the Output says from which frame (got ${frameTimeLines(ahead)})`);
+
+          // Capture Desktop takes one frame a minute here, and its encoder hands a frame back only when the next one is
+          // grabbed, so a grab time may be more than a minute old when its frame arrives: up to a minute and two intervals.
+          configStore.desktopCaptureIntervalSeconds = 60;
+          const slow = await timedLaunch({ direct: true, capture: desktopCommand, listed: () => { const first = Date.now() - 100_000; return [first, first + 30_000, first + 60_000]; } });
+          assert(slow.recorder.args.join(' ') === `-y -f gdigrab -framerate 1/60 -i desktop -fps_mode passthrough ${grabArgs} -f image2pipe -c:v png pipe:1`
+            && slow.meta.frameClock === 'recorder' && JSON.stringify(slow.packets.map((p) => p.epochMs)) === JSON.stringify(slow.grabMs)
+            && slow.record.frames.map((f) => f.tMs).join() === '0,30000,60000',
+            `a desktop frame grabbed 100 s before it arrives keeps its grab time (got ${slow.recorder.args.join(' ')}, ${JSON.stringify(slow.meta)}, ${JSON.stringify(slow.packets.map((p) => p.epochMs))})`);
+
+          // An ffmpeg whose metadata filter has no direct option (before 4.3) keeps the arguments it had and lists
+          // nothing, so a list found in the run folder is not read.
+          const old = await timedLaunch({ direct: false, listed: () => { const first = Date.now() - 3000; return [first, first + 83, first + 166]; } });
+          const noGrabTimes = 'this ffmpeg cannot list the time it grabs each frame (its metadata filter has no direct option, which ffmpeg 4.3 added)';
+          assert(old.recorder.args.join(' ') === '-y -f gdigrab -framerate 12 -i desktop -fps_mode passthrough -f image2pipe -c:v png pipe:1'
+            && old.meta.frameClock === 'arrival' && old.meta.frameClockReason === noGrabTimes && !('frameClockFallbackFrame' in old.meta)
+            && old.record.meta?.frameClockReason === noGrabTimes && old.packets.every((p) => p.epochMs >= old.stopAt - 1000),
+            `an ffmpeg that cannot list grab times times the frames by their arrival (got ${old.recorder.args.join(' ')}, ${JSON.stringify(old.meta)})`);
+          assert(old.lines.includes(`frame times: when each frame arrives, because ${noGrabTimes} (LBA-REQ-117)`), `the Output says why (got ${frameTimeLines(old)})`);
+        } finally {
+          delete configStore.captureMaxFps;
+          delete configStore.labviewPath;
+        }
+      }
+
+      // LBA-REQ-116 (#17): a frame source that stalls or exits during a capture is told once, in a warning, the Output
+      // and capture-status.json; Stop keeps the frames it sent, and no watch timer is left running.
+      {
+        const watchMod = require(join(repoRoot, 'out', 'frameSourceWatch.js'));
+        const RealWatch = watchMod.FrameSourceWatch;
+        const watches = [];
+        let shortStallMs = 60;
+        // The threshold and the tick are shortened here; the threshold the extension asked for is kept to check.
+        watchMod.FrameSourceWatch = class extends RealWatch {
+          constructor(options) {
+            super({ ...options, stallMs: options.stallMs === null ? null : shortStallMs, tickMs: 15 });
+            this.asked = options.stallMs;
+            watches.push(this);
+          }
+        };
+        const stopCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture');
+        const statusOf = (dir) => JSON.parse(readFileSync(join(dir, 'capture-status.json'), 'utf8'));
+        const until = async (condition) => {
+          for (let waited = 0; !condition() && waited < 5000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+        };
+        const sourceWarnings = (from) => warnMessages.slice(from).filter((message) => /^The capture('s frame source stopped| has had no frame)/.test(message));
+        const sourceLines = (from) => outputLines.slice(from).filter((line) => line.startsWith('capture frame source'));
+        const sent = [png(13, 16), png(14, 16)];
+        try {
+          // ffmpeg sends nothing for longer than the threshold: one warning however long that lasts, and the status says so.
+          const warningsBefore = warnMessages.length;
+          const linesBefore = outputLines.length;
+          const errorsBefore = errorMessages.length;
+          pipeExit = { code: 0, stderr: [Buffer.from('[gdigrab @ 0x3] Failed to capture image (error 6)\n')], ignoresQuit: true };
+          const spawnsBefore = spawnCalls.length;
+          const dir = await capture(reads(Buffer.concat(sent), 9), { stop: false });
+          const recorder = spawnCalls.slice(spawnsBefore).find((call) => call.args?.includes('gdigrab'));
+          const watch = watches.at(-1);
+          assert(watch.asked === 600000 && watch.watching, `a capture of one frame every 60 s is stalled after ten frame periods, watched from the handover (got ${watch.asked})`);
+          await until(() => sourceWarnings(warningsBefore).length > 0);
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          const stalled = statusOf(dir);
+          assert(sourceWarnings(warningsBefore).length === 1
+            && sourceWarnings(warningsBefore)[0] === 'The capture has had no frame for more than 0.06 s, before any frame. It goes on, and the Output says when frames come back; Stop it to keep the frames taken so far.',
+          `a stall is warned of once, however many ticks it lasts (got ${JSON.stringify(warnMessages.slice(warningsBefore))})`);
+          assert(stalled.state === 'capturing' && stalled.frameSource?.state === 'stalled' && stalled.frameSource.frames === 0 && stalled.frameSource.lastFrameAt === null
+            && stalled.frameSource.stalls === 1 && stalled.frameSource.reason === 'no frame for more than 0.06 s' && stalled.runDir === dir,
+          `capture-status.json records the stall while capturing (got ${JSON.stringify(stalled)})`);
+          assert(JSON.stringify(sourceLines(linesBefore)) === JSON.stringify(['capture frame source stalled: no frame for more than 0.06 s, before any frame']),
+            `the Output says the source stalled, once (got ${JSON.stringify(sourceLines(linesBefore))})`);
+
+          // It then sends its two frames and dies of a signal: one warning, the Output names the signal and stderr, and the
+          // status keeps the frames, the last frame's time and the exit.
+          recorder.proc.kill('SIGSEGV');
+          await until(() => sourceWarnings(warningsBefore).length > 1 && statusOf(dir).frameSource?.state === 'stopped');
+          const exited = statusOf(dir).frameSource;
+          const taken = `ffmpeg exited with signal SIGSEGV during the capture, after 2 frame(s), the last at ${exited.lastFrameAt}`;
+          assert(exited.frames === 2 && exited.signal === 'SIGSEGV' && exited.exitCode === null && exited.stalls === 1
+            && exited.reason === 'ffmpeg exited with signal SIGSEGV during the capture' && exited.stderrTail === '[gdigrab @ 0x3] Failed to capture image (error 6)'
+            && Math.abs(Date.parse(exited.lastFrameAt) - Date.now()) < 5000 && !watch.watching,
+          `an exit during the capture is recorded with its frames, the last frame's time, the signal and stderr, and ends the watch (got ${JSON.stringify(exited)})`);
+          assert(sourceWarnings(warningsBefore)[1] === `The capture's frame source stopped: ${taken}. It is not restarted; Stop the capture to keep the frames taken so far.`
+            && sourceLines(linesBefore)[1] === `capture frame source stopped: ${taken}; it is not restarted. It said:\n[gdigrab @ 0x3] Failed to capture image (error 6)`,
+          `the exit is warned of and logged with its signal and stderr (got ${JSON.stringify([sourceWarnings(warningsBefore), sourceLines(linesBefore)])})`);
+
+          // Stop assembles the frames that were sent, instead of failing for an exit already reported, and says no more.
+          writeFileSync(join(dir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+          await stopCommand.handler();
+          const final = statusOf(dir);
+          assert(JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8')).frameCount === 2 && readFileSync(join(dir, 'frame-00002.png')).equals(sent[1])
+            && errorMessages.length === errorsBefore && final.state === 'stopped' && final.frameSource?.state === 'stopped' && final.frameSource.frames === 2
+            && final.frameSource.signal === 'SIGSEGV' && final.frameSource.lastFrameAt === exited.lastFrameAt,
+          `Stop keeps the frames sent before the exit and the stop beacon keeps the frame source (got ${JSON.stringify([final, errorMessages.slice(errorsBefore)])})`);
+          assert(sourceWarnings(warningsBefore).length === 2 && sourceLines(linesBefore).length === 2 && !watch.watching, 'Stop reports nothing more about the frame source');
+          pipeExit = { code: 0, stderr: [] };
+
+          // An ffmpeg that ends with an exit code when Stop asks fails Stop (LBA-REQ-109); its frame source did not stop
+          // during the capture, and the failed beacon counts the frames it sent at Stop.
+          shortStallMs = 600000;
+          const atStopWarnings = warnMessages.length;
+          const atStopLines = outputLines.length;
+          const atStopErrors = errorMessages.length;
+          pipeExit = { code: 1, stderr: [Buffer.from('[gdigrab @ 0x4] Failed to capture image (error 6)\n')] };
+          const atStop = await capture(reads(Buffer.concat(sent), 9));
+          pipeExit = { code: 0, stderr: [] };
+          const atStopStatus = statusOf(atStop);
+          assert(errorMessages.slice(atStopErrors).some((message) => /ffmpeg ended with exit code 1 instead of quitting when Stop asked/.test(message))
+            && sourceWarnings(atStopWarnings).length === 0 && sourceLines(atStopLines).length === 0 && atStopStatus.state === 'failed'
+            && atStopStatus.frameSource?.state === 'running' && atStopStatus.frameSource.frames === 2 && atStopStatus.frameSource.exitCode === null && !watches.at(-1).watching,
+          `an exit at Stop is Stop's failure, not a frame source report (got ${JSON.stringify([atStopStatus, sourceWarnings(atStopWarnings)])})`);
+
+          // A capture whose frames keep coming is reported running, and Stop clears its timer.
+          const normalWarnings = warnMessages.length;
+          const normal = statusOf(await capture(reads(Buffer.concat(sent), 9)));
+          assert(normal.state === 'stopped' && normal.frameSource?.state === 'running' && normal.frameSource.frames === 2 && normal.frameSource.stalls === 0
+            && normal.frameSource.reason === null && typeof normal.frameSource.lastFrameAt === 'string' && sourceWarnings(normalWarnings).length === 0 && !watches.at(-1).watching,
+          `a capture whose frames keep coming ends with its frame source running (got ${JSON.stringify(normal)})`);
+
+          // Capture LabVIEW Launch at 1.3 fps: ten frame periods are 7.693 s.
+          configStore.labviewPath = process.execPath;
+          configStore.captureMaxFps = 1.3;
+          pipeChunks = [png(15, 16)];
+          await registered.find((command) => command.id === 'labviewBenchmarkActor.captureLaunch').handler();
+          pipeChunks = [];
+          await stopCommand.handler();
+          assert(watches.at(-1).asked === 7693 && !watches.at(-1).watching, `the launch capture's threshold is ten periods of its maximum frame rate (got ${watches.at(-1).asked})`);
+
+          // A start that fails after the recorder started stops the watch before the recorder: its exit is not reported.
+          spawnMode.throwSampler = true;
+          const failedWarnings = warnMessages.length;
+          const failedLines = outputLines.length;
+          const failedRun = await capture([png(9, 16)], { stop: false });
+          spawnMode.throwSampler = false;
+          const failedWatch = watches.at(-1);
+          assert(statusOf(failedRun).state === 'failed' && statusOf(failedRun).frameSource === undefined && failedWatch.state === 'running' && !failedWatch.watching
+            && sourceWarnings(failedWarnings).length === 0 && sourceLines(failedLines).length === 0,
+          `a failed start reports no frame source and leaves no watch timer (got ${JSON.stringify([statusOf(failedRun), sourceWarnings(failedWarnings)])})`);
+        } finally {
+          watchMod.FrameSourceWatch = RealWatch;
+          pipeExit = { code: 0, stderr: [] };
+          pipeChunks = [];
+          spawnMode.throwSampler = false;
+          delete configStore.captureMaxFps;
+          delete configStore.labviewPath;
+        }
+      }
+
+      // A frame TDMS cannot take (a palette PNG) stops TDMS with a warning; the PNG capture goes on.
+      const paletteHeader = Buffer.alloc(13);
+      paletteHeader.writeUInt32BE(16, 0);
+      paletteHeader.writeUInt32BE(16, 4);
+      paletteHeader[8] = 8;
+      paletteHeader[9] = 3;
+      const palette = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        pngChunk('IHDR', paletteHeader),
+        pngChunk('PLTE', Buffer.alloc(256 * 3, 0x80)),
+        pngChunk('IDAT', deflateSync(Buffer.alloc(16 * 17))),
+        pngChunk('IEND', Buffer.alloc(0)),
+      ]);
+      const warningsBefore = warnMessages.length;
+      const stopped = await capture([palette, png(9, 16)]);
+      const stoppedJson = JSON.parse(readFileSync(join(stopped, 'tdms.json'), 'utf8'));
+      assert(warnMessages.slice(warningsBefore).some((message) => /^TDMS stopped: PNG is 16x16, 8-bit colour type 3, interlace 0; .+\. The PNG capture goes on\.$/.test(message)),
+        `a frame TDMS cannot decode warns once (got ${JSON.stringify(warnMessages.slice(warningsBefore))})`);
+      assert(stoppedJson.stoppedCode === 'TDMS_WRITE' && stoppedJson.framesWritten === 0 && existsSync(join(stopped, 'frame-00002.png'))
+        && JSON.parse(readFileSync(join(stopped, 'capture.json'), 'utf8')).frameCount === 2,
+      `the PNG capture keeps both frames after TDMS stops (got ${JSON.stringify(stoppedJson)})`);
+
+      // A tdms.json that cannot be written after TDMS stopped for another reason (here the palette frame) is reported
+      // on a line of its own, and the reason TDMS stopped is kept.
+      const linesBeforeSummary = outputLines.length;
+      const summaryRun = await capture([palette, png(9, 16)], { stop: false });
+      mkdirSync(join(summaryRun, 'tdms.json'));
+      writeFileSync(join(summaryRun, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      const summaryLines = outputLines.slice(linesBeforeSummary);
+      // tdms.json is renamed into place, which fails over a folder with EISDIR on Linux and EPERM on Windows.
+      assert(summaryLines.some((line) => /^TDMS: 0 frame\(s\) .*; stopped early: PNG is 16x16, 8-bit colour type 3/.test(line))
+        && summaryLines.some((line) => /^TDMS: tdms\.json could not be written: (EISDIR|EPERM)\b/.test(line)),
+      `both why TDMS stopped and why tdms.json could not be written are in the Output channel (got ${JSON.stringify(summaryLines.filter((line) => line.startsWith('TDMS')))})`);
+
+      // A series whose index.json cannot be written at Stop is named in the Output channel and in tdms.json, and its
+      // journal stays for recovery. The recorder sends its frames when asked to stop, so the series folder is made
+      // first, with a folder where index.json goes.
+      const unpublishedRun = await capture([png(9, 16)], { stop: false });
+      const unpublishedStream = join(unpublishedRun, 'tdms', 'stream-0-16x16');
+      const unpublishedJournal = join(unpublishedStream, 'index.journal.jsonl');
+      mkdirSync(join(unpublishedStream, 'index.json'), { recursive: true });
+      writeFileSync(join(unpublishedRun, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      // Renaming the new index.json over a folder fails with EISDIR on Linux and EPERM on Windows.
+      const unpublishedLine = outputLines.find((line) => line.startsWith(`TDMS: index.json could not be written in ${unpublishedStream} (`)
+        && /^\((EISDIR|EPERM)\b/.test(line.slice(`TDMS: index.json could not be written in ${unpublishedStream} `.length)));
+      const unpublishedJson = JSON.parse(readFileSync(join(unpublishedRun, 'tdms.json'), 'utf8'));
+      assert(unpublishedLine?.endsWith('); any index.journal.jsonl there is left in place for recovery.') && unpublishedJson.unpublished[0]?.dir === unpublishedStream
+        && existsSync(unpublishedJournal),
+      `a series left unpublished is named with its journal kept (got ${JSON.stringify([unpublishedLine, unpublishedJson.unpublished])})`);
+
+      // ffmpeg that cannot be started still closes the TDMS worker and leaves its summary.
+      spawnMode.throwPiped = true;
+      const errorsBeforeSpawn = errorMessages.length;
+      const unstarted = await capture([], { stop: false });
+      spawnMode.throwPiped = false;
+      assert(errorMessages.slice(errorsBeforeSpawn).some((message) => /spawn EPERM/.test(message)), 'a recorder that cannot start is reported');
+      assert(JSON.parse(readFileSync(join(unstarted, 'tdms.json'), 'utf8')).framesOffered === 0, 'the TDMS worker is finished when the recorder cannot start');
+
+      // Node reports most start failures (a missing ffmpeg) as an 'error' event, not a throw: the capture ends the same way.
+      spawnMode.errorPiped = true;
+      const errorsBeforeEvent = errorMessages.length;
+      const evented = await capture([], { stop: false });
+      spawnMode.errorPiped = false;
+      assert(errorMessages.slice(errorsBeforeEvent).some((message) => /^Capture LabVIEW Launch \(screen recorder\) failed: ffmpeg failed to start \(spawn ffmpeg ENOENT\)\. Install ffmpeg or set labviewBenchmarkActor\.ffmpegPath\.$/.test(message)),
+        `an ffmpeg that emits 'error' instead of starting is reported (got ${JSON.stringify(errorMessages.slice(errorsBeforeEvent))})`);
+      assert(JSON.parse(readFileSync(join(evented, 'tdms.json'), 'utf8')).framesOffered === 0, 'the TDMS worker is finished when ffmpeg emits error');
+      // LBA-REQ-110: a capture that never started does not leave its capturing beacon behind for the agent's poll to wait on.
+      for (const [failedRun, cause] of [[unstarted, /spawn EPERM/], [evented, /^ffmpeg failed to start \(spawn ffmpeg ENOENT\)/]]) {
+        const status = JSON.parse(readFileSync(join(failedRun, 'capture-status.json'), 'utf8'));
+        assert(status.state === 'failed' && cause.test(status.error) && status.runDir === failedRun && typeof status.stoppedAt === 'string',
+          `a capture that failed to start publishes a failed beacon (got ${JSON.stringify(status)})`);
+      }
+      const afterEvent = await capture([png(9, 16)]);
+      assert(existsSync(join(afterEvent, 'frame-00001.png')), 'the failed start left no capture active, so the next capture starts');
+
+      // A step that throws after the recorder started (the resource sampler's spawn) stops the recorder, so its frame
+      // reaches the ring and TDMS, fails the start with a failed beacon, and leaves nothing running that Stop cannot reach.
+      spawnMode.throwSampler = true;
+      const errorsBeforeSampler = errorMessages.length;
+      const infosBeforeSampler = infoMessages.length;
+      const samplerFailed = await capture([png(9, 16)], { stop: false });
+      spawnMode.throwSampler = false;
+      const samplerStatus = JSON.parse(readFileSync(join(samplerFailed, 'capture-status.json'), 'utf8'));
+      assert(errorMessages.slice(errorsBeforeSampler).some((message) => /^Capture LabVIEW Launch \(capture start\) failed: spawn EMFILE/.test(message))
+        && samplerStatus.state === 'failed' && /spawn EMFILE/.test(samplerStatus.error),
+      `a start that fails after the recorder started is reported with a failed beacon (got ${JSON.stringify([errorMessages.slice(errorsBeforeSampler), samplerStatus])})`);
+      assert(existsSync(join(samplerFailed, 'frame-00001.png')) && JSON.parse(readFileSync(join(samplerFailed, 'ring.json'), 'utf8')).framesWritten === 1
+        && JSON.parse(readFileSync(join(samplerFailed, 'tdms.json'), 'utf8')).framesWritten === 1 && !existsSync(join(samplerFailed, 'capture.json')),
+      'the recorder is stopped and the ring and TDMS worker are finished with its frame');
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      assert(infoMessages.slice(infosBeforeSampler).includes('No LabVIEW capture is running.'), 'no capture is left half-started');
+      const afterSampler = await capture([png(9, 16)]);
+      assert(existsSync(join(afterSampler, 'frame-00001.png')), 'and the next capture starts');
+
+      // A sampler that cannot start (no powershell) emits 'error' instead of throwing: the start fails the same way.
+      spawnMode.errorSampler = true;
+      const errorsBeforeSamplerEvent = errorMessages.length;
+      const samplerEvented = await capture([png(9, 16)], { stop: false });
+      spawnMode.errorSampler = false;
+      const samplerEventStatus = JSON.parse(readFileSync(join(samplerEvented, 'capture-status.json'), 'utf8'));
+      assert(errorMessages.slice(errorsBeforeSamplerEvent).includes('Capture LabVIEW Launch (capture start) failed: the CPU/RAM/disk sampler (powershell) failed to start (spawn powershell ENOENT)')
+        && samplerEventStatus.state === 'failed' && unhandledErrors.length === 0
+        && JSON.parse(readFileSync(join(samplerEvented, 'tdms.json'), 'utf8')).framesWritten === 1,
+      `a sampler that emits 'error' fails the start with a failed beacon (got ${JSON.stringify([errorMessages.slice(errorsBeforeSamplerEvent), samplerEventStatus, unhandledErrors.map((e) => e.message)])})`);
+
+      // A quit request to an ffmpeg that stopped reading fails with EPIPE on its stdin: logged, and Stop still waits for it.
+      spawnMode.epipeStdin = true;
+      const linesBeforeEpipe = outputLines.length;
+      const epiped = await capture([png(9, 16)]);
+      spawnMode.epipeStdin = false;
+      assert(outputLines.slice(linesBeforeEpipe).includes('ffmpeg could not be asked to quit (write EPIPE); Stop waits for it to close.')
+        && unhandledErrors.length === 0 && existsSync(join(epiped, 'capture.json')),
+      `an EPIPE on ffmpeg's stdin is logged and the capture completes (got ${JSON.stringify([outputLines.slice(linesBeforeEpipe), unhandledErrors.map((e) => e.message)])})`);
+
+      // A LabVIEW file that cannot be run emits 'error' after spawn returns: it is logged like a throw, and the capture goes on.
+      configStore.labviewPath = process.execPath;
+      spawnMode.errorLabview = true;
+      const linesBeforeLabview = outputLines.length;
+      const launchRunsBefore = runs();
+      try {
+        pipeChunks = [png(9, 16)];
+        await registered.find((command) => command.id === 'labviewBenchmarkActor.captureLaunch').handler();
+        pipeChunks = [];
+        const launched = join(root, 'captures', [...runs()].find((name) => !launchRunsBefore.has(name)));
+        writeFileSync(join(launched, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+        await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+        assert(outputLines.slice(linesBeforeLabview).includes('LabVIEW launch error: spawn EACCES') && unhandledErrors.length === 0
+          && existsSync(join(launched, 'capture.json')),
+        `a LabVIEW that emits 'error' is logged and the capture completes (got ${JSON.stringify([outputLines.slice(linesBeforeLabview), unhandledErrors.map((e) => e.message)])})`);
+      } finally {
+        spawnMode.errorLabview = false;
+        pipeChunks = [];
+        delete configStore.labviewPath;
+      }
+
+      // LBA-REQ-110: a second Capture while the first is still starting (ffmpeg not yet spawned) is refused, not started twice.
+      let announce;
+      spawnMode.holdPiped = (release) => { announce = release; };
+      const runsBeforeHeld = runs();
+      const spawnsBeforeHeld = spawnCalls.length;
+      const warningsBeforeHeld = warnMessages.length;
+      let first;
+      try {
+        pipeChunks = [png(9, 16)];
+        first = desktopCommand.handler();
+        for (let waited = 0; announce === undefined && waited < 5000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+        assert(typeof announce === 'function', 'the first capture reaches its recorder spawn');
+        await desktopCommand.handler();
+        await registered.find((command) => command.id === 'labviewBenchmarkActor.captureLaunch').handler();
+        assert(warnMessages.slice(warningsBeforeHeld).filter((message) => message === 'A LabVIEW capture is already running. Stop it first.').length === 2,
+          `both captures started while the first is starting are refused (got ${JSON.stringify(warnMessages.slice(warningsBeforeHeld))})`);
+      } finally {
+        delete spawnMode.holdPiped;
+        announce?.();
+        await first;
+        pipeChunks = [];
+      }
+      const heldRuns = [...runs()].filter((name) => !runsBeforeHeld.has(name));
+      assert(heldRuns.length === 1 && spawnCalls.slice(spawnsBeforeHeld).filter((call) => call.args?.includes('image2pipe')).length === 1,
+        `only the first capture made a run folder and a recorder (got ${JSON.stringify(heldRuns)})`);
+      const heldDir = join(root, 'captures', heldRuns[0]);
+      writeFileSync(join(heldDir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      assert(existsSync(join(heldDir, 'frame-00001.png')) && JSON.parse(readFileSync(join(heldDir, 'capture.json'), 'utf8')).frameCount === 1,
+        'the first capture runs and stops as usual');
+      const afterHeld = await capture([png(9, 16)]);
+      assert(existsSync(join(afterHeld, 'frame-00001.png')), 'once it has started, the guard no longer refuses captures');
+
+      // LBA-REQ-110: a Stop while a capture is starting (its recorder spawned, the capture not yet handed over) is not
+      // lost: it is recorded, and the capture stops as soon as it has started, with nothing left running.
+      let release;
+      spawnMode.holdPiped = (go) => { release = go; };
+      const runsBeforeEarlyStop = runs();
+      const infosBeforeEarlyStop = infoMessages.length;
+      const linesBeforeEarlyStop = outputLines.length;
+      let starting;
+      let earlyDir;
+      try {
+        pipeChunks = [png(9, 16)];
+        starting = desktopCommand.handler();
+        for (let waited = 0; release === undefined && waited < 5000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+        assert(typeof release === 'function', 'the capture reaches its recorder spawn');
+        earlyDir = join(root, 'captures', [...runs()].find((name) => !runsBeforeEarlyStop.has(name)));
+        writeFileSync(join(earlyDir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+        await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+        assert(infoMessages.slice(infosBeforeEarlyStop).includes('The LabVIEW capture is still starting. It stops as soon as it has started.')
+          && !infoMessages.slice(infosBeforeEarlyStop).includes('No LabVIEW capture is running.'),
+        `a Stop while the capture is starting says it is recorded (got ${JSON.stringify(infoMessages.slice(infosBeforeEarlyStop))})`);
+      } finally {
+        delete spawnMode.holdPiped;
+        release?.();
+        await starting;
+        pipeChunks = [];
+      }
+      assert(outputLines.slice(linesBeforeEarlyStop).includes('capture: Stop was asked for while the capture was starting; stopping it now')
+        && JSON.parse(readFileSync(join(earlyDir, 'capture.json'), 'utf8')).frameCount === 1
+        && !infoMessages.slice(infosBeforeEarlyStop).some((message) => message.startsWith('Recording the desktop')),
+      `the capture stops once it has started, with its frame, and offers no Stop (got ${JSON.stringify([outputLines.slice(linesBeforeEarlyStop), infoMessages.slice(infosBeforeEarlyStop)])})`);
+      const infosAfterEarlyStop = infoMessages.length;
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      assert(infoMessages.slice(infosAfterEarlyStop).includes('No LabVIEW capture is running.'), 'nothing is left running after it');
+
+      // A TDMS worker that cannot start leaves the PNG capture as it is.
+      workerThrows = true;
+      const warningsBeforeWorker = warnMessages.length;
+      const noWorker = await capture([png(9, 16), png(10, 16)]);
+      workerThrows = false;
+      assert(warnMessages.slice(warningsBeforeWorker).includes('TDMS could not start: Worker initialization failure. The PNG capture goes on.'),
+        `a worker that cannot start warns (got ${JSON.stringify(warnMessages.slice(warningsBeforeWorker))})`);
+      assert(outputLines.includes('TDMS: could not start: Worker initialization failure') && existsSync(join(noWorker, 'frame-00002.png'))
+        && !existsSync(join(noWorker, 'tdms.json')) && JSON.parse(readFileSync(join(noWorker, 'capture.json'), 'utf8')).frameCount === 2,
+      'the PNG capture keeps both frames without TDMS');
+
+      // LBA-SYS-REQ-005: TDMS asks the capture's own ring how far the PNG frames are behind, and gives way to them.
+      const realBacklog = ringMod.CaptureRing.prototype.backlogFraction;
+      const sinkProto = require(join(repoRoot, 'out', 'captureTdms.js')).CaptureTdmsSink.prototype;
+      const realUpdate = sinkProto.updateBacklog;
+      let updates = 0;
+      ringMod.CaptureRing.prototype.backlogFraction = () => 0.5;
+      sinkProto.updateBacklog = function counted() { updates += 1; return realUpdate.call(this); };
+      let behind;
+      try {
+        behind = await capture([png(9, 16), png(10, 16)]);
+      } finally {
+        ringMod.CaptureRing.prototype.backlogFraction = realBacklog;
+        sinkProto.updateBacklog = realUpdate;
+      }
+      const behindJson = JSON.parse(readFileSync(join(behind, 'tdms.json'), 'utf8'));
+      assert(updates > behindJson.framesOffered, `the ring tells TDMS its backlog as frames arrive and leave it, not only when one is offered (got ${updates} updates for ${behindJson.framesOffered} frames)`);
+      assert(behindJson.framesOffered === 2 && behindJson.framesSkippedBacklog === 2 && behindJson.framesWritten === 0
+        && JSON.parse(readFileSync(join(behind, 'capture.json'), 'utf8')).frameCount === 2,
+      `TDMS skips the frames offered while the PNG frames wait for the drive (got ${JSON.stringify(behindJson)})`);
+      assert(outputLines.some((line) => line.startsWith('TDMS: 0 frame(s)') && line.endsWith('0 skipped while the writer was busy, 2 while PNG frames waited for the drive, 0 to stay within its RAM')),
+        `the Output channel counts the frames TDMS gave way on (got ${JSON.stringify(outputLines.filter((l) => l.startsWith('TDMS: 0')))})`);
+
+      // LBA-REQ-110: Stop takes the capture off the status bar at once, but while it is still finishing (here its TDMS)
+      // a Capture is refused, not run beside it on the same drive, and a second Stop says it is already stopping.
+      // The Output then names the first split each series lists, which is not images-00001 once recovery left it out.
+      const realFinish = sinkProto.finish;
+      // The gate is made before Stop starts and entry to the hook is tracked on its own, so a finish that enters late
+      // still finds a gate the clean-up releases: a slow run fails, it never hangs the suite.
+      let releaseFinish;
+      const finishGate = new Promise((resolve) => { releaseFinish = resolve; });
+      let finishEntered = false;
+      sinkProto.finish = async function held() {
+        finishEntered = true;
+        const summary = await realFinish.call(this);
+        await finishGate;
+        return { ...summary, streams: summary.streams.map((s) => ({ ...s, firstSplitPath: join(s.dir, 'images-00002.tdms') })) };
+      };
+      let finalizing;
+      let stopping;
+      const warningsBeforeFinalizing = warnMessages.length;
+      const infosBeforeFinalizing = infoMessages.length;
+      try {
+        finalizing = await capture([png(9, 16)], { stop: false });
+        writeFileSync(join(finalizing, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+        stopping = registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+        for (let waited = 0; !finishEntered && waited < 5000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+        assert(finishEntered, 'Stop reaches the TDMS finish');
+        const runsWhileFinalizing = runs();
+        const spawnsWhileFinalizing = spawnCalls.length;
+        // A Capture that is not refused would wait for frames that never come: fail within 5 s instead of hanging.
+        const LATE = Symbol('late');
+        const within = async (pending, what) => {
+          let timer;
+          const result = await Promise.race([pending, new Promise((resolve) => { timer = setTimeout(resolve, 5000, LATE); })]);
+          clearTimeout(timer);
+          assert(result !== LATE, `${what} returns within 5 s; a capture started beside the one that is stopping waits for frames that never come`);
+        };
+        await within(desktopCommand.handler(), 'a Capture while the last one is stopping');
+        await within(registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler(), 'a second Stop');
+        assert(warnMessages.slice(warningsBeforeFinalizing).includes('The last LabVIEW capture is still stopping. Capture again once it has stopped.')
+          && runs().size === runsWhileFinalizing.size && spawnCalls.length === spawnsWhileFinalizing,
+        `a Capture while the last one is stopping is refused and starts nothing (got ${JSON.stringify(warnMessages.slice(warningsBeforeFinalizing))})`);
+        assert(infoMessages.slice(infosBeforeFinalizing).includes('The LabVIEW capture is already stopping.'),
+          `a second Stop while the first is finishing says so (got ${JSON.stringify(infoMessages.slice(infosBeforeFinalizing))})`);
+      } finally {
+        releaseFinish();
+        try {
+          if (stopping) {
+            let cleanupTimer;
+            try {
+              const completed = await Promise.race([
+                stopping.then(() => true),
+                new Promise((resolve) => { cleanupTimer = setTimeout(resolve, 5000, false); }),
+              ]);
+              assert(completed, 'the finishing Stop settles within 5 s during test cleanup');
+            } finally {
+              clearTimeout(cleanupTimer);
+            }
+          }
+        } finally {
+          sinkProto.finish = realFinish;
+        }
+      }
+      const secondSplit = `TDMS: review ${join(finalizing, 'tdms', 'stream-0-16x16', 'images-00002.tdms')} (stream 0, 16x16) in Measurement Data Viewer (VS Code extension wovalab.tdms-viewer).`;
+      assert(outputLines.includes(secondSplit), `the Output names the first split the series lists (got ${JSON.stringify(outputLines.filter((l) => l.startsWith('TDMS: review')).slice(-2))})`);
+      const afterFinalizing = await capture([png(9, 16)]);
+      assert(existsSync(join(afterFinalizing, 'frame-00001.png')), 'once the last capture has stopped, Capture starts again');
+      const idleInfos = infoMessages.length;
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      assert(infoMessages.slice(idleInfos).includes('No LabVIEW capture is running.'), 'with nothing stopping, Stop says no capture is running');
+    } finally {
+      os.freemem = realFreemem;
+      pipeChunks = [];
+      pipeExit = { code: 0, stderr: [] };
+      delete configStore.captureStorageRoot;
+      delete configStore.ffmpegPath;
+      delete configStore.desktopCaptureIntervalSeconds;
+      configStore.captureRingMiB = 16;
+      restorePlatform();
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 
   // captureLaunch Windows body: with no resolvable LabVIEW it short-circuits at resolveLabview with the
@@ -1076,15 +2624,31 @@ try {
         process.env.XDG_SESSION_TYPE = 'wayland';
         configStore.labviewPath = process.execPath;
         configStore.ffmpegPath = process.execPath;
-        execFileHandler = (file) => file === 'xdpyinfo'
-          ? { stdout: '  dimensions:    1280x800 pixels (338x211 millimeters)\n' }
-          : { stdout: '' };
+        // LBA-REQ-107: the GNOME recording's frames cross 99,999 -> 100,000, so the re-time must follow the number.
+        // LBA-REQ-112: GNOME records only when the screen changes, so each frame keeps its own time in the recording.
+        const waylandBoundary = ['frame-99998.png', 'frame-99999.png', 'frame-100000.png', 'frame-100001.png'];
+        const waylandTimesFile = 'wayland-frame-times.txt';
+        const timesListing = (times) => times.map((t, i) => `frame:${i}    pts:${Math.round(t * 1e6)}    pts_time:${t}\nlba_frame=1\n`).join('');
+        // What ffmpeg does with the extraction arguments: writes the frames to the pattern and lists their times in the
+        // times file, a name relative to the folder it runs in.
+        const waylandExtractor = (frameNames, times, seen) => (file, args, options) => {
+          if (file === 'xdpyinfo') return { stdout: '  dimensions:    1280x800 pixels (338x211 millimeters)\n' };
+          if (Array.isArray(args) && args.some((arg) => typeof arg === 'string' && arg.startsWith("select='"))) {
+            seen.push({ args, cwd: options?.cwd });
+            for (const name of frameNames) writeFileSync(join(dirname(args.at(-1)), name), 'x');
+            const listed = /:file=([^,:]+)$/.exec(args[args.indexOf('-vf') + 1])?.[1];
+            if (options?.cwd && listed) writeFileSync(join(options.cwd, listed), timesListing(times));
+          }
+          return { stdout: '' };
+        };
+        const waylandRuns = [];
+        execFileHandler = waylandExtractor(waylandBoundary, [0, 0.1, 0.35, 0.4], waylandRuns);
         const captureRoot = join(gsRoot, 'captures');
         const dirsBefore = existsSync(captureRoot) ? readdirSync(captureRoot).length : 0;
         const spawnsBefore = spawnCalls.length;
         const errorsBefore = errorMessages.length;
         await registered.find((r) => r.id === 'labviewBenchmarkActor.captureLaunch').handler();
-        const dirsAfter = existsSync(captureRoot) ? readdirSync(captureRoot).length : 0;
+        let dirsAfter = existsSync(captureRoot) ? readdirSync(captureRoot).length : 0;
         const waylandSpawns = spawnCalls.slice(spawnsBefore);
         const gnomeRecorderSpawn = waylandSpawns.find((call) => call.file === 'gjs');
         const xvfbSpawn = waylandSpawns.find((call) => call.file === 'Xvfb');
@@ -1099,8 +2663,103 @@ try {
         assert(!xvfbSpawn, 'Wayland capture never starts a hidden Xvfb display');
         assert(!ffmpegSpawn, 'Wayland capture does not x11grab the incomplete rootless Xwayland display');
         assert(labviewSpawn?.opts?.env === undefined, 'LabVIEW inherits the operator-visible Wayland session');
+        const waylandVideo = `${gnomeRecorderSpawn.args.at(-1)}.mp4`;
+        writeFileSync(waylandVideo, 'mp4');
         await registered.find((r) => r.id === 'labviewBenchmarkActor.stopCapture').handler();
         assert(gnomeRecorderSpawn.proc.killed === true && gnomeRecorderSpawn.proc.signal === 'SIGINT', 'stopping capture asks GNOME Shell to finalize the visible recording');
+        const waylandDir = dirname(waylandVideo);
+        const waylandTimes = waylandBoundary.map((name) => statSync(join(waylandDir, name)).mtimeMs);
+        assert(
+          [0, 100, 350, 400].every((ms, i) => Math.abs(waylandTimes[i] - waylandTimes[0] - ms) < 1),
+          `Wayland frames 99,998 to 100,001 keep their own times in the recording in numeric order, got ${waylandTimes.map((t) => (t - waylandTimes[0]).toFixed(1)).join(',')}`,
+        );
+        const [waylandRun] = waylandRuns;
+        assert(waylandRuns.length === 1 && waylandRun.cwd === waylandDir && !existsSync(join(waylandDir, waylandTimesFile)),
+          `ffmpeg runs in the run folder, where it lists the frame times, and the list is removed after use (got ${JSON.stringify(waylandRun?.cwd)})`);
+        const waylandFilter = waylandRun.args[waylandRun.args.indexOf('-vf') + 1];
+        assert(waylandFilter.includes('t*12') && !/(^|,)fps=/.test(waylandFilter) && waylandRun.args.slice(-3).join(' ') === `-vsync passthrough ${waylandRun.args.at(-1)}`,
+          `the recording's frames are selected at most one per 1/12 s, never resampled, and written with no copy added (got ${JSON.stringify(waylandRun.args)})`);
+
+        // LBA-REQ-112: GNOME Shell takes whole frame rates, so a 12.5 fps maximum records at 13 and keeps at most one
+        // frame per 1/12.5 s; with ffmpeg 5.1 or later the frames are written with -fps_mode passthrough.
+        configStore.captureMaxFps = 12.5;
+        const fractionalBoundary = ['frame-00001.png', 'frame-00002.png', 'frame-00003.png'];
+        const fractionalRuns = [];
+        execFileHandler = waylandExtractor(fractionalBoundary, [0, 0.16, 0.24], fractionalRuns);
+        spawnSyncHandler = (command, args, options) => (args?.[0] === '-version' ? { stdout: 'ffmpeg version 8.1.2-essentials_build-www.gyan.dev\n', stderr: '', status: 0 } : realChildProcess.spawnSync(command, args, options));
+        const fractionalSpawnsBefore = spawnCalls.length;
+        let fractionalRecorder;
+        try {
+          await registered.find((r) => r.id === 'labviewBenchmarkActor.captureLaunch').handler();
+          fractionalRecorder = spawnCalls.slice(fractionalSpawnsBefore).find((call) => call.file === 'gjs');
+          assert(fractionalRecorder?.args.some((arg) => arg.includes('framerate: new GLib.Variant("i", 13)')), 'GNOME Shell records at the maximum rounded up to a whole frame rate');
+          writeFileSync(`${fractionalRecorder.args.at(-1)}.mp4`, 'mp4');
+          await registered.find((r) => r.id === 'labviewBenchmarkActor.stopCapture').handler();
+        } finally {
+          spawnSyncHandler = (...args) => realChildProcess.spawnSync(...args);
+          delete configStore.captureMaxFps;
+        }
+        const extraction = fractionalRuns[0]?.args ?? [];
+        const extractionFilter = extraction[extraction.indexOf('-vf') + 1] ?? '';
+        assert(extractionFilter.includes('round(t*12.5)') && !/(^|,)fps=/.test(extractionFilter) && extraction.slice(-3).join(' ') === `-fps_mode passthrough ${extraction.at(-1)}`,
+          `the recording keeps at most one frame per 1/12.5 s, written with -fps_mode passthrough (got ${JSON.stringify(extraction)})`);
+        const fractionalDir = dirname(fractionalRecorder.args.at(-1));
+        const fractionalTimes = fractionalBoundary.map((name) => statSync(join(fractionalDir, name)).mtimeMs);
+        assert([0, 160, 240].every((ms, i) => Math.abs(fractionalTimes[i] - fractionalTimes[0] - ms) < 1),
+          `frames kept below the 12.5 fps maximum keep their own times (got ${fractionalTimes.map((t) => (t - fractionalTimes[0]).toFixed(1)).join(',')})`);
+        assert(JSON.parse(readFileSync(join(fractionalDir, 'capture-meta.json'), 'utf8')).framesPerSecond === 12.5, 'the Wayland capture records its 12.5 fps maximum');
+        // LBA-REQ-117: the Wayland frames are timed by their timestamps in the GNOME recording, from the capture's start.
+        const fractionalRecord = JSON.parse(readFileSync(join(fractionalDir, 'capture.json'), 'utf8'));
+        const fractionalMeta = JSON.parse(readFileSync(join(fractionalDir, 'capture-meta.json'), 'utf8'));
+        assert(fractionalMeta.frameClock === 'recording' && fractionalRecord.meta?.frameClock === 'recording' && !('frameClockReason' in fractionalMeta)
+          && !existsSync(join(fractionalDir, 'frame-grab-times.txt')),
+          `capture-meta.json and capture.json say the Wayland frames are timed by the recording (got ${JSON.stringify(fractionalMeta)})`);
+        const fractionalMs = fractionalRecord.frames.map((frame) => Number(frame.tMs));
+        assert(fractionalMs.length === 3
+          && outputLines.some((line) => line.startsWith('capture stopped: 3 frames, 8.33 fps achieved (maximum 12.5 fps) -> correlator @ frame ')),
+        `the Output reports the 8.33 fps the recording gave, not the maximum (got ${JSON.stringify(outputLines.filter((line) => line.startsWith('capture stopped')).slice(-1))})`);
+
+        // LBA-REQ-112: a frame ffmpeg wrote but did not time cannot be placed, so Stop fails the capture.
+        const untimedRuns = [];
+        execFileHandler = waylandExtractor(['frame-00001.png', 'frame-00002.png', 'frame-00003.png'], [0, 0.1], untimedRuns);
+        const untimedSpawnsBefore = spawnCalls.length;
+        const untimedErrors = errorMessages.length;
+        await registered.find((r) => r.id === 'labviewBenchmarkActor.captureLaunch').handler();
+        const untimedRecorder = spawnCalls.slice(untimedSpawnsBefore).find((call) => call.file === 'gjs');
+        writeFileSync(`${untimedRecorder.args.at(-1)}.mp4`, 'mp4');
+        await registered.find((r) => r.id === 'labviewBenchmarkActor.stopCapture').handler();
+        const untimedDir = dirname(untimedRecorder.args.at(-1));
+        const untimedStatus = JSON.parse(readFileSync(join(untimedDir, 'capture-status.json'), 'utf8'));
+        assert(untimedRuns.length === 1 && untimedStatus.state === 'failed'
+          && untimedStatus.error === 'ffmpeg took 3 frame(s) from the GNOME recording but timed 2'
+          && errorMessages.slice(untimedErrors).some((m) => /Finalize visible Wayland capture/.test(m) && /timed 2/.test(m))
+          && !existsSync(join(untimedDir, waylandTimesFile)) && !existsSync(join(untimedDir, 'capture.json')),
+        `untimed Wayland frames fail the capture (got ${JSON.stringify(untimedStatus)} / ${JSON.stringify(errorMessages.slice(untimedErrors))})`);
+
+        // LBA-REQ-116: GNOME's frames are seen only in its recording at Stop, so nothing is timed; its exit during the
+        // capture is warned of and recorded, and Stop still takes the frames from what it recorded.
+        execFileHandler = waylandExtractor(['frame-00001.png', 'frame-00002.png'], [0, 0.1], []);
+        const exitedSpawnsBefore = spawnCalls.length;
+        const exitedWarnings = warnMessages.length;
+        const exitedErrors = errorMessages.length;
+        await registered.find((r) => r.id === 'labviewBenchmarkActor.captureLaunch').handler();
+        const exitedRecorder = spawnCalls.slice(exitedSpawnsBefore).find((call) => call.file === 'gjs');
+        const exitedDir = dirname(exitedRecorder.args.at(-1));
+        writeFileSync(`${exitedRecorder.args.at(-1)}.mp4`, 'mp4');
+        exitedRecorder.proc.kill();
+        const gnomeExit = () => JSON.parse(readFileSync(join(exitedDir, 'capture-status.json'), 'utf8')).frameSource;
+        for (let waited = 0; gnomeExit()?.state !== 'stopped' && waited < 5000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+        const exitedSource = gnomeExit();
+        assert(exitedSource?.state === 'stopped' && exitedSource.reason === 'the GNOME Shell recorder exited with exit code 0 during the capture' && exitedSource.exitCode === 0
+          && exitedSource.frames === null && exitedSource.stallThresholdMs === null && exitedSource.lastFrameAt === null && /^READY:/.test(exitedSource.stderrTail ?? '')
+          && warnMessages.slice(exitedWarnings).includes("The capture's frame source stopped: the GNOME Shell recorder exited with exit code 0 during the capture. It is not restarted; Stop the capture to keep the frames taken so far."),
+        `a GNOME recorder that exits during the capture is warned of and recorded, with no frame count or threshold (got ${JSON.stringify([exitedSource, warnMessages.slice(exitedWarnings)])})`);
+        await registered.find((r) => r.id === 'labviewBenchmarkActor.stopCapture').handler();
+        const exitedStatus = JSON.parse(readFileSync(join(exitedDir, 'capture-status.json'), 'utf8'));
+        assert(exitedStatus.state === 'stopped' && exitedStatus.frameCount === 2 && exitedStatus.frameSource?.state === 'stopped'
+          && errorMessages.length === exitedErrors && warnMessages.length === exitedWarnings + 1,
+        `Stop still takes the GNOME recording's frames after its recorder exited (got ${JSON.stringify([exitedStatus, errorMessages.slice(exitedErrors)])})`);
+        dirsAfter = readdirSync(captureRoot).length;
 
         delete process.env.DISPLAY;
         process.env.XDG_SESSION_TYPE = 'x11';
@@ -1150,9 +2809,24 @@ try {
     assert(ext.ffmpegRunnable(join(tmpdir(), 'no-such-ffmpeg-xyz')) === false, 'ffmpegRunnable is false for a missing binary');
     spawnSyncHandler = () => { throw new Error('probe failed'); };
     assert(ext.ffmpegRunnable('ffmpeg') === false, 'ffmpegRunnable contains a thrown probe failure');
+    spawnSyncHandler = () => ({ error: Object.assign(new Error('spawnSync ffmpeg ETIMEDOUT'), { code: 'ETIMEDOUT' }) });
+    assert(ext.ffmpegRunnable('ffmpeg') === true, 'ffmpegRunnable counts a probe that timed out as spawned (a first start slowed by a scan)');
+    spawnSyncHandler = () => ({ error: Object.assign(new Error('spawnSync ffmpeg EACCES'), { code: 'EACCES' }) });
+    assert(ext.ffmpegRunnable('ffmpeg') === false, 'ffmpegRunnable is false for a probe that could not start');
     spawnSyncHandler = (...args) => realChildProcess.spawnSync(...args);
     configStore.ffmpegPath = process.execPath;
     assert(ext.resolveFfmpegChecked() === process.execPath, 'resolveFfmpegChecked returns a configured runnable ffmpeg');
+    // A GNOME Stop runs ffmpeg in the run folder (LBA-REQ-112), so a configured relative path is made absolute first.
+    configStore.ffmpegPath = ` ${relativePath(process.cwd(), process.execPath)} `;
+    assert(ext.resolveFfmpegChecked() === resolvePath(process.execPath), `resolveFfmpegChecked makes a configured relative path absolute (got ${ext.resolveFfmpegChecked()})`);
+    const savedPathBare = process.env.PATH;
+    process.env.PATH = dirname(process.execPath);
+    configStore.ffmpegPath = basename(process.execPath);
+    try {
+      assert(ext.resolveFfmpegChecked() === basename(process.execPath), 'resolveFfmpegChecked leaves a configured bare command for PATH to find');
+    } finally {
+      process.env.PATH = savedPathBare;
+    }
     configStore.ffmpegPath = join(tmpdir(), 'no-such-ffmpeg-xyz');
     assert(ext.resolveFfmpegChecked() === null, 'resolveFfmpegChecked rejects a configured-but-unspawnable ffmpeg');
     delete configStore.ffmpegPath;
@@ -1333,6 +3007,40 @@ try {
       'captureLaunchMprr guards on no workspace folder'
     );
     mockVscode.workspace.workspaceFolders = savedFoldersMprr;
+
+    // LBA-REQ-108: the mprr command runs the same storage guard and writes LBA_OUT under the configured root.
+    const mprrRoot = mkdtempSync(join(tmpdir(), 'lba-mprr-root-'));
+    try {
+      const runnerStarts = () => spawnCalls.filter((call) => call.file === 'node').length;
+      const refusedMprr = async (pattern, label) => {
+        const errorsBefore = errorMessages.length;
+        const startsBefore = runnerStarts();
+        await mprr();
+        const errors = errorMessages.slice(errorsBefore);
+        assert(errors.some((message) => pattern.test(message)), `${label} (got ${JSON.stringify(errors)})`);
+        assert(runnerStarts() === startsBefore, `${label}: the mprr runner is not started`);
+      };
+      configStore.captureStorageRoot = join(mprrRoot, 'unplugged');
+      await refusedMprr(/^Capture LabVIEW Launch \(mprr\) failed: Capture storage root .*unplugged does not exist/, 'a missing root refuses the mprr capture');
+      assert(!existsSync(join(mprrRoot, 'unplugged')), 'the mprr capture does not create a missing root');
+      configStore.captureStorageRoot = mprrRoot;
+      configStore.captureMinFreeGiB = 1e6;
+      await refusedMprr(/less than labviewBenchmarkActor\.captureMinFreeGiB \(1000000\.0 GiB\)/, 'a root below captureMinFreeGiB refuses the mprr capture');
+      assert(!existsSync(join(mprrRoot, 'captures')), 'a refused mprr capture leaves no output folder');
+      configStore.captureMinFreeGiB = 0;
+      spawnMode = { code: 0 };
+      const callsBefore = spawnCalls.length;
+      await mprr();
+      const outTrend = spawnCalls.slice(callsBefore).find((call) => call.file === 'node')?.opts?.env?.LBA_OUT ?? '';
+      assert(
+        outTrend.startsWith(join(mprrRoot, 'captures') + sep) && /mprr-\d+[\\/]trend\.json$/.test(outTrend) && existsSync(outTrend),
+        `the configured root receives the mprr LBA_OUT trend (got ${outTrend})`
+      );
+    } finally {
+      delete configStore.captureStorageRoot;
+      configStore.captureMinFreeGiB = 0;
+      rmSync(mprrRoot, { recursive: true, force: true });
+    }
     delete configStore.mprrSshPort;
     delete configStore.mprrVncPort;
     delete configStore.mprrTargetVm;
@@ -1388,11 +3096,224 @@ try {
     Array.isArray(persisted.markers) && persisted.markers.length === 2 && persisted.markers[0].frameIndex === 1,
     'posted frame-markers are appended to capture.json metadata (unrelated/empty messages ignored)'
   );
+  assert(corrPanel.webview._posted.length === 0, 'a marker added without a request number is not answered');
   await registered.find((r) => r.id === 'labviewBenchmarkActor.openFrameCorrelator').handler();
   assert(/m-83-1/.test(panels[panels.length - 1].webview.html), 'reopening the correlator seeds the persisted markers back into the webview');
+  // LBA-REQ-114: a labelled marker is stored with its label trimmed; a label the shared check refuses (over 80
+  // characters, or only spaces) is not stored and capture.json is not written. Each add with a request number is
+  // answered, with why capture.json did not store it.
+  {
+    const capturePath = join(captureRunDir, 'capture.json');
+    const storedMarkers = () => JSON.parse(readFileSync(capturePath, 'utf8')).markers;
+    let linesBefore = outputLines.length;
+    corrPanel.webview._msgHandler({ type: 'frame-marker', marker: { id: 'm-83-3', instantMs: 83, frameIndex: 1, kind: 'user-marker', label: '  dialog opens  ', imageGrab: { admitted: true, deltaMs: 0 } }, add: 1 });
+    assert(storedMarkers().length === 3 && storedMarkers()[2].label === 'dialog opens' && storedMarkers()[2].kind === 'user-marker', 'a labelled user-marker is stored with its label trimmed');
+    assert(outputLines.slice(linesBefore).some((l) => /^persisted frame-marker @frame 1 \(3 total\) to /.test(l)), 'the Output channel names the stored marker');
+    assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-add","add":1}', 'the stored add is answered with its request number');
+    corrPanel.webview._msgHandler({ type: 'frame-marker', marker: { id: 'm-0-4', instantMs: 0, frameIndex: 0, kind: 'user-marker', label: ` ${'y'.repeat(80)} ` }, add: 2 });
+    assert(storedMarkers().length === 4 && storedMarkers()[3].label === 'y'.repeat(80), 'an 80-character label (after trimming) is stored');
+    assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-add","add":2}', 'that add is answered too');
+    for (const [label, reason] of [['z'.repeat(81), 'label must be at most 80 characters'], ['   ', 'label must be a non-empty string']]) {
+      const bytes = readFileSync(capturePath, 'utf8');
+      linesBefore = outputLines.length;
+      corrPanel.webview._msgHandler({ type: 'frame-marker', marker: { id: 'm-0-9', instantMs: 0, frameIndex: 0, kind: 'user-marker', label }, add: 3 });
+      assert(readFileSync(capturePath, 'utf8') === bytes, `a marker label of ${label.length} characters is refused; capture.json is unchanged`);
+      assert(outputLines.slice(linesBefore).some((l) => /^frame-marker refused \(label must be (at most 80 characters|a non-empty string)\), capture\.json is unchanged: \{"id":"m-0-9"/.test(l)), `the refusal is named in the Output channel (got ${JSON.stringify(outputLines.slice(linesBefore))})`);
+      assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === JSON.stringify({ type: 'frame-marker-add', add: 3, failed: reason }), `the refused add is answered with the refusal (got ${JSON.stringify(corrPanel.webview._posted.at(-1))})`);
+    }
+    // #138: an exact twin of a stored marker is not stored, and the correlator, which shows it, is told so
+    {
+      const bytes = readFileSync(capturePath, 'utf8');
+      linesBefore = outputLines.length;
+      corrPanel.webview._msgHandler({ type: 'frame-marker', marker: { id: 'm-83-5', instantMs: 83, frameIndex: 1, kind: 'user-click' }, add: 4 });
+      assert(readFileSync(capturePath, 'utf8') === bytes, 'an exact twin of a stored marker is not stored; capture.json is byte-identical');
+      assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-add","add":4,"failed":"capture.json already holds an exact twin of it"}', `the twin's add is answered as not stored (got ${JSON.stringify(corrPanel.webview._posted.at(-1))})`);
+      assert(outputLines.slice(linesBefore).some((l) => /^frame-marker not stored \(capture\.json already holds an exact twin of it\), capture\.json is unchanged: \{"id":"m-83-5"/.test(l)), `the twin is named in the Output channel (got ${JSON.stringify(outputLines.slice(linesBefore))})`);
+      // the twin check compares the label as it would be stored, trimmed
+      corrPanel.webview._msgHandler({ type: 'frame-marker', marker: { id: 'm-83-7', instantMs: 83, frameIndex: 1, kind: 'user-marker', label: ' dialog opens ' }, add: 8 });
+      assert(readFileSync(capturePath, 'utf8') === bytes && JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-add","add":8,"failed":"capture.json already holds an exact twin of it"}',
+        `a twin whose label only differs by spaces around it is not stored either (got ${JSON.stringify(corrPanel.webview._posted.at(-1))})`);
+    }
+    // LBA-REQ-115: a removal names the stored marker (id, kind, instantMs and frameIndex); Undo puts it back at its index.
+    const before = readFileSync(capturePath, 'utf8');
+    const removedMarker = storedMarkers()[1];
+    linesBefore = outputLines.length;
+    corrPanel.webview._msgHandler({ type: 'frame-marker-removed', marker: removedMarker, removal: 7 });
+    assert(JSON.stringify(storedMarkers().map((m) => m.id)) === JSON.stringify(['m-83-1', 'm-83-3', 'm-0-4']), 'frame-marker-removed removes exactly the stored marker it names');
+    assert(outputLines.slice(linesBefore).some((l) => /^removed marker @frame 0 \(index 1\) from .*capture\.json: \{"id":"m-0-2"/.test(l)), `the removal is named in the Output channel (got ${JSON.stringify(outputLines.slice(linesBefore))})`);
+    assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-removal","removal":7,"index":1}', 'the removal is answered with the index capture.json had the marker at, for Undo');
+    const afterRemoval = readFileSync(capturePath, 'utf8');
+    const answered = corrPanel.webview._posted.length;
+    linesBefore = outputLines.length;
+    corrPanel.webview._msgHandler({ type: 'frame-marker-removed', marker: removedMarker, removal: 8 });
+    corrPanel.webview._msgHandler({ type: 'frame-marker-removed', marker: { ...removedMarker, kind: 'user-marker' } });
+    assert(readFileSync(capturePath, 'utf8') === afterRemoval, 'a removal that matches no stored marker leaves capture.json byte-identical');
+    assert(outputLines.slice(linesBefore).filter((l) => /^frame-marker-removed: no stored marker matches, capture\.json is unchanged/.test(l)).length === 2, 'a removal that matches nothing is named in the Output channel');
+    assert(corrPanel.webview._posted.length === answered + 1 && JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-removal","removal":8,"index":null}',
+      'a removal that matches nothing is answered with no index; one without a request number is not answered');
+    linesBefore = outputLines.length;
+    corrPanel.webview._msgHandler({ type: 'frame-marker-restored', marker: removedMarker, index: 1, restore: 10 });
+    assert(readFileSync(capturePath, 'utf8') === before, 'frame-marker-restored puts the marker back at its index: capture.json is as before the removal');
+    assert(corrPanel.webview._posted.length === answered + 2 && JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-restore","restore":10,"index":1}',
+      `the restore is answered with its request number and the index capture.json got the marker back at (got ${JSON.stringify(corrPanel.webview._posted.at(-1))})`);
+    assert(outputLines.slice(linesBefore).some((l) => /^restored marker @frame 0 at index 1 in .*capture\.json: \{"id":"m-0-2"/.test(l)), 'the restore is named in the Output channel');
+    linesBefore = outputLines.length;
+    corrPanel.webview._msgHandler({ type: 'frame-marker-restored', marker: removedMarker, index: 0, restore: 11 });
+    assert(readFileSync(capturePath, 'utf8') === before, 'restoring a marker that is already stored changes nothing');
+    assert(outputLines.slice(linesBefore).some((l) => /^frame-marker-restored: not restored \(already stored, or not a marker\), capture\.json is unchanged/.test(l)), 'a refused restore is named in the Output channel');
+    assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-restore","restore":11,"index":null}', 'a restore of a marker capture.json already holds is answered with no index');
+    const beforeUnnumbered = corrPanel.webview._posted.length;
+    corrPanel.webview._msgHandler({ type: 'frame-marker-removed', marker: storedMarkers()[0], restore: 18, add: 19 });
+    corrPanel.webview._msgHandler({ type: 'frame-marker-restored', marker: JSON.parse(before).markers[0], index: 'x', removal: 16, add: 17 });
+    assert(JSON.stringify(storedMarkers().map((m) => m.id)) === JSON.stringify(['m-0-2', 'm-83-3', 'm-0-4', 'm-83-1']), 'a restore without a valid index appends the marker');
+    assert(corrPanel.webview._posted.length === beforeUnnumbered, 'a removal or a restore without its own request number is not answered, even with another kind of request number');
+    // capture.json cannot be written (a directory where its atomic write stages the file): an add, a removal and a
+    // restore are each answered with why, and capture.json is unchanged
+    const staging = `${capturePath}.${process.pid}.tmp`;
+    const unwritten = readFileSync(capturePath, 'utf8');
+    mkdirSync(staging);
+    linesBefore = outputLines.length;
+    corrPanel.webview._msgHandler({ type: 'frame-marker', marker: { id: 'm-83-6', instantMs: 83, frameIndex: 1, kind: 'user-marker', label: 'unwritten' }, add: 5 });
+    const addReply = corrPanel.webview._posted.at(-1);
+    corrPanel.webview._msgHandler({ type: 'frame-marker-removed', marker: storedMarkers()[0], removal: 13 });
+    const removalReply = corrPanel.webview._posted.at(-1);
+    corrPanel.webview._msgHandler({ type: 'frame-marker-restored', marker: { id: 'm-0-7', instantMs: 0, frameIndex: 0, kind: 'user-marker', label: 'unwritten' }, index: 0, restore: 12 });
+    const restoreReply = corrPanel.webview._posted.at(-1);
+    rmSync(staging, { recursive: true, force: true });
+    assert(readFileSync(capturePath, 'utf8') === unwritten, 'capture.json that cannot be written is unchanged');
+    assert(addReply.type === 'frame-marker-add' && addReply.add === 5 && typeof addReply.failed === 'string' && addReply.failed.length > 0 && Object.keys(addReply).join() === 'type,add,failed',
+      `an add capture.json could not store is answered with why (got ${JSON.stringify(addReply)})`);
+    assert(removalReply.type === 'frame-marker-removal' && removalReply.removal === 13 && removalReply.index === null && typeof removalReply.failed === 'string' && removalReply.failed.length > 0,
+      `a removal capture.json could not store is answered with why (got ${JSON.stringify(removalReply)})`);
+    assert(restoreReply.type === 'frame-marker-restore' && restoreReply.restore === 12 && restoreReply.index === null && typeof restoreReply.failed === 'string' && restoreReply.failed.length > 0,
+      `a restore capture.json could not store is answered with no index and why, so the correlator keeps the marker removed (got ${JSON.stringify(restoreReply)})`);
+    assert(outputLines.slice(linesBefore).filter((l) => /^failed to persist frame-marker(-removed|-restored)?: /.test(l)).length === 3, `each failure is named in the Output channel (got ${JSON.stringify(outputLines.slice(linesBefore))})`);
+  }
   // a persist failure is swallowed (corrupt capture.json -> the try/catch logs, never throws into the webview)
   writeFileSync(join(captureRunDir, 'capture.json'), 'not json{');
   corrPanel.webview._msgHandler({ type: 'frame-marker', marker: { id: 'm-x', frameIndex: 3 } });
+  corrPanel.webview._msgHandler({ type: 'frame-marker-removed', marker: { id: 'm-x', frameIndex: 3 }, removal: 9 });
+  {
+    const reply = corrPanel.webview._posted.at(-1);
+    assert(reply.type === 'frame-marker-removal' && reply.removal === 9 && reply.index === null && typeof reply.failed === 'string' && reply.failed.length > 0,
+      `a removal that fails to persist is answered with no index and why, so the correlator puts the marker back (got ${JSON.stringify(reply)})`);
+    corrPanel.webview._msgHandler({ type: 'frame-marker', marker: { id: 'm-x', frameIndex: 3 }, add: 6 });
+    const addReply = corrPanel.webview._posted.at(-1);
+    assert(addReply.type === 'frame-marker-add' && addReply.add === 6 && typeof addReply.failed === 'string' && addReply.failed.length > 0,
+      `an add capture.json cannot be read for is answered with why, so the correlator takes the marker off (got ${JSON.stringify(addReply)})`);
+    corrPanel.webview._msgHandler({ type: 'frame-marker-restored', marker: { id: 'm-x', frameIndex: 3 }, index: 0, restore: 13 });
+    const restoreReply = corrPanel.webview._posted.at(-1);
+    assert(restoreReply.type === 'frame-marker-restore' && restoreReply.restore === 13 && restoreReply.index === null && typeof restoreReply.failed === 'string' && restoreReply.failed.length > 0,
+      `a restore capture.json cannot be read for is answered with no index and why (got ${JSON.stringify(restoreReply)})`);
+  }
+  // a removal whose marker is not an object is still answered (the correlator's Undo waits for every answer), and so
+  // are an add (as not stored) and a restore (with no index)
+  for (const marker of [null, 'm-x']) {
+    corrPanel.webview._msgHandler({ type: 'frame-marker-removed', marker, removal: 12 });
+    assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-removal","removal":12,"index":null}', `a removal of ${JSON.stringify(marker)} is answered with no index`);
+    corrPanel.webview._msgHandler({ type: 'frame-marker', marker, add: 7 });
+    assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-add","add":7,"failed":"the marker is not an object"}', `an add of ${JSON.stringify(marker)} is answered as not stored`);
+    corrPanel.webview._msgHandler({ type: 'frame-marker-restored', marker, index: 0, restore: 14 });
+    assert(JSON.stringify(corrPanel.webview._posted.at(-1)) === '{"type":"frame-marker-restore","restore":14,"index":null}', `a restore of ${JSON.stringify(marker)} is answered with no index`);
+  }
+  assert(readFileSync(join(captureRunDir, 'capture.json'), 'utf8') === 'not json{', 'messages with a marker that is not an object write nothing');
+  // LBA-REQ-115: Remove Capture Markers… removes markers from a capture on disk. run-20260731 is not a run-<uuid>
+  // capture, so at first there is none to pick.
+  {
+    const removeCommand = registered.find((r) => r.id === 'labviewBenchmarkActor.removeCaptureMarkers');
+    const capturesDir = join(gsRoot, 'captures');
+    const latestId = '22222222-2222-4222-8222-222222222222';
+    const olderId = '11111111-1111-4111-8111-111111111111';
+    let infosBefore = infoMessages.length;
+    let picksBefore = quickPickCalls.length;
+    await removeCommand.handler();
+    assert(infoMessages.slice(infosBefore).some((m) => /^No LabVIEW capture yet/.test(m)) && quickPickCalls.length === picksBefore, 'with no capture on disk the command says so and asks nothing');
+    const writeCapture = (runId, markers, when) => {
+      const dir = join(capturesDir, `run-${runId}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'capture.json'), `${JSON.stringify({ frameCount: 8, frames: [], markers }, null, 2)}\n`);
+      utimesSync(join(dir, 'capture.json'), when, when);
+      return join(dir, 'capture.json');
+    };
+    // 1.6.7 recorded a click twice (two identical user-click markers): indexes 2 and 4 are the later twins.
+    const latestPath = writeCapture(latestId, [
+      { id: 'm-500-1', instantMs: 500, frameIndex: 6, kind: 'user-click' },
+      { id: 'm-83-2', instantMs: 83, frameIndex: 1, kind: 'user-click' },
+      { id: 'm-500-3', instantMs: 500, frameIndex: 6, kind: 'user-click' },
+      { id: 'm-83-4', instantMs: 83, frameIndex: 1, kind: 'agent-cue', label: 'GPU busy' },
+      { id: 'm-83-5', instantMs: 83, frameIndex: 1, kind: 'user-click' },
+      { id: 'm-200-6', instantMs: 200, frameIndex: 2, kind: 'user-marker', label: 'dialog opens' },
+    ], new Date('2026-02-01T00:00:00Z'));
+    const olderPath = writeCapture(olderId, [], new Date('2026-01-01T00:00:00Z'));
+    const latestBytes = readFileSync(latestPath, 'utf8');
+    // cancelling the capture pick changes nothing
+    picksBefore = quickPickCalls.length;
+    infosBefore = infoMessages.length;
+    let errorsBefore = errorMessages.length;
+    quickPickQueue.push(undefined);
+    await removeCommand.handler();
+    const capturePick = quickPickCalls[picksBefore];
+    assert(quickPickCalls.length === picksBefore + 1 && capturePick.options.title === 'Remove Capture Markers', 'with two captures the command asks which one');
+    assert(JSON.stringify(capturePick.items.map((i) => [i.label, i.description])) === JSON.stringify([[latestId, 'latest'], [olderId, undefined]]), `the latest capture is first and named so (got ${JSON.stringify(capturePick.items.map((i) => [i.label, i.description]))})`);
+    assert(readFileSync(latestPath, 'utf8') === latestBytes && infoMessages.length === infosBefore && errorMessages.length === errorsBefore, 'cancelling the capture pick changes nothing and reports nothing');
+    // the marker pick: every marker in time order, the later twin of each pair already selected
+    quickPickQueue.push((items) => items[0], undefined);
+    await removeCommand.handler();
+    const markerPick = quickPickCalls[quickPickCalls.length - 1];
+    assert(markerPick.options.canPickMany === true && markerPick.options.title === `Remove Capture Markers: capture ${latestId}`, 'the markers are offered in a multi-select pick titled with the capture');
+    assert(JSON.stringify(markerPick.items.map((i) => i.index)) === JSON.stringify([1, 3, 4, 5, 0, 2]), `the markers are listed in time order, stored order at one instant (got ${JSON.stringify(markerPick.items.map((i) => i.index))})`);
+    assert(JSON.stringify(markerPick.items.filter((i) => i.picked).map((i) => i.index)) === JSON.stringify([4, 2]), `exactly the later marker of each exact twin pair is preselected (got ${JSON.stringify(markerPick.items.filter((i) => i.picked).map((i) => i.index))})`);
+    const twinRow = markerPick.items.find((i) => i.index === 2);
+    const labelledRow = markerPick.items.find((i) => i.index === 5);
+    assert(twinRow.label === 'frame 7 \u00b7 t=500 ms \u00b7 user-click' && twinRow.detail === 'index 2, id m-500-3, exact twin of an earlier marker', `a twin row names its frame, time, kind, index and id (got ${JSON.stringify(twinRow)})`);
+    assert(labelledRow.description === 'dialog opens' && labelledRow.detail === 'index 5, id m-200-6' && labelledRow.picked === false, 'a labelled marker shows its label and is not preselected');
+    assert(readFileSync(latestPath, 'utf8') === latestBytes && errorMessages.length === errorsBefore, 'cancelling the marker pick changes nothing and reports nothing');
+    // an empty selection changes nothing and says nothing
+    infosBefore = infoMessages.length;
+    quickPickQueue.push((items) => items[0], () => []);
+    await removeCommand.handler();
+    assert(readFileSync(latestPath, 'utf8') === latestBytes && infoMessages.length === infosBefore, 'an empty selection changes nothing');
+    // accepting the preselection removes the twins in one write and names each removal
+    let linesBefore = outputLines.length;
+    quickPickQueue.push((items) => items[0], (items) => items.filter((i) => i.picked));
+    await removeCommand.handler();
+    assert(JSON.stringify(JSON.parse(readFileSync(latestPath, 'utf8')).markers.map((m) => m.id)) === JSON.stringify(['m-500-1', 'm-83-2', 'm-83-4', 'm-200-6']), 'the selected markers are removed from capture.json and the rest stay in order');
+    const removalLines = outputLines.slice(linesBefore).filter((l) => /^removed marker @frame /.test(l));
+    assert(removalLines.length === 2 && /^removed marker @frame 6 \(index 2\) from .*capture\.json: \{"id":"m-500-3"/.test(removalLines[0]) && /^removed marker @frame 1 \(index 4\) from .*capture\.json: \{"id":"m-83-5"/.test(removalLines[1]), `each removal is named in the Output channel (got ${JSON.stringify(removalLines)})`);
+    assert(infoMessages.at(-1) === `Removed 2 marker(s) from capture ${latestId}.`, `the command reports how many markers it removed (got ${infoMessages.at(-1)})`);
+    // an agent removes a marker while the pick is open: the picked index now names another marker, so none is removed
+    const beforeAgent = readFileSync(latestPath, 'utf8');
+    const afterAgent = `${JSON.stringify({ ...JSON.parse(beforeAgent), markers: JSON.parse(beforeAgent).markers.slice(1) }, null, 2)}\n`;
+    errorsBefore = errorMessages.length;
+    infosBefore = infoMessages.length;
+    quickPickQueue.push((items) => items[0], (items) => {
+      writeFileSync(latestPath, afterAgent);
+      return items.filter((i) => i.index === 1);
+    });
+    await removeCommand.handler();
+    assert(readFileSync(latestPath, 'utf8') === afterAgent && infoMessages.length === infosBefore, 'markers changed during the pick are left as the agent left them');
+    assert(errorMessages.slice(errorsBefore).some((m) => /^Remove Capture Markers failed: .*changed after they were listed, so none was removed/.test(m)), `the user is told to list the markers again (got ${JSON.stringify(errorMessages.slice(errorsBefore))})`);
+    writeFileSync(latestPath, beforeAgent);
+    // a capture without markers, and a capture that cannot be read
+    quickPickQueue.push((items) => items[1]);
+    await removeCommand.handler();
+    assert(infoMessages.at(-1) === `Capture ${olderId} has no markers.`, 'a capture without markers is reported');
+    writeFileSync(olderPath, 'not json{');
+    utimesSync(olderPath, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+    errorsBefore = errorMessages.length;
+    quickPickQueue.push((items) => items[1]);
+    await removeCommand.handler();
+    assert(errorMessages.slice(errorsBefore).some((m) => /^Remove Capture Markers failed: /.test(m)), 'an unreadable capture.json is reported, not thrown');
+    // one capture: no capture pick
+    rmSync(join(capturesDir, `run-${olderId}`), { recursive: true, force: true });
+    picksBefore = quickPickCalls.length;
+    linesBefore = outputLines.length;
+    quickPickQueue.push((items) => items.filter((i) => i.index === 0));
+    await removeCommand.handler();
+    assert(quickPickCalls.length === picksBefore + 1 && quickPickCalls[picksBefore].options.canPickMany === true, 'with one capture the command goes straight to its markers');
+    assert(JSON.stringify(JSON.parse(readFileSync(latestPath, 'utf8')).markers.map((m) => m.id)) === JSON.stringify(['m-83-2', 'm-83-4', 'm-200-6']), 'the one capture loses the chosen marker');
+    assert(quickPickQueue.length === 0, 'every queued quick-pick answer was used');
+  }
   rmSync(gsRoot, { recursive: true, force: true });
 
   // Error-path coverage: re-activate against an extensionUri that lacks media/ so the panel fixture loads throw

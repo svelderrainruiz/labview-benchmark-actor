@@ -47,11 +47,12 @@
 
 ## 2. Machine half — cross-plane corroboration
 
-1. Dispatch the corroboration grid at the candidate commit:
-   `.github/workflows/acg-cross-plane-corroboration.yml` (`workflow_dispatch`, `--ref`
-   the candidate commit). This runs genuine ubuntu + windows runners as the two OS
+1. Dispatch the corroboration grid on the candidate branch:
+   `.github/workflows/acg-cross-plane-corroboration.yml` (`workflow_dispatch`,
+   `--ref release/X.Y.Z`, the branch whose head is the candidate commit). Accept the run only if its
+   `headSha` equals the candidate commit. This runs genuine ubuntu + windows runners as the two OS
    planes.
-2. Download the witnesses and build + validate the attestation, dropping it at
+2. Download the witnesses of that run and build + validate the attestation from them, dropping it at
    `~/lba-vm-share/attestation-X.Y.Z.json`. The byte-reproducibility of the `.vsix`
    across planes is separately guarded by `.github/workflows/vsix-cross-plane-repro.yml`.
 
@@ -103,6 +104,50 @@ candidate checkout and `-Credential` holding the guest account. Same artifacts a
 
 Add `-WhatIf` to any of them to print the ordered plan without running it.
 
+### Windows Sandbox review station (ADR-0096)
+
+On a Windows 11 host with Windows Sandbox and no reviewer VM, use the scripts in
+`reviewer-workstation/windows-sandbox/` (see `reviewer-workstation/windows-sandbox/README.md` for the kit, every
+parameter and the exit codes). Each run starts a fresh Sandbox with networking disabled (`-Network` is refused with
+exit 2), takes the host-wide mutex `Local\ecosystem-wsb-test` so it queues behind other Sandbox work, and stops the
+Sandbox when it ends. All repository code runs inside the Sandbox; the host only hashes files, writes the `.wsb`,
+calls `wsb` and copies files through the mapped folders. Print the ordered plan first with `-WhatIf`:
+
+```
+.\reviewer-workstation\windows-sandbox\win-plane-validate.ps1 -CandidateRepo <candidate> -Branch release/X.Y.Z -ExpectCommit <sha> -Kit <kit> -NpmCache <cache> -Out <run>\validate -WhatIf
+.\reviewer-workstation\windows-sandbox\release-stage-win.ps1 -Version X.Y.Z -Commit <sha> -Vsix <vsix> -Attestation <attestation.json> `
+   -CandidateRepo <candidate> -Kit <kit> -Out <run>\stage -WhatIf
+.\reviewer-workstation\windows-sandbox\generate-keys.ps1 -Version X.Y.Z -CandidateRepo <candidate> -KeyDir <keys> -Kit <kit> -Out <run>\keys -WhatIf
+.\reviewer-workstation\windows-sandbox\sign-release.ps1 -Version X.Y.Z -Commit <sha> -Vsix <vsix> -Attestation <attestation.json> `
+   -CandidateRepo <candidate> -KeyDir <keys> -Kit <kit> -Allowlist <allowlist.json> -Out <run>\sign -WhatIf
+```
+
+| Sandbox path | Host source | Mode |
+| --- | --- | --- |
+| `C:\src` | the candidate checkout | read-only |
+| `C:\lba-kit` | the kit (node, MinGit, lbabus, VS Code zip) | read-only |
+| `C:\in` | the explicit inputs (VSIX, attestation, allowlist) | read-only |
+| `C:\keys` | the exact-version key folder | read-write in `generate-keys.ps1` only; read-only in `sign-release.ps1` |
+| `C:\results` | the new results folder (`-Out`) | read-write |
+
+The WIN closed loop runs inside the one Sandbox: the stage sender (sender `WIN`) and
+`reviewer-workstation/await-agent-reply.mjs` talk over 127.0.0.1, and `reviewer-workstation/record-release-stage.mjs`
+writes `staged-frame-WIN-X.Y.Z.json` into the results with the frame, payload and correlation rules above unchanged.
+Loopback proves that the WIN station staged the exact bytes; cross-plane agreement still comes from step 2. Copy the
+frame to `~/lba-vm-share/staged-frame-WIN-X.Y.Z.json`. The station reports `WINDOWS_VM`, and reviewer-infrastructure
+baseline `v0.1.1` describes it.
+
+Key custody: `generate-keys.ps1` creates the exact-version keys in a host folder outside every repository with an
+owner-only ACL, maps it read-write for that run only, and writes only the public allowlist entries to the results. The
+signing run maps it read-only, and no other run maps it. Every run scans its results for private-key material and
+exits 5 on a hit.
+
+Verdict decision: `sign-release.ps1` (and `render-verdict.ps1 render`) checks on the host that the signed decision is
+the requested `-Verdict`, and exits 5 if it is not. A UI record of another decision is deleted and that attempt fails,
+so the CLI fallback signs the requested decision. With `-Verdict changes` or `-Verdict fail` the run stops after the
+signed verdict with exit 5 (`VERDICT_CHANGES` / `VERDICT_FAIL` on the `LBA_FAIL=` line) and signs no quorum; only a
+verified pass exits 0. Exit 4 is reserved for a step that failed inside the Sandbox.
+
 The steps it composes, for diagnosis: after the WIN reviewer agent reports its stage task, await its correlated
 `DONE` frame and then build the composite-ready artifact:
 
@@ -130,7 +175,10 @@ derives the staged candidate from that WIN frame and verifies all four fields be
 
 ## 4. Signing (the two human sign-offs, in the VM)
 
-The enrolled reviewer key lives in the VM (issue #414), so signing happens guest-side.
+The enrolled reviewer key lives in the VM (issue #414), so signing happens guest-side. On the Windows Sandbox
+station (ADR-0096) the key lives on the reviewer host in an owner-only folder and is mapped read-only into the signing
+Sandbox: `reviewer-workstation/windows-sandbox/sign-release.ps1` renders and signs the visual verdict and signs the
+quorum in one Sandbox lifetime, after re-proving reviewed == shipped, and the steps below apply unchanged.
 First **discover where your key is + the exact station-bound sign commands** with
 `scripts/lba.mjs signing-status` (set `LBA_VM_PASS` so it can read the VM's
 `labviewBenchmarkActor.reviewerKeyPath`; it reports the key path + existence, never the
@@ -230,10 +278,11 @@ key material). Then:
 3. Cut the canonical immutable GitHub Release from the signed artifact: download the
    `ext-vsix-signed-X.Y.Z` build artifact, then
    `gh release create ext-vX.Y.Z <assets> --notes-file <changelog section> --target main`
-   (an authorized bypass token is needed to push the protected `ext-v*` tag).
+   (the operator approves every LBA deployment, this tag cut included; the agent cuts it only after his approval).
 4. Dispatch the workflow again with
    `-f version=X.Y.Z -f publish_marketplace=true --ref ext-vX.Y.Z`. Its `publish` job waits for the
-   operator to approve the `marketplace` environment deployment, downloads the canonical release VSIX,
+   operator to approve the `marketplace` environment deployment (that approval is his alone; the agent never calls the
+   `pending_deployments` API), downloads the canonical release VSIX,
    requires its SHA-256 to equal the staged VSIX, then publishes it with `vsce publish --oidc`
    (Trusted Publishing; no stored PAT). A tag cut before Trusted Publishing still carries the PAT
    workflow, so publish such a release with `--ref main`; the SHA-256 check still binds the upload to
@@ -266,4 +315,6 @@ key material). Then:
 | Composite receipt (committed) | `reviewer-workstation/composite-release-decision-receipt.json` |
 | Release agreement (committed) | `tools/release-governance/release-agreement.json` |
 | Marketplace publish credential | none stored: Trusted Publishing policy on the `svelderrainruiz` publisher for `extension-release.yml` + environment `marketplace` |
-| `ext-v*` tag push | an authorized bypass token (protected tag) |
+| `ext-v*` tag push | the operator's approval (he approves every LBA deployment; the `marketplace` environment approval is his alone, and the agent never calls `pending_deployments`) |
+| Reviewer keys (Sandbox) | `%USERPROFILE%\lba-reviewer\secret\X.Y.Z\` (owner-only ACL; read-only map) |
+| Sandbox results | `D:\lba-release\X.Y.Z\results\` |

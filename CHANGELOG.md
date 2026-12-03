@@ -10,6 +10,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 - A Windows host running Hyper-V can run the WIN-plane validate, release-stage, verdict and quorum steps
   against a reviewer guest with the PowerShell driver in `reviewer-workstation/hyperv/` (#124, ADR-0094).
+- A Windows 11 host with Windows Sandbox can act as the WIN release review station without a reviewer VM
+  (ADR-0096). The PowerShell drivers in `reviewer-workstation/windows-sandbox/` run the loopback probe, WIN-plane
+  validate, release stage, key generation, signing (visual verdict and quorum), the reviewer exercise suites and
+  the stage-6 measurement, each in a fresh Sandbox with networking disabled. All repository code runs inside the
+  Sandbox, the WIN closed loop runs over 127.0.0.1 inside it, and the exact-version keys stay in an owner-only host
+  folder mapped read-only into the signing run. Runs queue on the host-wide Sandbox mutex. The new
+  `windows-sandbox-driver` gate checks the drivers against a fake `wsb` client (#21). The signing run signs only
+  the decision the reviewer asked for: a signed decision that differs from `-Verdict` is refused, and a signed
+  `changes` or `fail` verdict stops the run with exit 5 before any quorum sign-off.
 - Captures record NVIDIA GPU samples: one `nvidia-smi` query per sampling tick, timed by its `timestamp`
   column, with each GPU's index and name. Without nvidia-smi the series is marked unavailable with the reason,
   never zeros. `capture.json` keeps older captures loadable, `get_benchmark_series` returns the series for a
@@ -43,17 +52,195 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   canonical tool for a person to review TDMS files made from captures. They pin the `.vsix` SHA-256, say to
   turn off its **Auto Update**, and state that the mprr transport files named `.tdms` (`VHTRSEG1` segments,
   `DPKT2000` dual packets) are not TDMS and do not open in it (#147).
+- Captures can go to a drive you choose: `labviewBenchmarkActor.captureStorageRoot` (for example `D:\lba-captures`)
+  receives `captures/run-<uuid>/`, and a capture refuses to start, before anything launches, when that folder
+  is missing, not writable or below `labviewBenchmarkActor.captureMinFreeGiB` (default 50) (LBA-REQ-108, #3).
+- Capture Desktop and Capture LabVIEW Launch stream frames through RAM first: ffmpeg pipes PNG frames into a
+  `labviewBenchmarkActor.captureRingMiB` ring (default 256 MiB; the capture needs twice that free), each frame
+  keeps its time (when ffmpeg grabbed it, LBA-REQ-117) as its file's modified time, and `frames.jsonl` and `ring.json` record every frame,
+  the ring's peak use and the drive's write rate. A drive that pauses costs ring space, not frames. Stop
+  fails, after writing the frames already received, when ffmpeg exits with an error or a signal, has to be
+  killed because it did not quit within 4 s, or its output ends inside a frame, and gives the last lines of its
+  stderr or the frame that was cut off. `capture.json`'s
+  dual-packet receipt (`dualPacket`) counts the frames the ring deferred or lost and then says
+  `authoritative: false` instead of claiming every frame arrived (LBA-REQ-109, #3).
+- The same captures write the first frame of each second as TDMS (`images-00001.tdms` and its
+  `.tdms_index`, whose image segments are byte for byte what wei05 `build` writes, and `index.json` in the wei05
+  layout) on a background thread, for review in
+  Measurement Data Viewer; the Output channel prints the first split of each series to open. TDMS needs 256 MiB more free RAM and
+  keeps its frames in flight within it, skips frames rather than slowing the capture, and holds back its own
+  drive writes while PNG frames wait for the drive. Each frame is fsynced and read back before it counts, and a
+  split that cannot be cut back after a failed write is left out of `index.json`. Each frame read back is
+  journaled, so a background thread that dies leaves series that Stop rebuilds with every frame it read back;
+  a file the rebuild cannot read or change (EIO, EACCES) stops it with every file kept for a later one, and a
+  stream whose `index.json` Stop cannot write, or cannot rebuild after the thread died, is listed in `tdms.json`
+  (`unpublished`) and the Output with its journal kept. A rebuild reads split names journaled on Windows or
+  Linux, and never follows or cuts back a link: a split file that is a link or has another name is left out,
+  and only its name in the series folder is removed. A GPU series that cannot be finished is a warning, and Stop still stops the capture.
+  TDMS stops with a warning, keeping the PNG capture, before the drive goes below `captureMinFreeGiB`, and
+  Stop waits at most 240 s for it (120 s for the thread, 120 s to read or rebuild its series and write
+  `tdms.json`), even if the system clock is set back meanwhile. A Capture command while another capture is
+  starting or still stopping is refused, and a capture that fails to start, even after ffmpeg started or when
+  the resource sampler cannot start, stops what it started and leaves a failed `capture-status.json`. A LabVIEW
+  that cannot be run, or an ffmpeg that stopped reading when Stop asks it to quit, is logged in the Output
+  and no longer ends the extension host. `index.json` and `tdms.json` are written to a new file, synced and
+  renamed into place, so they are never written through a link. The background thread creates its split,
+  index and journal files itself and never writes through or removes a file already at their names, and a
+  rebuild never takes an `index.json` that is a link or was replaced while it was read. A thread that met a
+  file at one of those names before it kept a frame writes no `index.json`, so a series already in the folder
+  stays usable. A rebuild reads its journal the same way and stops on one that is a link, removes only the
+  split files its journal names and its own temporary files, and rebuilds an `index.json` with an entry that
+  is not whole. A frame too big for a split of its own, header included, is refused before a split opens, and
+  a background thread that cannot be told to finish is reported in `tdms.json`. A frame that cannot be
+  handed to the background thread stops TDMS (`TDMS_OFFER`), and a frame that wraps the ring with no RAM left
+  to copy it fails the ring's drive writes like a failed write. A Stop while a capture is starting stops it
+  once it has started, and a `gpu.json` or `tdms.json` that cannot be written is named in the Output.
+  A stream that never kept a frame writes no `index.json`, a split that fails to close at Stop is listed in
+  `tdms.json` (`closeFailures`), TDMS never writes or rebuilds through a `tdms` or stream folder that is a
+  link or junction, stops at 32 streams (`TDMS_STREAMS`), reads `index.json` and journals 64 KiB at a time,
+  and rebuilds the series of a background thread that could not be told to finish. A stream whose only
+  journal line failed writes no `index.json` and leaves no journal, a rebuild does not take an `index.json`
+  with a frame outside the splits it lists, a split left out whose close fails is listed in `closeFailures`
+  as left out, and a rebuild of a day-long journal lets the extension host run every 1,024 records.
+  A rebuild does not take an `index.json` naming splits outside the series folder, and with no journal leaves
+  it as it is and reports it; it leaves out a closed split shorter than a frame in it, and replays the journal
+  as each 64 KiB is read. A split that stays in `index.json` after its close fails is reported as staying, and
+  a `tdms` or stream folder name taken by a file stops TDMS with that name (`TDMS_VERIFY`).
+  A `tdms` or stream folder replaced since TDMS made it gets no file, `index.json` or removal through it, a
+  rebuild stops at a journal line of both kinds or over 1 MiB and does not take a split path through `..`,
+  and a close failure that stops TDMS names its folder.
+  TDMS checks the `tdms` folder as well as the stream folder before each file it creates, publishes or
+  removes, so a `tdms` folder replaced by a junction to itself is refused, and a stream folder that already
+  holds an `index.json` gets no frame (`TDMS_VERIFY`). A rebuild uses the journal whenever there is one, even
+  beside a whole `index.json`, fails on a folder at `index.json` before it changes anything, and checks the
+  stream folder and the `tdms` folder again before each change, leaving everything as it is once either was
+  replaced (`TDMS_VERIFY`). A rollover whose close fails names its folder, and a finish that fails a check
+  is reported as `TDMS_VERIFY`, not `TDMS_FINISH`.
+  Only a stream whose frame reached the worker is rebuilt at Stop. TDMS removes a file it created only while
+  its name still leads to it, and a stream folder replaced once `index.json` is in place is reported
+  unpublished (`TDMS_VERIFY`). A rebuild stops at a journal line whose split length does not end at its
+  frame, fails on a folder made at `index.json` after it listed the folder, leaves out an open split whose
+  index does not hold a whole entry for each segment ending at its journaled length, and checks both folders
+  again once the temporary `index.json` is open. A split whose close fails at finish is the reason TDMS
+  stopped ahead of its stream's failure to publish.
+  Each stream folder TDMS writes gets an `index.owner.json` naming the capture, and Stop reads or rebuilds only
+  a stream whose owner file names this capture, so a stream an earlier capture left is never counted. Finish
+  writes no `index.json` once a split or its `.tdms_index` was moved or replaced, and keeps the journal. A
+  rebuild reads on after a short read, tells a missing `index.json` from one it refuses, and removes the
+  journal only while it is still the one it replayed.
+  `labviewBenchmarkActor.captureTdms` (default on) turns it off (LBA-REQ-110, #3).
+- Frames of different resolutions travel as separate streams. `frames.jsonl` announces each stream (size, bit
+  depth, colour type, interlace, first frame) before its first frame and `ring.json` counts each stream's
+  frames; a frame in a 1,025th format stops the ring after the frames before it. Each stream gets its own TDMS series in `tdms/stream-<n>-<width>x<height>/`, one frame per second
+  per stream, and every split starts with a short header that sets `Stream`, `Width`, `Height`,
+  `PixelFormat` and `SourceFormat` on group `Images`, so Measurement Data Viewer shows the resolution before
+  any image. The Output channel prints one file to open per stream (LBA-REQ-111, #3).
+- Capture LabVIEW Launch takes as many frames as this computer takes in, up to
+  `labviewBenchmarkActor.captureMaxFps` (default 12; at least 1, with no upper limit; fractions such as 12.5
+  or 1.3), and never writes copies of a frame to make up the rate: ffmpeg grabs at the maximum with
+  `-fps_mode passthrough` (`-vsync passthrough` before ffmpeg 5.1), for Capture Desktop as well. Before, ffmpeg
+  padded a slow host's capture to 12 fps with copies. On GNOME Wayland, Stop keeps at most one frame of the
+  recording in each slot of 1/maximum seconds, with no copy, and times each frame by its own timestamp in the recording, so a
+  recording slower than the maximum, or with gaps, reports the rate it really achieved. That time is read from
+  the frame's integer timestamp in microseconds, so frames hours into a capture keep distinct times where
+  ffmpeg 4.4 prints seconds to six significant digits. A configured `labviewBenchmarkActor.ffmpegPath` with a
+  folder in it (`./tools/ffmpeg`) is made absolute when the capture starts, so the GNOME Stop, which runs ffmpeg
+  in the run folder, still finds it. `capture.json` records
+  the maximum and the Output channel reports the rate each capture achieved beside it (LBA-REQ-112,
+  LBA-SYS-REQ-009, #8).
+- Each GPU sample of a capture now holds the card's dedicated memory total beside the memory used and the
+  card's temperature as the NVIDIA driver reports it (`temperature.gpu`, never the memory temperature).
+  A value the driver gives as `N/A` stays missing, never 0, and `gpu.json` lists for each GPU the fields it
+  never reported. An nvidia-smi that rejects the two new fields (its "not a valid field to query" line or
+  exit code 2) keeps utilization, memory used and power for the rest of the capture, and `gpu.json`,
+  `capture.json` and the Output channel name the two fields and nvidia-smi's reason; any other failure, such
+  as a timeout, is one failed sample and the next sample asks for the two fields again. The Benchmark Frame
+  Correlator shows dedicated memory as "of <total>" with its share, and the temperature as its own curve, or
+  says the value was not reported or not sampled, judged from all of a GPU's samples rather than only those
+  nearest the frames; older captures chart as before (LBA-REQ-113, LBA-SYS-REQ-010, #9).
+- The Benchmark Frame Correlator has an **Add marker** button and a label field. The button, Enter in the field
+  and M each add one `user-marker` at the frame under the reference line, with that frame's time and image and
+  the label typed: trimmed and at most 80 characters, the check agent cues use. The field shows the characters
+  left and clears after each marker. While it has focus, every key edits the field only. A marker that
+  `capture.json` could not store (it could not be read or written, or the label was refused) leaves the
+  correlator again, with its label back in the field and a message saying why. Markers stored as
+  `user-click` are still read (LBA-REQ-114, #10).
+- Markers can be removed. The correlator lists every marker under the timeline in time order. **×**, Delete or
+  Backspace remove the selected marker at once, and **Undo** or Ctrl+Z puts it back with its id, label and
+  place in `capture.json` once the extension has stored it again; when `capture.json` cannot be read or
+  written, the marker stays removed, the correlator says why, and **Undo** can try again, so no marker is
+  lost; **[** and **]** go to the previous and next marker. **Remove Capture Markers…**
+  removes markers from the latest or a picked capture, with the exact twins that 1.6.7 wrote already
+  selected, and removes nothing if the markers changed while the pick was open. The MCP tool `remove_capture_marker` lets an agent remove one marker by `id` or `markerIndex`.
+  Export Clip uses the markers that are left (LBA-REQ-115, #10).
+- A capture whose recorder exits or stops sending frames is reported while it runs. When ffmpeg (or the GNOME
+  Shell recorder) exits before Stop, a warning and the Output channel name its exit code or signal, the frames
+  taken and the time of the last one, with the last lines of its stderr; it is not restarted, and Stop keeps the
+  frames it sent. When ffmpeg sends no frame for longer than 5 s, or 10 frame periods when that is longer, a
+  warning says the capture stalled, and the Output channel says when frames come back. `capture-status.json`
+  carries a `frameSource` object with the state (`running`, `stalled` or `stopped`), the frame count,
+  `lastFrameAt`, the reason and the exit, rewritten at most once a second while capturing. On GNOME Wayland the
+  frames are only extracted at Stop, so only an exit is reported (LBA-REQ-116, #17).
+- `frame-grab-times.txt` in a capture's run folder lists when ffmpeg grabbed each frame, and `capture.json`
+  `meta.frameClock` says what the frame times are: `recorder` (those grab times), `arrival` (with
+  `frameClockReason`, and `frameClockFallbackFrame` from the first frame timed by its arrival) or `recording`
+  (GNOME Wayland) (LBA-REQ-117, #19).
+- A System Requirements Specification, `docs/requirements/syrs.md` (published in the wiki as
+  `System-Requirements-Specification`), holds what the system around the extension shall do: capture storage
+  on the operator's drive and its checks, frames in RAM before the drive, RAM admission, the capture never
+  slowed by TDMS, review in Measurement Data Viewer 0.6.0, each stream's resolution before its frames, and the
+  wei05 layout (LBA-SYS-REQ-001 to LBA-SYS-REQ-008). LBA-REQ-108 to LBA-REQ-111 now state what the extension
+  shall do and name their system requirements; #6 moves the older system-level rows of the SRS.
+- Stage 6 timing check tooling in `experiments/dett-timing/` (#20). `frame-tiles.mjs` finds the 64-px screen
+  tiles that change between a capture's frames, keeping only the previous frame in memory. `crosscheck.mjs`
+  measures the lag of the taskbar clock and of the indicator redrawn after each DETT run-close event, checks it
+  against #19's thresholds at the capture's frame rate and prints one JSON verdict of aggregates. `nrbf.mjs`
+  reads a DETT trace (a .NET BinaryFormatter stream) as plain data, never deserializing it, with every size
+  bounded. The operator's public 1.6.7 trace is the fixture of the `dett-timing-selftest` gate. The extension
+  is unchanged.
+
+### Changed
+
+- The release runbook and procedure name the Windows Sandbox station, dispatch the corroboration grid on
+  `release/X.Y.Z` and accept it only when its head is the candidate, and state that an `ext-v*` tag push starts
+  `extension-release.yml` (it re-validates and creates nothing). The stale "authorized bypass token" text is
+  replaced by the live rule: the operator approves every LBA deployment, the `marketplace` environment approval
+  is his alone, and the agent never calls `pending_deployments` (#21).
+- A click, drag or double-click on the frame correlator timeline only moves the reference line. It no longer
+  places a marker, so stray clicks and double-click twins are not written; markers are added with
+  **Add marker** (LBA-REQ-114, #10).
+- An ffmpeg that exits during a capture no longer fails Stop: it is reported when it exits, and Stop assembles
+  the frames it sent. An ffmpeg that fails after Stop asks it to quit still fails Stop (LBA-REQ-116, #17).
 
 ### Fixed
 
+- Frames are no longer late. Each frame of Capture Desktop and Capture LabVIEW Launch on Windows and Xorg was
+  timed when its PNG finished arriving from ffmpeg, behind ffmpeg's encoder, so every frame, marker and
+  frame-to-resource alignment was 0.35 to 0.9 s late at a 12 fps maximum (566.7 ms at p50 and 868.2 ms at p95
+  after the event it showed, in the operator's 1.6.7 capture). With ffmpeg 4.3 or later, ffmpeg now lists when
+  it grabbed each frame, and that time is the frame's time in `frames.jsonl`, its file's modified time, TDMS,
+  `capture.json` and clips. A grab time that cannot be trusted, an older ffmpeg, or one that does not answer the
+  start's 5 s check (a first start can take longer while the new binary is scanned), times the frames by their
+  arrival as before, from that frame on, and the Output channel and `capture.json` say so and why. The stall
+  watch still counts frames as they arrive (LBA-REQ-117, #19).
+- Captures past frame 99,999 (8,333 s at 12 fps) keep their frame order. ffmpeg names the next frame
+  `frame-100000.png`, and a text sort put it between `frame-10000.png` and `frame-10001.png`, so in a
+  120,000-frame capture 110,000 frames got the wrong `index` and the frames before the boundary negative
+  `tMs`. `capture.json` and the Wayland finalize step now order frames by their number (LBA-REQ-107, #1).
 - `localModelLoop` local timing with thinking models (#143): "first token" is now the first streamed token of
   any kind (Ollama `message.thinking` included), a new "answer started" cue marks the first content or tool
   call, and tokens/s is output tokens over first token to done on both sides. Before, the local rate was
   computed over the answer only while `eval_count` included the thinking tokens, which overstated it.
-- A double-click in the frame correlator stored two identical user-click markers. It now drops one marker,
-  and `capture.json` never stores an exact twin (same kind, instant and frame). The default clip of
+- A double-click in the frame correlator stored two identical user-click markers. A click now adds no marker
+  (LBA-REQ-114), and `capture.json` never stores an exact twin (same kind, instant and frame). The default clip of
   **Export Clip Between Markers**, `export_capture_clip` and `node out/captureClip.js` counts existing twins
   once, so captures recorded with 1.6.7 still give the right clip (#138).
+- An ffmpeg that takes more than 5 seconds to answer `-version`, as a freshly installed one can the first time
+  it starts while it is scanned, is no longer reported missing: the check that ffmpeg can start now counts a
+  probe that timed out as started.
+- The T-110 test design no longer overflows its wiki test page, which holds at most 16 KiB: it moved to
+  `docs/testing/tdms-capture-test-design.md`, published as its own wiki page, and the T-110 row of the test
+  plan names both test scripts and links it (#13).
 
 ## [1.6.7] - 2026-11-23
 

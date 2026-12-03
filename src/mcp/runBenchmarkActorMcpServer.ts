@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { ClipRunner, clipFfmpegCommand, exportCaptureClip } from '../captureClip';
-import { appendCaptureMarker, buildAgentCueMarker, isTwinMarker, loadMarkerImageGrab, resolveCaptureDir } from '../captureMarkers';
+import { appendCaptureMarker, buildAgentCueMarker, isTwinMarker, loadMarkerImageGrab, removeCaptureMarkerByRef, resolveCaptureDir } from '../captureMarkers';
 import {
   AddCaptureMarkerArgs,
   BenchmarkActorMcpToolDeps,
@@ -22,6 +22,7 @@ import {
   JsonRpcRequest,
   McpArgumentError,
   McpToolResult,
+  RemoveCaptureMarkerArgs,
   handleBenchmarkActorMcpMessage
 } from '../mcp/benchmarkActorMcpServer';
 import { createActiveCaptureResourceProvider } from './activeCaptureEvidence';
@@ -154,7 +155,7 @@ export function createCaptureToolDeps(
   captureRoot: string,
   root: string = repoRoot,
   options: { run?: ClipRunner; ffmpeg?: string } = {}
-): Pick<BenchmarkActorMcpToolDeps, 'exportCaptureClip' | 'addCaptureMarker'> {
+): Pick<BenchmarkActorMcpToolDeps, 'exportCaptureClip' | 'addCaptureMarker' | 'removeCaptureMarker'> {
   return {
     async exportCaptureClip(args: ExportCaptureClipArgs): Promise<McpToolResult> {
       try {
@@ -177,6 +178,17 @@ export function createCaptureToolDeps(
         const twin = count > existing.length ? -1 : existing.findIndex((m) => isTwinMarker(m, marker));
         if (twin >= 0) return jsonResult({ runId: capture.runId, markerIndex: twin, marker: existing[twin] });
         return jsonResult({ runId: capture.runId, markerIndex: count - 1, marker });
+      } catch (error) {
+        return toolError(error);
+      }
+    },
+    // LBA-REQ-115: one marker by id or index; the result names it and the count left.
+    async removeCaptureMarker(args: RemoveCaptureMarkerArgs): Promise<McpToolResult> {
+      try {
+        const capture = resolveCaptureDir(captureRoot, args.runId);
+        const { runId: _runId, ...ref } = args;
+        const removed = removeCaptureMarkerByRef(path.join(capture.dir, 'capture.json'), ref);
+        return jsonResult({ runId: capture.runId, markerIndex: removed.index, marker: removed.marker, markers: removed.remaining });
       } catch (error) {
         return toolError(error);
       }

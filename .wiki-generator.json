@@ -15,9 +15,10 @@
     "proposals/cli-embedded-requirements.md": "Proposal-CLI-Embedded-Requirements",
     "proposals/ephemeral-mesh.md": "Proposal-Ephemeral-Mesh",
     "proposals/labview-authoring-and-lvkit-selftest.md": "Proposal-LabVIEW-Authoring-And-LVKit-Selftest",
-    "proposals/mesh-node-types.md": "Proposal-Mesh-Node-Types"
+    "proposals/mesh-node-types.md": "Proposal-Mesh-Node-Types",
+    "requirements/syrs.md": "System-Requirements-Specification"
   },
-  "words": { "labview": "LabVIEW", "lvkit": "LVKit", "mcp": "MCP" },
+  "words": { "labview": "LabVIEW", "lvkit": "LVKit", "mcp": "MCP", "tdms": "TDMS" },
   "assetDirs": ["images"],
   "sections": [
     ["information-for-users", "Information for users"],

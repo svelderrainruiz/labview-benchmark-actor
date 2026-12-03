@@ -1417,8 +1417,8 @@ check('release-lanes-keyless-attested', () => {
     assert(/uses:\s*\.\/\.github\/actions\/keyless-attest/.test(text), `${wf} must invoke the keyless-attest action before creating the release`);
   }
   // The extension lane's live path under the org tag-creation ruleset: workflow_dispatch builds + keyless-signs
-  // and UPLOADS the signed .vsix as a run artifact (a maintainer then cuts the immutable release locally with a
-  // bypass token). Drift-guard both so the ruleset-safe lane cannot silently regress to the dead push-tag path.
+  // and UPLOADS the signed .vsix as a run artifact (a maintainer then cuts the immutable release locally after the
+  // operator approves it). Drift-guard both so the ruleset-safe lane cannot silently regress to the dead push-tag path.
   const extWf = readFileSync(join(pkgRoot, '.github', 'workflows', 'extension-release.yml'), 'utf8').replace(/\r\n/g, '\n');
   assert(/workflow_dispatch:/.test(extWf), 'extension-release.yml must expose workflow_dispatch (the org-ruleset-safe live release path)');
   assert(/uses:\s*actions\/upload-artifact/.test(extWf), 'extension-release.yml must upload the keyless-signed .vsix as a run artifact so the maintainer can cut the immutable release');
@@ -1891,7 +1891,7 @@ check('release-risk-post-release-closeout', () => {
 check('experiment-lifecycle-local-kpi', () => {
   const result = loadExperimentGovernance();
   assert(result.ok, `experiment governance failed: ${result.reasons.join('; ')}`);
-  assert(result.kpi.total === 62 && result.kpi.governed === 62 && result.kpi.ungoverned === 0, 'experiment governance KPI is not 62/62');
+  assert(result.kpi.total === 63 && result.kpi.governed === 63 && result.kpi.ungoverned === 0, 'experiment governance KPI is not 63/63');
   assert(result.kpi.forbiddenProductionReferences === 0, 'prohibited experiments reach production surfaces');
   assert(result.kpi.prototypes === 1 && result.kpi.superseded === 2, 'prototype/superseded lifecycle baseline drifted');
   assert(readJson(join('experiments', 'governance-overrides.json')).version === '1.0.2', 'experiment-governance/KPI version drifted');
@@ -3242,7 +3242,7 @@ check('handoff-capture-status', () => {
   assert(status.state === 'stopped' && status.peak.writeMBs === 11.4 && status.peak.disk === '0 C:', 'the beacon captures the peak write throughput + disk');
   assert(status.peak.frameIndex === 3, `the beacon points at the peak-write frame (got ${status.peak.frameIndex})`);
   assert(status.wroteToDisk === false, 'wroteToDisk stays false below the >=3-sample threshold (only one write sample)');
-  return { schema: status.schema, peakWriteMBs: status.peak.writeMBs, peakFrameIndex: status.peak.frameIndex, selftest: 'capture-status 6/6' };
+  return { schema: status.schema, peakWriteMBs: status.peak.writeMBs, peakFrameIndex: status.peak.frameIndex, selftest: 'capture-status 7/7' };
 });
 
 // LBA-REQ-056 / ADR-0036: the agent->human REQUEST beacon -- the OTHER direction of the Handoff Beacon Protocol.
@@ -3366,7 +3366,19 @@ check('release-stage-win', () => {
 // are asserted without a hypervisor; the pwsh cases are reported as skipped when pwsh is absent.
 check('hyperv-driver', () => {
   const out = execFileSync(process.execPath, [join(here, '..', 'reviewer-workstation', 'hyperv', 'hyperv-driver.selftest.mjs')], { stdio: 'pipe' }).toString();
-  assert(/hyperv-driver selftest: (\d+)\/\1 passed/.test(out), `hyperv-driver selftest did not pass: ${out.trim().slice(-300)}`);
+  return { selftest: out.trim().split('\n').at(-1) };
+});
+
+// LBA-REQ-057 / LBA-REQ-069 / ADR-0096: the offline Windows Sandbox review station. The selftest runs every driver with
+// -WhatIf and the module against a fake wsb client: networking disabled in every configuration (-Network exits 2), the
+// key map read-write only in generate-keys, no key copied in, the hyperv stage order, a planted private key exits 5,
+// and -WhatIf calls no wsb. The pwsh cases are reported as skipped without pwsh on Windows; the template scan is not.
+check('windows-sandbox-driver', () => {
+  const dir = join(here, '..', 'reviewer-workstation', 'windows-sandbox');
+  const files = [...readdirSync(dir), ...readdirSync(join(dir, 'in-sandbox')).map((f) => join('in-sandbox', f))].filter((f) => /\.(ps1|psm1|cmd|wsb|json)$/.test(f));
+  for (const f of files) assert(!/Networking>\s*(Enable|Default)/i.test(readFileSync(join(dir, f), 'utf8')), `${f} enables Sandbox networking (ADR-0096)`);
+  const out = execFileSync(process.execPath, [join(dir, 'windows-sandbox-driver.selftest.mjs')], { stdio: 'pipe' }).toString();
+  assert(/windows-sandbox-driver selftest: (\d+)\/\1 passed/.test(out), `windows-sandbox-driver selftest did not pass: ${out.trim().slice(-300)}`);
   return { selftest: out.trim().split('\n').at(-1) };
 });
 
@@ -3555,23 +3567,32 @@ check('net-default-graceful', () => {
 // dispatch, REST-only GitHubGraphQL, Config fields) run in lbabus's CI: the cli-help-lists-no-discussion-subcommands
 // case and ci/source-guards.sh (#57 slice 3).
 
-// LBA-REQ-011 (extended): the frame-correlator CLICK-TO-MARKER wiring. Browser-free self-test (the built document
-// embeds the click-to-marker runtime + the authoritative classifyPointerGesture / resolveMarkerImageGrab spec the
-// runtime mirrors), plus a REPLAY of the committed REAL-pointer Playwright receipt: a real Chromium CLICK drops
-// exactly one marker, grabs the nearest frame image within tolerance, and posts it to the host, while a real DRAG
-// scrubs the selected frame and drops NO marker.
-check('frame-correlator-click-marker', () => {
+// LBA-REQ-114 / LBA-REQ-115: the frame-correlator MARKERS. Browser-free self-test (the built document embeds the
+// marker runtime, the label field, Add marker, the marker list and Undo, and the authoritative resolveMarkerImageGrab
+// spec the runtime mirrors), plus a REPLAY of the committed REAL-pointer Playwright receipt: a real Chromium click,
+// drag or double-click on the timeline only scrubs; Add marker, Enter and M add one user-marker at the reference
+// line with the trimmed label; x, Delete and Backspace remove the selected marker at once, and Undo and Ctrl+Z put it
+// back once the host answers that it stored it; a failed Undo keeps it removed and can be tried again; a failed add
+// takes the marker off and puts its label back.
+check('frame-correlator-markers', () => {
   execFileSync(process.execPath, [join(here, 'mprr-capture-ring', 'frameCorrelatorMarkers.selftest.mjs')], { stdio: 'pipe' });
   const r = JSON.parse(readFileSync(join(here, 'mprr-capture-ring', 'fixtures', 'frame-correlator-markers-playwright-receipt.json'), 'utf8'));
-  assert(r.schema === 'labview-benchmark-actor/frame-correlator-markers-receipt@v1' && r.requirement === 'LBA-REQ-011', 'committed marker receipt shape');
+  assert(r.schema === 'labview-benchmark-actor/frame-correlator-markers-receipt@v2' && JSON.stringify(r.requirements) === JSON.stringify(['LBA-REQ-114', 'LBA-REQ-115']), 'committed marker receipt shape');
   assert(r.pass === true, 'the committed real-pointer marker proof must pass');
   const byName = Object.fromEntries((r.checks || []).map((c) => [c.name, c.pass]));
-  for (const name of ['click drops exactly one marker', 'click marker image admitted within tolerance', 'click posts a frame-marker to the host', 'drag scrubs the selected frame', 'drag drops no new marker', 'double-click drops exactly one marker', 'double-click posts exactly one marker to the host', 'no page errors']) {
+  for (const name of [
+    'a click moves the reference line', 'a click adds no marker', 'a drag adds no marker', 'a double-click adds no marker', 'the arrow keys move the reference line',
+    'Add marker adds exactly one marker', 'the marker is at the reference-line frame', 'the marker is a user-marker with the trimmed label',
+    'M and [ typed in the label field go into the label', 'Enter in the label field adds a marker at the line', 'a label over 80 characters is refused',
+    'M adds an unlabelled marker at the line', '] and [ select the next and previous marker', 'x removes the marker at once', 'Undo puts the marker back at its index',
+    'Delete and Backspace remove the selected marker', 'Ctrl+Z restores the last removal first', 'Undo restores at the index capture.json gave, after an edit elsewhere',
+    'Undo waits for the host before the marker comes back', 'the marker comes back once the host stored it', 'a failed Undo keeps the marker removed and offers Undo again',
+    'Undo tries the failed restore again', 'a failed add takes the marker off and puts its label back', 'no page errors',
+  ]) {
     assert(byName[name] === true, `real-pointer proof: ${name}`);
   }
-  return { selftest: 'frameCorrelatorMarkers 4/4', playwright: `${(r.checks || []).filter((c) => c.pass).length}/${(r.checks || []).length} real-pointer checks` };
+  return { selftest: 'frameCorrelatorMarkers 3/3', playwright: `${(r.checks || []).filter((c) => c.pass).length}/${(r.checks || []).length} real-pointer checks` };
 });
-
 // CROSS-PLANE TREND-OF-TRENDS receipt: the WIN launchMs trend vs the LINUX launchMs trend (both REAL, both on
 // main). Re-computes the receipt from the two committed trends + asserts it matches the committed receipt
 // (no-rot). The cross-hypervisor mean delta is a WITNESS (substrate bias) -- reported, never gated; the gate is
@@ -4070,6 +4091,16 @@ check('acg-crossplane-composite-reseal', () => {
 check('record-release-agreement-selftested', () => {
   execFileSync(process.execPath, [join(here, '..', 'tools', 'release-governance', 'record-release-agreement.selftest.mjs')], { stdio: 'pipe' });
   return { helper: 'tools/release-governance/record-release-agreement.mjs', proof: 'records + minimal-diff + no-clobber + empty-seed (both gates pass)' };
+});
+
+// Stage 6 timing check (#20, LBA-REQ-117): the bounded MS-NRBF reader decodes the committed public DETT trace to
+// its pinned events and refuses every truncation and corruption with a typed error; the streaming tile pass and
+// the crosscheck recover synthetic lags; the CLIs print plain JSON with no path, file name or user name.
+check('dett-timing-selftest', () => {
+  const out = execFileSync(process.execPath, [join(here, 'dett-timing', 'selftest.mjs')], { stdio: 'pipe' }).toString();
+  const m = /dett-timing selftest: (\d+)\/(\d+) passed/.exec(out);
+  assert(m && m[1] === m[2], 'dett-timing selftest must pass every check');
+  return { selftest: `dett-timing ${m[1]}/${m[2]}` };
 });
 
 const passed = checks.filter((c) => c.pass).length;

@@ -14,9 +14,30 @@ export function ffmpegRunnable(cmd: string): boolean {
   try {
     // `-version` is a fast, side-effect-free probe. We only care that the binary SPAWNS (no ENOENT): a present
     // ffmpeg exits 0, and even a mismatched build still spawns. spawnSync sets `.error` (does not throw) on ENOENT.
-    return !spawnSync(cmd, ['-version'], { windowsHide: true, timeout: 5000 }).error;
+    // A probe that times out did spawn: a freshly installed ffmpeg can take longer than that to start while it is scanned.
+    const { error } = spawnSync(cmd, ['-version'], { windowsHide: true, timeout: 5000 });
+    return !error || (error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
   } catch {
     return false;
+  }
+}
+
+/** LBA-REQ-112: what `<ffmpeg> -version` prints, or '' when it cannot say; ffmpegPassthroughArgs picks the option from it. */
+export function ffmpegVersionText(cmd: string): string {
+  return ffmpegOutput(cmd, ['-version']);
+}
+
+/** LBA-REQ-117: what `<ffmpeg> -hide_banner -h filter=metadata` prints, or '' when it cannot say; ffmpegFrameGrabTimesSupported reads it. */
+export function ffmpegMetadataFilterHelpText(cmd: string): string {
+  return ffmpegOutput(cmd, ['-hide_banner', '-h', 'filter=metadata']);
+}
+
+function ffmpegOutput(cmd: string, args: string[]): string {
+  try {
+    const result = spawnSync(cmd, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+    return typeof result.stdout === 'string' ? result.stdout : '';
+  } catch {
+    return '';
   }
 }
 
@@ -57,7 +78,12 @@ function findWingetPackageFfmpeg(localAppData: string): string | null {
 
 export function resolveFfmpegCommand(configuredPath = '', env: NodeJS.ProcessEnv = process.env): string | null {
   const configured = configuredPath.trim();
-  if (configured) return ffmpegRunnable(configured) ? configured : null;
+  if (configured) {
+    // A path that names a folder is made absolute against the working directory now, so ffmpeg still starts when a
+    // GNOME Stop runs it in the run folder (LBA-REQ-112); a bare command is left for PATH to find.
+    const command = path.basename(configured) === configured ? configured : path.resolve(configured);
+    return ffmpegRunnable(command) ? command : null;
+  }
   const localAppData = env.LOCALAPPDATA;
   const staged = localAppData ? path.join(localAppData, 'lba', 'ffmpeg.exe') : '';
   if (staged && existsSync(staged)) return staged;

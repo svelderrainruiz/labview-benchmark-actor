@@ -378,7 +378,10 @@ function fakeDeps(overrides = {}) {
     startResourceSampler: () => ({ stop: () => undefined }),
     gpuRunner: () => async (args) => {
       if (args[0] === '--query-gpu=index,name') return '0, NVIDIA Fake RTX\n';
-      return `${smiStamp(Date.now())}, ${gpu.hot ? 90 : 0}, ${gpu.hot ? 4000 : 500}, 30.00\n`;
+      // Like nvidia-smi, it answers every field it is asked for.
+      const values = { 'utilization.gpu': gpu.hot ? 90 : 0, 'memory.used': gpu.hot ? 4000 : 500, 'power.draw': '30.00', 'temperature.gpu': 45, 'memory.total': 8192 };
+      const fields = args[0].replace('--query-gpu=timestamp,', '').split(',');
+      return `${smiStamp(Date.now())}, ${fields.map((field) => values[field]).join(', ')}\n`;
     },
     bridge: (config, hooks) => {
       state.bridgeConfig = config;

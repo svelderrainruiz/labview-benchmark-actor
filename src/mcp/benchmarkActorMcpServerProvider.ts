@@ -11,6 +11,7 @@
 import * as path from 'node:path';
 
 import * as vscode from 'vscode';
+import { resolveCaptureStorage } from '../captureStorage';
 import { resolveLbabusExecutable } from '../lbabusPath';
 
 /**
@@ -69,6 +70,17 @@ export function busEnvFromConfig(cfg: { netHosts: string; netLog: string }, capt
   return env;
 }
 
+/** The captures folder the MCP capture tools read (LBA-REQ-108): `labviewBenchmarkActor.captureStorageRoot` when set,
+ *  else the extension's global storage. An invalid setting gives '' (no capture root) rather than a wrong folder. */
+export function mcpCaptureRoot(configuredRoot: unknown, globalStorageDir: string | undefined): string {
+  try {
+    const storage = resolveCaptureStorage(configuredRoot, globalStorageDir ?? '');
+    return storage.configured || globalStorageDir ? storage.capturesDir : '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Registers the labview-benchmark-actor MCP server definition provider with VS Code.
  *
@@ -99,7 +111,7 @@ export function registerBenchmarkActorMcpServerProvider(
       const env = busEnvFromConfig({
         netHosts: (c.get<string>('busNetHosts', '') || '').trim(),
         netLog: (c.get<string>('busNetLog', '') || '').trim()
-      }, context.globalStorageUri?.fsPath ? path.join(context.globalStorageUri.fsPath, 'captures') : '', (c.get<string>('ffmpegPath', '') || '').trim());
+      }, mcpCaptureRoot(c.get<string>('captureStorageRoot', ''), context.globalStorageUri?.fsPath), (c.get<string>('ffmpegPath', '') || '').trim());
       return [
         new vscode.McpStdioServerDefinition(fields.label, fields.command, fields.args, env, fields.version)
       ];

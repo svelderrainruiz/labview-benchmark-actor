@@ -192,12 +192,12 @@ workspace root.
   3. Confirm **LabVIEW Benchmark Actor: MCP tools** (`labviewBenchmarkActor`) is
      present and exposes the four core tools:
      `get_host_capabilities`, `get_benchmark_series`, `poll_coordination_bus`,
-     `post_coordination_note`, the two capture tools `export_capture_clip` and
-     `add_capture_marker`, plus the nine folded corroboration-grid tools listed in
+     `post_coordination_note`, the three capture tools `export_capture_clip`,
+     `add_capture_marker` and `remove_capture_marker`, plus the nine folded corroboration-grid tools listed in
      [../mcp-tools.md](../mcp-tools.md).
   4. Invoke **`get_benchmark_series`** and confirm it returns the bundled MPRR series
      (the same data the viewer renders in TC-06).
-- **Expected:** the server is discoverable and starts locally over stdio; all 15 tools are
+- **Expected:** the server is discoverable and starts locally over stdio; all 16 tools are
   listed; `get_benchmark_series` returns a structured series with no error. Nothing is sent to the
   internet. See [../mcp-tools.md](../mcp-tools.md) for the full tool contract.
 - **Result:** _____
@@ -234,9 +234,12 @@ workspace root.
 ### TC-12 — Render signed reviewer verdict
 - **Pre:** complete TC-00 through TC-11 as applicable; the exact `review-target.json` and target-bound
   `reviewer-station.json` are staged in the extension handoff directory; reviewer id and the fresh
-  version-scoped visual private key are configured in this disposable VM. The station marker records
-  the verified VirtualBox provider, DMI product, and host-observed guest machine-id. Staging occurred
-  with VS Code fully stopped, and the newly staged extension is now active after relaunch.
+  version-scoped visual private key are configured in this disposable VM. On Ubuntu the station marker
+  records the verified VirtualBox provider, DMI product, and host-observed guest machine-id; Windows
+  needs no marker. On the offline Windows Sandbox station (ADR-0096) the key stays in the reviewer
+  host's owner-only folder, mapped read-only at `C:\keys` into the signing Sandbox only, and
+  `reviewer-workstation/windows-sandbox/sign-release.ps1` stages the target and configures the key path.
+  Staging occurred with VS Code fully stopped, and the newly staged extension is now active after relaunch.
 - **Steps:**
   1. Run **LabVIEW Benchmark Actor: Render Reviewer Verdict**.
   2. Select the verdict that matches the completed manual review and enter concise notes.
@@ -257,7 +260,7 @@ workspace root.
 | --- | --- |
 | Reviewer | _____ |
 | Date (UTC) | _____ |
-| VM provider | `vmware_desktop` / `virtualbox` |
+| VM provider | `vmware_desktop` / `virtualbox` / Windows Sandbox 0.8.114, offline |
 | Reviewer station | `WINDOWS_VM` / `UBUNTU_VM` |
 | Guest OS/version | _____ |
 | Extension version (`ext-v…`) | _____ |

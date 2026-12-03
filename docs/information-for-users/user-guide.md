@@ -110,6 +110,12 @@ tag commit `32b6302c427dbe16dfb54859b26cb963d5d43550`, package
 3. Open the `.tdms` file from the Explorer: it opens in the viewer, read-only, so
    the review never changes the file
    ([Getting started](https://wovalab.gitlab.io/open-source/docs/measurement-data-viewer/latest/getting-started.html)).
+   **Capture Desktop** and **Capture LabVIEW Launch** write one frame per second per
+   stream (one stream per resolution) as
+   `captures/run-<uuid>/tdms/stream-<n>-<width>x<height>/images-00001.tdms` under the
+   capture storage root, and the Output channel prints each path after **Stop Capture**
+   ([Command Reference](./command-reference.md#tdms-for-measurement-data-viewer)).
+   Group `Images` shows the stream's `Width`, `Height` and pixel format.
 4. To learn the viewer without a capture, open the demo files from the release
    page ([Demo files](https://wovalab.gitlab.io/open-source/docs/measurement-data-viewer/latest/demo-files.html)).
 

@@ -25,9 +25,9 @@ Tool results go to that endpoint, so use a model service you trust. No listener 
 Enabled by default: `get_host_capabilities`, `get_benchmark_series`, `poll_coordination_bus`.
 Use repeated `--allow-tool <name>` options to enable other listed tools, including the bus write.
 The server inherits the usual bus configuration. A denied call returns an error to the model.
-The capture tools `add_capture_marker` and `export_capture_clip` are opt-in the same way, for example
-`--allow-tool export_capture_clip`. They act only on captures under `LBA_CAPTURE_ROOT` on this machine and
-return metadata (markers, receipts, SHA-256), never pixels: screen frames and clips stay on the machine.
+The capture tools `add_capture_marker`, `remove_capture_marker` and `export_capture_clip` are opt-in the same
+way, for example `--allow-tool export_capture_clip`. They act only on captures under `LBA_CAPTURE_ROOT` on this
+machine and return metadata (markers, receipts, SHA-256), never pixels: screen frames and clips stay on the machine.
 
 `--self-test` asks for a capability probe. Its JSON receipt lists all discovered tool names, the model and
 Ollama version, each call name, SHA-256 of its JSON arguments and success flag, the SHA-256 of the final
@@ -45,7 +45,7 @@ still counted; if there was no final reply, the final text hash is that of the e
 
 The same server lists bounded, pathless `lba-capture://session/{runId}` metadata resources and supports `resources/read` for session state, ordered frame/sample batches, and explicitly requested PNG frames. Batch and frame URI templates are listed by `resources/templates/list`; frame reads require the SHA-256 returned by a batch. The extension passes its Global Storage root only through the stdio process environment. Reads never control capture. See ADR-0084 / LBA-REQ-101.
 
-The registry publishes 15 tools: 6 core tools and 9 folded corroboration grid tools.
+The registry publishes 16 tools: 7 core tools and 9 folded corroboration grid tools.
 
 ## `get_host_capabilities`
 
@@ -103,6 +103,16 @@ Add an agent-cue marker to one local capture at an instant (ms since frame 0) or
 - `instantMs` (number, optional) — Instant on the capture time axis (ms since frame 0).
 - `frameIndex` (integer, optional, range 0..) — Or a frame index (its tMs is the instant).
 - `label` (string, required) — What the agent observed (<= 80 characters).
+
+## `remove_capture_marker`
+
+Remove one marker from one local capture, named by its id or by its markerIndex (its place in the capture markers[]). An unknown id, an id several markers share, or an index out of range is refused; nothing is written.
+
+**Arguments:**
+
+- `runId` (string, optional) — Capture run id (uuid) or "latest" (default).
+- `id` (string, optional) — The id of the marker to remove (or give markerIndex).
+- `markerIndex` (integer, optional, range 0..) — Or the index of the marker in the capture markers[].
 
 ---
 
