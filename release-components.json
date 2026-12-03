@@ -20,7 +20,7 @@
   "reviewerInfrastructure": {
     "schema": "reviewer-infrastructure@1",
     "baseline": "v0.1.1",
-    "receiptSha256": "0a2445a657dbe6715f5386c5c28da45c33970724131d569469459dfd7dfd6f7a"
+    "receiptSha256": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
   },
   "canonicalDistribution": "github-release",
   "marketplaceChannel": "stable",
