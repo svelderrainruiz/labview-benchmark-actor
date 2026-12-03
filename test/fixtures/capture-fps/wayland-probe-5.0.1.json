@@ -1,0 +1,127 @@
+{
+  "ffmpeg": "ffmpeg version 5.0.1-essentials_build-www.gyan.dev Copyright (c) 2000-2022 the FFmpeg developers",
+  "passthrough": [
+    "-vsync",
+    "passthrough"
+  ],
+  "report": [
+    {
+      "source": "steady30",
+      "maxFps": 60,
+      "sourceFrames": 120,
+      "sourceJitterMs": 0,
+      "kept": 120,
+      "timed": 120,
+      "uniqueImages": 120,
+      "expected": 120,
+      "floorRuleKept": 120,
+      "achievedFps": 30,
+      "largestGapS": 0.033
+    },
+    {
+      "source": "steady30",
+      "maxFps": 30,
+      "sourceFrames": 120,
+      "sourceJitterMs": 0,
+      "kept": 120,
+      "timed": 120,
+      "uniqueImages": 120,
+      "expected": 120,
+      "floorRuleKept": 80,
+      "achievedFps": 30,
+      "largestGapS": 0.033
+    },
+    {
+      "source": "steady30",
+      "maxFps": 12.5,
+      "sourceFrames": 120,
+      "sourceJitterMs": 0,
+      "kept": 51,
+      "timed": 51,
+      "uniqueImages": 51,
+      "expected": 51,
+      "floorRuleKept": 50,
+      "achievedFps": 12.61,
+      "largestGapS": 0.1
+    },
+    {
+      "source": "steady30",
+      "maxFps": 12,
+      "sourceFrames": 120,
+      "sourceJitterMs": 0,
+      "kept": 49,
+      "timed": 49,
+      "uniqueImages": 49,
+      "expected": 49,
+      "floorRuleKept": 48,
+      "achievedFps": 12.1,
+      "largestGapS": 0.1
+    },
+    {
+      "source": "gap30",
+      "maxFps": 60,
+      "sourceFrames": 89,
+      "sourceJitterMs": 0,
+      "kept": 89,
+      "timed": 89,
+      "uniqueImages": 89,
+      "expected": 89,
+      "floorRuleKept": 89,
+      "achievedFps": 22.18,
+      "largestGapS": 1.067
+    },
+    {
+      "source": "gap30",
+      "maxFps": 12.5,
+      "sourceFrames": 89,
+      "sourceJitterMs": 0,
+      "kept": 39,
+      "timed": 39,
+      "uniqueImages": 39,
+      "expected": 39,
+      "floorRuleKept": 38,
+      "achievedFps": 9.58,
+      "largestGapS": 1.1
+    },
+    {
+      "source": "jitter12",
+      "maxFps": 12,
+      "sourceFrames": 48,
+      "sourceJitterMs": 5.989,
+      "kept": 48,
+      "timed": 48,
+      "uniqueImages": 48,
+      "expected": 48,
+      "floorRuleKept": 43,
+      "achievedFps": 11.99,
+      "largestGapS": 0.088
+    },
+    {
+      "source": "jitter13",
+      "maxFps": 12.5,
+      "sourceFrames": 52,
+      "sourceJitterMs": 5.01,
+      "kept": 50,
+      "timed": 50,
+      "uniqueImages": 50,
+      "expected": 50,
+      "floorRuleKept": 50,
+      "achievedFps": 12.5,
+      "largestGapS": 0.149
+    },
+    {
+      "source": "jitter13",
+      "maxFps": 13,
+      "sourceFrames": 52,
+      "sourceJitterMs": 5.01,
+      "kept": 52,
+      "timed": 52,
+      "uniqueImages": 52,
+      "expected": 52,
+      "floorRuleKept": 41,
+      "achievedFps": 13.01,
+      "largestGapS": 0.083
+    }
+  ],
+  "failures": []
+}

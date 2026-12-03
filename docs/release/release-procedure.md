@@ -63,12 +63,16 @@ attestation is proven included in that log.
    each enrolled witness attests the exact built artifact; assemble the witnesses
    and compute the quorum + graded confidence (LBA-REQ-024). The grid is exercised
    offline by the `acg-*` gates and, over the mesh, by the verdict beacon
-   (LBA-REQ-028).
+   (LBA-REQ-028). The WIN plane's validation and staging run on the WIN review
+   station, which may be the offline Windows Sandbox station
+   (`reviewer-workstation/windows-sandbox/`, ADR-0096).
 5. **Record the bidirectional sign-off (LBA-REQ-020).** The `.vsix` / bus release
    publishes only after **both** the WIN and LINUX planes record an agreed
    sign-off for that exact version — the agreement gate in
    `.github/workflows/extension-release.yml` is the
-   enforcement point.
+   enforcement point. On the Windows Sandbox station the WIN sign-offs are made by
+   `reviewer-workstation/windows-sandbox/sign-release.ps1` with the exact-version keys
+   mapped read-only.
 6. **Keyless-sign the artifacts (LBA-REQ-025, ADR-0016).** CI keyless-signs each
    staged artifact with cosign — a short-lived Fulcio certificate bound to the
    workflow identity, with the signature recorded in the **public rekor**
@@ -83,8 +87,10 @@ attestation is proven included in that log.
    release with the signed assets attached at creation:
    `gh release create ext-vX.Y.Z staging/* --target main`. Attaching
    the signed `.vsix` (+ `.sigstore` / `.pem` / `.sig`) at creation keeps the
-   release immutable-safe. The retained `push: tags: ext-v*` trigger is dormant
-   under branch protection; `workflow_dispatch` is the live build/stage path.
+   release immutable-safe. The retained `push: tags: ext-v*` trigger is not dormant:
+   the tag push starts the workflow, which re-validates the build and agreement at the tag,
+   finds the release already cut and creates or publishes nothing (run 45556567784).
+   `workflow_dispatch` is the live build/stage path.
 9. **Publish the secondary stable Marketplace release.** Only after the canonical GitHub
    Release exists, dispatch `extension-release.yml` from `ext-vX.Y.Z` with
    `publish_marketplace=true`.

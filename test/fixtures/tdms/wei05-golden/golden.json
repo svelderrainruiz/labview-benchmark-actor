@@ -1,0 +1,90 @@
+{
+  "schema": "labview-benchmark-actor/tdms-golden@1",
+  "description": "What wei05 build wrote for four synthetic 5x3 RGBA frames. test/capture-tdms.mjs checks that the LBA TDMS writer writes the same bytes. See README.md.",
+  "producer": {
+    "tool": "wei05 build (Wei05.Merge.Cli)",
+    "repository": "svelderrainruiz/wei05 (private)",
+    "commit": "8ed336f0ef5e47a011c1cb9076f0a917b1f4a282",
+    "command": "build <run-folder>",
+    "runFolder": "input/*.png, each with its last-write time set to captureMs, plus a capture-meta.json and resources.jsonl that feed only the north star (not vendored)",
+    "built": "2026-12-02"
+  },
+  "inputs": [
+    {
+      "file": "input/frame-00001.png",
+      "seed": 1,
+      "captureMs": 1700000000017,
+      "bytes": 131,
+      "sha256": "584F97979CF043383C181C613347342E974E53F253AA11A625158767B1602646",
+      "selected": true
+    },
+    {
+      "file": "input/frame-00002.png",
+      "seed": 2,
+      "captureMs": 1700000000517,
+      "bytes": 131,
+      "sha256": "D70AE31EEA8B34B2CBD5953BC8BAB006E337574B69341D64DC9704CD07D9CD0A",
+      "selected": false
+    },
+    {
+      "file": "input/frame-00003.png",
+      "seed": 3,
+      "captureMs": 1700000001017,
+      "bytes": 129,
+      "sha256": "6D089174832B5336493CF0165A348B0FE72DEE9FFBFE4C820FBA32D285F22A1C",
+      "selected": true
+    },
+    {
+      "file": "input/frame-00004.png",
+      "seed": 4,
+      "captureMs": 1700000002999,
+      "bytes": 131,
+      "sha256": "AC6E783A4F74CDDFCF1A50B7CF5A29B273E30E6FD8413D4DDD77A0EF51AFB23D",
+      "selected": true
+    }
+  ],
+  "outputs": {
+    "split": {
+      "file": "wei05-series/images-00001.tdms",
+      "bytes": 690,
+      "sha256": "EB79D94580EFF092149DF2418DDD7BF94E6BEED1A9F12FCE74B678314256C1F2"
+    },
+    "index": {
+      "file": "wei05-series/images-00001.tdms_index",
+      "bytes": 510,
+      "sha256": "FDEE165EAFBE6D9BCEDC662D9B5FD94148A913B40A36FC196EAF020263DB28E3"
+    }
+  },
+  "indexFrames": [
+    {
+      "CaptureMs": 1700000000017,
+      "AbsoluteByteOffset": 170,
+      "ByteLength": 60,
+      "TdmsValueOffset": 0,
+      "Width": 5,
+      "Height": 3,
+      "PngSha256Hex": "584F97979CF043383C181C613347342E974E53F253AA11A625158767B1602646",
+      "PixelSha256Hex": "C353945CBB797EA630D7338761E66C89EDCC9AD28B0BD5C895DC9D57843B1256"
+    },
+    {
+      "CaptureMs": 1700000001017,
+      "AbsoluteByteOffset": 400,
+      "ByteLength": 60,
+      "TdmsValueOffset": 0,
+      "Width": 5,
+      "Height": 3,
+      "PngSha256Hex": "6D089174832B5336493CF0165A348B0FE72DEE9FFBFE4C820FBA32D285F22A1C",
+      "PixelSha256Hex": "B8CD5BD7C99179B5ECF49A3E6B8F07B62A0C7F8F9B0BECC5E4BA7838B84948AC"
+    },
+    {
+      "CaptureMs": 1700000002999,
+      "AbsoluteByteOffset": 630,
+      "ByteLength": 60,
+      "TdmsValueOffset": 0,
+      "Width": 5,
+      "Height": 3,
+      "PngSha256Hex": "AC6E783A4F74CDDFCF1A50B7CF5A29B273E30E6FD8413D4DDD77A0EF51AFB23D",
+      "PixelSha256Hex": "8FFB31D9D50A092D4C727A11A6873CCA7737C0811B72CFAC7B32AC17B0495F76"
+    }
+  ]
+}

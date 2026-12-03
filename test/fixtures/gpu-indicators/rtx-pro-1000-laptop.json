@@ -1,0 +1,13 @@
+{
+  "source": "The operator's laptop, 2026-12-02 18:29, recorded in fork issue #9 (LBA-REQ-113). The probe asked for more columns, in another order; queryOutput is the same reading in the sampler's column order, and temperature.memory (N/A) is dropped because it is never sampled.",
+  "probe": {
+    "identityCommand": "nvidia-smi --query-gpu=index,name,driver_version --format=csv,noheader",
+    "identityOutput": "0, NVIDIA RTX PRO 1000 Blackwell Generation Laptop GPU, 573.14",
+    "queryCommand": "nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used,memory.total,power.draw,temperature.gpu,temperature.memory --format=csv,noheader,nounits",
+    "queryOutput": "2026/12/02 18:29:58.813, 0, 0, 8151, 9.15, 43, N/A"
+  },
+  "identity": "0, NVIDIA RTX PRO 1000 Blackwell Generation Laptop GPU\n",
+  "queryArgs": ["--query-gpu=timestamp,utilization.gpu,memory.used,power.draw,temperature.gpu,memory.total", "--format=csv,noheader,nounits"],
+  "queryOutput": "2026/12/02 18:29:58.813, 0, 0, 9.15, 43, 8151\n",
+  "expectedReading": { "index": 0, "utilizationPct": 0, "memoryUsedMb": 0, "powerW": 9.15, "temperatureC": 43, "memoryTotalMb": 8151 }
+}

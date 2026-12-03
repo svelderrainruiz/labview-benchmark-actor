@@ -63,9 +63,9 @@
 | LBA-REQ-054 | Benchmark Observatory (suite-wide coverage + determinism map) | Proven | §3.2 Deployment | ADR-0034 | T-054 | 4 |
 | LBA-REQ-055 | Handoff Beacon -- capture-status (human-in-the-loop signal) | Proven | §3.2 Deployment | ADR-0035 | T-055 | 9 |
 | LBA-REQ-056 | Handoff Beacon -- agent->human request (human-step barrier) | Proven | §3.2 Deployment | ADR-0036 | T-056 | 7 |
-| LBA-REQ-057 | Handoff Beacon -- reviewer visual verdict (signed human PASS/FAIL) | Proven | §3.2 Deployment | ADR-0037, ADR-0093 | T-057 | 14 |
+| LBA-REQ-057 | Handoff Beacon -- reviewer visual verdict (signed human PASS/FAIL) | Proven | §3.2 Deployment | ADR-0037, ADR-0093, ADR-0094, ADR-0096 | T-057 | 17 |
 | LBA-REQ-058 | Handoff Beacon -- reviewer verdict bus announcement | Proven | §3.2 Deployment | ADR-0038 | T-058 | 6 |
-| LBA-REQ-059 | Host<->VM-agent closed loop over the lbabus net TCP bus | Proven | §3.2 Deployment | ADR-0039 | T-059 | 7 |
+| LBA-REQ-059 | Host<->VM-agent closed loop over the lbabus net TCP bus | Proven | §3.2 Deployment | ADR-0039, ADR-0096 | T-059 | 9 |
 | LBA-REQ-060 | Live-only net coordination -- the receive-log + net poll read side | Proven | §3.2 Deployment | ADR-0040 | T-060 | 3 |
 | LBA-REQ-061 | Bus transport selection in the extension -- Discussion default, net opt-in | Proven | §3.2 Deployment | ADR-0041 | T-061 | 4 |
 | LBA-REQ-062 | MCP coordination tools transport selection -- Discussion default, net opt-in | Proven | §3.2 Deployment | ADR-0042 | T-062 | 4 |
@@ -75,7 +75,7 @@
 | LBA-REQ-066 | Collapse the coordination product surface to net-only | Proven | §3.2 Deployment | ADR-0046 | T-066 | 8 |
 | LBA-REQ-067 | Remove the GitHub-Discussion transport from the lbabus CLI | Proven | §3.2 Deployment | ADR-0047 | T-067 | 1 |
 | LBA-REQ-068 | Net-only live VM-agent drive (govern the released-CLI closed loop as a committed receipt) | Proven | §3.2 Deployment | ADR-0049 | T-068 | 6 |
-| LBA-REQ-069 | Release-with-review drive (bind the net-staged candidate to the signed + announced verdict) | Proven | §3.2 Deployment | ADR-0050 | T-069 | 7 |
+| LBA-REQ-069 | Release-with-review drive (bind the net-staged candidate to the signed + announced verdict) | Proven | §3.2 Deployment | ADR-0050, ADR-0094, ADR-0096 | T-069 | 9 |
 | LBA-REQ-070 | Composite release decision (bind the machine corroboration gate to the human visual gate over one net-staged candidate) | Proven | §3.2 Deployment | ADR-0051 | T-070 | 8 |
 | LBA-REQ-071 | Enforce the composite release decision in the extension release workflow | Proven | §3.2 Deployment | ADR-0052, ADR-0073, ADR-0093 | T-071 | 6 |
 | LBA-REQ-072 | Cross-plane launch-benchmark parity (identity is the spec, not the series) | Proven | §3.2 Deployment | ADR-0053 | T-072 | 6 |
@@ -111,5 +111,18 @@
 | LBA-REQ-102 | Standalone Windows desktop capture | Planned | §3.7 Agentic-infrastructure | ADR-0085 | T-102 | 7 |
 | LBA-REQ-103 | Obsidian-ready wiki generated from docs | Proven | §3.8 Configuration-management & assurance | ADR-0089, ADR-0090 | T-103 | 5 |
 | LBA-REQ-104 | Fork wiki submissions are verified as data | Proven | §3.8 Configuration-management & assurance | ADR-0091 | T-104 | 6 |
+| LBA-REQ-105 | Correlated capture of GPU samples, agent cues and clips | Planned | §3.7 Agentic-infrastructure | ADR-0095 | T-105 | 15 |
+| LBA-REQ-106 | Local-model loop in one command | Planned | §3.7 Agentic-infrastructure | ADR-0095 | T-106 | 14 |
+| LBA-REQ-107 | Frames keep their numeric order past frame 99,999 | Proven | §3.3 Actor / run-result | — | T-107 | 3 |
+| LBA-REQ-108 | Captures go to a configured drive that is checked first | Proven | §3.3 Actor / run-result | — | T-108 | 6 |
+| LBA-REQ-109 | Captures stream through a RAM ring before the drive | Proven | §3.3 Actor / run-result | — | T-109 | 5 |
+| LBA-REQ-110 | Captures write one frame per second as TDMS for Measurement Data Viewer | Proven | §3.3 Actor / run-result | — | T-110 | 8 |
+| LBA-REQ-111 | Capture frames are separated into streams, each announced by a short header | Proven | §3.3 Actor / run-result | — | T-111 | 7 |
+| LBA-REQ-112 | Captures take as many frames as the host ingests, up to a maximum frame rate | Proven | §3.3 Actor / run-result | — | T-112 | 7 |
+| LBA-REQ-113 | Captures record each GPU's dedicated memory use and temperature | Proven | §3.7 Agentic-infrastructure | — | T-113 | 6 |
+| LBA-REQ-114 | Correlator markers are added on purpose at the reference line, with a label | Proven | §3.7 Agentic-infrastructure | — | T-114 | 8 |
+| LBA-REQ-115 | Correlator markers can be listed, removed and restored | Proven | §3.7 Agentic-infrastructure | — | T-115 | 11 |
+| LBA-REQ-116 | A capture's frame source that stops or stalls is reported | Proven | §3.3 Actor / run-result | — | T-116 | 8 |
+| LBA-REQ-117 | Each frame is timed when ffmpeg grabbed it | Proven | §3.3 Actor / run-result | — | T-117 | 15 |
 
-_Generated for 104 requirements._
+_Generated for 117 requirements._

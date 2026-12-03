@@ -2,7 +2,7 @@
   "name": "labview-benchmark-actor",
   "displayName": "LabVIEW Benchmark Actor",
   "description": "Standalone agentic benchmark-actor infrastructure with cross-plane coordination (lbabus) for LabVIEW benchmarking.",
-  "version": "1.6.7",
+  "version": "2.0.1",
   "publisher": "svelderrainruiz",
   "license": "0BSD",
   "author": "Sergio Velderrain",
@@ -113,6 +113,14 @@
       {
         "command": "labviewBenchmarkActor.stopCapture",
         "title": "LabVIEW Benchmark Actor: Stop LabVIEW Capture"
+      },
+      {
+        "command": "labviewBenchmarkActor.exportClip",
+        "title": "LabVIEW Benchmark Actor: Export Clip Between Markers"
+      },
+      {
+        "command": "labviewBenchmarkActor.removeCaptureMarkers",
+        "title": "LabVIEW Benchmark Actor: Remove Capture Markers…"
       },
       {
         "command": "labviewBenchmarkActor.markStepDone",
@@ -262,10 +270,52 @@
           "maximum": 120,
           "description": "Frame interval for standalone Windows desktop capture."
         },
+        "labviewBenchmarkActor.captureMaxFps": {
+          "type": "number",
+          "default": 12,
+          "minimum": 1,
+          "markdownDescription": "The most frames per second that Capture LabVIEW Launch takes: at least 1, with no upper limit; fractions such as `12.5` or `1.3` are allowed. The capture takes as many frames as this computer can grab and encode, up to this rate, and never adds copies of a frame to make up the rate; a maximum above what this computer takes in lets the computer set the rate. Lower it so the capture leaves more CPU, RAM and drive to the workload it measures. The Output channel reports the rate each capture achieved. On Ubuntu Wayland, GNOME records at this rate rounded up, and the frames are taken from its video at this rate."
+        },
+        "labviewBenchmarkActor.captureStorageRoot": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Folder (absolute path, for example `D:\\lba-captures` or `D:`) whose `captures\\run-<uuid>` subfolders hold every capture. Leave empty to keep captures in the extension's global storage. A capture refuses to start when this folder is missing (it is never created, so an unplugged drive is reported), is not writable, or has less free space than `#labviewBenchmarkActor.captureMinFreeGiB#`. The correlator and clip export read the same folder; reload the window after changing it so the MCP capture tools follow."
+        },
+        "labviewBenchmarkActor.captureMinFreeGiB": {
+          "type": "number",
+          "default": 50,
+          "minimum": 0,
+          "markdownDescription": "Free space (GiB) the capture storage (`#labviewBenchmarkActor.captureStorageRoot#`, or the extension's global storage) must have before a capture starts. `0` turns the free-space check off; the folder must still exist and be writable."
+        },
+        "labviewBenchmarkActor.captureRingMiB": {
+          "type": "integer",
+          "default": 256,
+          "minimum": 16,
+          "maximum": 8192,
+          "markdownDescription": "RAM (MiB) that holds captured frames before they are written to the capture storage. ffmpeg streams each PNG frame into this ring and the extension writes it to `frame-NNNNN.png`, so a slow or briefly stalled drive uses ring space instead of losing frames. A capture refuses to start unless free RAM is at least twice this size. When the ring is full, a new frame is deferred: its time is kept in `frames.jsonl` but its PNG is not written; `ring.json` reports the counts and the drive's write speed."
+        },
+        "labviewBenchmarkActor.captureTdms": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Also write the first frame of each second as TDMS in the run's `tdms` folder (`images-00001.tdms`, its `.tdms_index` and `index.json`, in the wei05 layout), for review in Measurement Data Viewer (`wovalab.tdms-viewer`). The frames come from the RAM ring, and a background thread converts and writes them. Each frame is stored uncompressed at 4 bytes per pixel (about 50 MB at 5760x2160), so TDMS stops, without stopping the capture, before the drive would go below `#labviewBenchmarkActor.captureMinFreeGiB#`. When it is on, a capture also needs 256 MiB of free RAM for the converter. Not available for Wayland recordings."
+        },
+        "labviewBenchmarkActor.gpuCueThresholdPct": {
+          "type": "integer",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 100,
+          "markdownDescription": "Automatic agent cue: add one `agent-cue` marker when a GPU's `utilization.gpu` (nvidia-smi) rises through this percentage during a capture (\"compute\"). nvidia-smi reports utilization late (measured ~0.45 s on Windows, 0.18-0.38 s on Linux; the lag is recorded on each cue), so the `memory.used` rise is the primary \"model load\" edge. Debounced: it re-arms only after staying below for 1 s."
+        },
+        "labviewBenchmarkActor.gpuCueMemoryRiseMb": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 1,
+          "markdownDescription": "Automatic agent cue: add one `agent-cue` marker when a GPU's `memory.used` rises more than this many MiB above the capture's first GPU sample (\"model load\", which leads the utilization edge)."
+        },
         "labviewBenchmarkActor.ffmpegPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to `ffmpeg` used to capture the LabVIEW launch at 12 fps (Windows `gdigrab`; Ubuntu graphical session `x11grab`). Leave empty to resolve the Windows installer/WinGet copy or `ffmpeg` from `PATH`."
+          "markdownDescription": "Path to `ffmpeg` used to capture the LabVIEW launch at up to `#labviewBenchmarkActor.captureMaxFps#` (Windows `gdigrab`; Ubuntu graphical session `x11grab`; GNOME Wayland frame selection). A path with a folder in it, such as `./tools/ffmpeg`, is taken from the extension host's working directory when the capture starts; a bare name such as `ffmpeg` is found on `PATH`. Leave empty to resolve the Windows installer/WinGet copy or `ffmpeg` from `PATH`."
         },
         "labviewBenchmarkActor.labviewPath": {
           "type": "string",
@@ -348,7 +398,7 @@
     "release:check-components": "node scripts/release-components.mjs",
     "ci:local:quick": "node scripts/local-continuous-kpi.mjs --quick",
     "ci:local": "node scripts/local-continuous-kpi.mjs",
-    "test": "npm run compile && node test/extension-activation.mjs && node test/viewer-render.mjs && node test/viewer-plain-render.mjs && node test/panels-render.mjs && node test/active-capture-mcp.mjs && node test/mcp-server.mjs && node test/ollama-mcp-bridge.mjs && node test/human-task-runner.mjs && node test/process-command.mjs && node test/lbabus-path.mjs && node test/local-kpi-core.mjs && node test/branch-coverage.mjs && node test/experiment-governance.mjs && node test/release-risk.mjs && node test/release-components.mjs && node test/verify-reviewer-infrastructure.mjs && node test/normalize-vsix.mjs && node test/verify-published-vsix.mjs && node test/wiki-submission.mjs && node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md",
+    "test": "npm run compile && node test/extension-activation.mjs && node test/frame-source-watch.mjs && node test/frame-grab-times.mjs && node test/capture-tdms.mjs && node test/viewer-render.mjs && node test/viewer-plain-render.mjs && node test/panels-render.mjs && node test/active-capture-mcp.mjs && node test/correlated-capture.mjs && node test/local-model-loop.mjs && node test/local-model-loop-reference.mjs && node test/mcp-server.mjs && node test/ollama-mcp-bridge.mjs && node test/human-task-runner.mjs && node test/process-command.mjs && node test/lbabus-path.mjs && node test/local-kpi-core.mjs && node test/branch-coverage.mjs && node test/experiment-governance.mjs && node test/release-risk.mjs && node test/release-components.mjs && node test/verify-reviewer-infrastructure.mjs && node test/normalize-vsix.mjs && node test/verify-published-vsix.mjs && node test/wiki-submission.mjs && node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md",
     "package": "vsce package --out labview-benchmark-actor.vsix && node scripts/normalize-vsix.mjs labview-benchmark-actor.vsix",
     "test:coverage": "node scripts/coverage.mjs",
     "coverage:bump": "node scripts/coverage.mjs --bump"
@@ -357,7 +407,7 @@
     "@types/node": "^20.11.30",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^2.24.0",
-    "c8": "^12.0.0",
+    "c8": "^9.1.0",
     "jsdom": "^30.0.0",
     "typescript": "^5.4.5"
   },

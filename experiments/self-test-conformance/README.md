@@ -44,7 +44,9 @@ through mprr's actual decoder (0 errors).
 - `strips/stopwatch-0{10,12,15}.pgm` -- the rendered binary-strip gray maps.
 - `transport-output/` -- recorder output: `fixture-manifest.json` +
   `capture-bus.jsonl` (both reference the segment by RELATIVE path) +
-  `capture-transport/*.tdms` + `operator-event-transport-receipt.json`.
+  `capture-transport/*.tdms` + `operator-event-transport-receipt.json`. The
+  segment is mprr's own `VHTRSEG1` layout, not NI TDMS, so Measurement Data
+  Viewer does not open it (User Guide §3.3).
 - `receipt-linux.json` -- the conformance receipt (absolute run paths sanitized
   to `<OUT>`).
 - `inputs/` -- the canonical shared inputs (owned upstream; not modified here).

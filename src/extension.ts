@@ -1,27 +1,65 @@
 import * as vscode from 'vscode';
 import { execFile, spawn, spawnSync, ChildProcess } from 'node:child_process';
-import { readFileSync, mkdirSync, readdirSync, statSync, writeFileSync, existsSync, watch, utimesSync } from 'node:fs';
+import { readFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, watch, utimesSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { freemem } from 'node:os';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import * as path from 'node:path';
 
 import { registerBenchmarkActorMcpServerProvider } from './mcp/benchmarkActorMcpServerProvider';
 import { ActiveCapturePlane, ActiveCaptureState, buildActiveCaptureSession, newCaptureRunId, writeActiveCaptureSession } from './captureSession';
+import { exportCaptureClip, parseClipArgs } from './captureClip';
+import {
+  appendCaptureMarker,
+  isTwinMarker,
+  listCaptureDirs,
+  MarkerImageGrabFn,
+  MAX_MARKER_LABEL_LENGTH,
+  removeCaptureMarker,
+  removeCaptureMarkersAt,
+  resolveCaptureDir,
+  restoreCaptureMarker,
+  validateMarkerLabel
+} from './captureMarkers';
+import { GpuSampler, gpuSeriesReport, nvidiaSmiRunner, startGpuSampler } from './gpuSamples';
+import { assembleCaptureFromDir, CaptureBuilder, frameFilesInSequence, LaunchCaptureRecord, readResourceSamples } from './captureAssemble';
+import { CaptureStorage, captureMinFreeBytes, DEFAULT_CAPTURE_MIN_FREE_GIB, preflightCaptureStorage, resolveCaptureStorage } from './captureStorage';
+import { admitCaptureRing, CaptureRing, captureRingBytes, DEFAULT_CAPTURE_RING_MIB, type RecorderExit, recorderExitFailure, stopRecorder } from './captureRing';
+import { frameSourceReport, frameSourceStallMs, FrameSourceWatch } from './frameSourceWatch';
+import { CaptureTdmsSink, TDMS_RAM_RESERVE_BYTES, tdmsFailureLines } from './captureTdms';
+import { ffmpegMetadataFilterHelpText, ffmpegRunnable, ffmpegVersionText, resolveFfmpegCommand } from './captureHost';
+import { type FrameClockState, frameGrabMaxAgeMs, FrameGrabStamper, FrameGrabTimesReader } from './frameGrabTimes';
 import { registerHumanTasks } from './humanTasks';
 import { resolveLbabusExecutable } from './lbabusPath';
 import { reviewerStationForEnvironment } from './reviewerStation';
 import {
+  achievedFramesPerSecond,
+  type CaptureMetadata,
+  captureMaxFps,
   captureMetadataForPlatform,
   CaptureWorkload,
+  DEFAULT_CAPTURE_MAX_FPS,
   desktopCaptureInterval,
-  ffmpegCaptureArgsForPlatform,
+  FRAME_GRAB_TIMES_FILE,
+  ffmpegFrameGrabTimesSupported,
+  ffmpegPassthroughArgs,
+  ffmpegPipeCaptureArgsForPlatform,
   gnomeScreencastScript,
   labviewCandidatesForPlatform,
-  linuxSamplerScript,
   parseX11DisplaySize,
+  resourceSamplerCommand,
+  WAYLAND_FRAME_TIMES_FILE,
+  waylandFrameExtractionArgs,
+  waylandFrameTimes,
+  windowsSamplerScript,
   x11DisplayForCapture,
 } from './capturePlatform';
+
+// Re-exported: these moved into vscode-free modules shared with the local-model loop CLI (#134 slice 4).
+export { assembleCaptureFromDir, AssembleCaptureExtras, frameFilesInSequence, readResourceSamples } from './captureAssemble';
+export { ffmpegRunnable } from './captureHost';
+export const samplerScript = windowsSamplerScript;
 
 const execFileAsync = promisify(execFile);
 
@@ -472,24 +510,15 @@ function registerBenchmarkLanguageModelTools(context: vscode.ExtensionContext, o
 }
 
 // --- LabVIEW-launch capture (VM-local, mprr dual-packet) + frame correlator ---------------------------------
-// One-click "Capture LabVIEW Launch": records the screen at 12 fps (ffmpeg gdigrab -> VM-local PNG frames =
+// One-click "Capture LabVIEW Launch": records the screen at up to labviewBenchmarkActor.captureMaxFps (default 12;
+// LBA-REQ-112: as many frames as the host takes in, never copies) (ffmpeg gdigrab -> VM-local PNG frames =
 // the mprr LONG-packet payloads) + samples CPU/RAM/disk (the SHORT-packet metrics) while LabVIEW launches; the
 // user clicks Stop; the frames + metrics are assembled into a launch-capture@1 record (mprr dual-packet) and
 // the frame correlator opens: CPU/RAM/disk curves on top, a grab-and-drag red line, the real screenshot below.
 // Everything is VM-local (LBA-REQ-009); nothing is embedded in the .vsix.
 
-interface CaptureBuilder {
-  buildLaunchCapture(input: unknown): LaunchCaptureRecord;
-}
 interface CorrelatorBuilder {
   buildFrameCorrelatorHtml(model: unknown, nonce: string, cspSource: string): string;
-}
-interface LaunchCaptureRecord {
-  frameCount: number;
-  frames: Array<Record<string, unknown>>;
-  workload?: CaptureWorkload;
-  fps?: number;
-  [k: string]: unknown;
 }
 
 let captureBuilderPromise: Promise<CaptureBuilder> | undefined;
@@ -705,25 +734,6 @@ function busConfig(): { netHosts: string; netLog: string } {
   };
 }
 
-function normalizeResourceSample(sample: Record<string, unknown>): Record<string, unknown> {
-  const ms = Number(sample.ms);
-  if (Number.isFinite(ms) && ms >= 1e15) return { ...sample, ms: Math.round(ms / 1e6) };
-  return sample;
-}
-
-/** Parse a capture's resources.jsonl into the raw sample array (skipping blank/partial lines). */
-export function readResourceSamples(dir: string): Array<Record<string, unknown>> {
-  const out: Array<Record<string, unknown>> = [];
-  const resFile = path.join(dir, 'resources.jsonl');
-  if (!existsSync(resFile)) return out;
-  for (const line of readFileSync(resFile, 'utf8').split('\n')) {
-    const t = line.trim();
-    if (!t) continue;
-    try { out.push(normalizeResourceSample(JSON.parse(t) as Record<string, unknown>)); } catch { /* skip partial */ }
-  }
-  return out;
-}
-
 /** Best-effort write of the handoff capture-status beacon (never throws into the capture flow). Returns the
  *  built beacon so the caller can act on it (e.g. auto-jump the correlator to the peak-write frame). */
 async function writeCaptureStatusBeacon(
@@ -741,6 +751,36 @@ async function writeCaptureStatusBeacon(
     output.appendLine(`capture-status beacon skipped: ${err instanceof Error ? err.message : String(err)}`);
     return undefined;
   }
+}
+
+/** LBA-REQ-116: a capture's frame source watch, and the capture-status.json writes its changes make, in order. */
+interface FrameSourceTracker {
+  watch: FrameSourceWatch;
+  /** Settles once every status write asked for so far (the capturing beacon first) is done. */
+  written(): Promise<unknown>;
+}
+
+function trackFrameSource(
+  extensionUri: vscode.Uri,
+  dir: string,
+  startedAt: string,
+  capturingBeacon: Promise<unknown>,
+  stallMs: number | null,
+  recorder: string,
+  output: vscode.OutputChannel
+): FrameSourceTracker {
+  let writes = capturingBeacon;
+  const watch = new FrameSourceWatch({
+    stallMs,
+    recorder,
+    onChange: (status, event) => {
+      const report = frameSourceReport(status, event);
+      if (report.line) output.appendLine(report.line);
+      if (report.warning) void vscode.window.showWarningMessage(report.warning);
+      writes = writes.then(() => writeCaptureStatusBeacon(extensionUri, dir, (b) => b.buildCapturingStatus({ runDir: dir, startedAt, frameSource: status }), output));
+    },
+  });
+  return { watch, written: () => writes };
 }
 
 // --- Handoff Beacon agent->human request barrier (LBA-REQ-056, ADR-0036) -------------------------------------
@@ -959,20 +999,27 @@ export function clampFrameIndex(index: number, count: number): number {
   return Number.isInteger(index) && index >= 0 && index < count ? index : 0;
 }
 
-/** Build the frame-correlator webview model (pure): clamps the initial/auto-jump index + carries markers/disks. */
+/**
+ * Build the frame-correlator webview model (pure): clamps the initial/auto-jump index + carries markers/disks, and
+ * (LBA-REQ-113) the GPU series' `queryFallback` so the correlator can say which GPU fields were not sampled, and
+ * `gpuSeries` ({@link gpuSeriesReport}): what each GPU reported over all its samples, not only at the frames.
+ */
 export function buildCorrelatorModel(
   framesModel: unknown[],
   initialIndex: number,
   markers: unknown,
   diskNames: unknown,
-  capture: { workload?: unknown; fps?: unknown } = {}
-): { title: string; fps: number; selectedIndex: number; frames: unknown[]; markers: unknown[]; diskNames: unknown } {
+  capture: { workload?: unknown; fps?: unknown; gpu?: unknown } = {}
+): { title: string; fps: number; selectedIndex: number; frames: unknown[]; markers: unknown[]; maxMarkerLabelLength: number; diskNames: unknown; gpuQueryFallback?: unknown; gpuSeries?: unknown } {
   const frames = Array.isArray(framesModel) ? framesModel : [];
   const existingMarkers = Array.isArray(markers) ? markers : [];
   const selectedIndex = clampFrameIndex(initialIndex, frames.length);
   const fps = typeof capture.fps === 'number' && Number.isFinite(capture.fps) && capture.fps > 0 ? capture.fps : 12;
   const title = capture.workload === 'desktop-capture' ? 'Desktop capture' : 'LabVIEW launch \u2014 frame correlator';
-  return { title, fps, selectedIndex, frames, markers: existingMarkers, diskNames };
+  const gpuQueryFallback = capture.gpu && typeof capture.gpu === 'object' ? (capture.gpu as { queryFallback?: unknown }).queryFallback : undefined;
+  const gpuSeries = gpuSeriesReport(capture.gpu);
+  // LBA-REQ-114: the label field checks the same limit as validateMarkerLabel.
+  return { title, fps, selectedIndex, frames, markers: existingMarkers, maxMarkerLabelLength: MAX_MARKER_LABEL_LENGTH, diskNames, ...(gpuQueryFallback ? { gpuQueryFallback } : {}), ...(gpuSeries ? { gpuSeries } : {}) };
 }
 
 /** Map one capture frame + its (webview) image src into the correlator's per-frame model (pure). */
@@ -987,6 +1034,9 @@ export function buildCorrelatorFrame(f: Record<string, unknown>, imageSrc: strin
     disks: f.disks,
     // v2: the frame's performance-counter catalog when the capture carries it (else CPU/RAM/disk fallback).
     counters: f.counters,
+    // #134: per-GPU utilization / memory / power from the nearest nvidia-smi sample, when the capture has one;
+    // LBA-REQ-113 adds the driver-reported temperature and the dedicated memory total to each reading.
+    gpus: f.gpus,
     imageSrc,
   };
 }
@@ -998,11 +1048,26 @@ interface ActiveCapture {
   plane: ActiveCapturePlane;
   dir: string;
   recorder: ChildProcess;
+  /** Settles on the recorder's 'close' event (its stdout fully read), listened to from spawn, with how it ended. */
+  recorderClosed: Promise<RecorderExit>;
   recorderKind: 'frame-sequence' | 'gnome-video';
   ffmpegCommand: string;
   framePattern: string;
+  /** LBA-REQ-112: the most frames per second this capture may take (undefined for a desktop capture's interval). */
+  maxFps?: number;
   videoFile?: string;
+  /** LBA-REQ-109: the RAM ring that receives ffmpeg's PNG stream (frame-sequence recorders only). */
+  ring?: CaptureRing;
+  /** LBA-REQ-110: one frame per second from the ring, written as TDMS for review in Measurement Data Viewer. */
+  tdms?: CaptureTdmsSink;
+  /** LBA-REQ-116: tells the user and capture-status.json when the recorder exits or stops sending frames. */
+  frameSource: FrameSourceTracker;
+  /** LBA-REQ-117: times each frame by when ffmpeg grabbed it, when this ffmpeg lists grab times. */
+  frameStamper?: FrameGrabStamper;
+  /** LBA-REQ-117: why a frame-sequence capture times every frame by its arrival. */
+  arrivalClockReason?: string;
   sampler: ChildProcess;
+  gpuSampler: GpuSampler;
   status: vscode.StatusBarItem;
   startedAt: string;
 }
@@ -1024,12 +1089,20 @@ function writeCaptureSessionState(cap: ActiveCapture, state: ActiveCaptureState,
   }
 }
 
-async function startGnomeScreencast(videoTemplate: string, output: vscode.OutputChannel): Promise<{ recorder: ChildProcess; videoFile: string }> {
-  const recorder = spawn('gjs', ['-c', gnomeScreencastScript(), videoTemplate], {
+async function startGnomeScreencast(videoTemplate: string, output: vscode.OutputChannel, maxFps: number): Promise<{ recorder: ChildProcess; videoFile: string; closed: Promise<RecorderExit> }> {
+  const recorder = spawn('gjs', ['-c', gnomeScreencastScript(maxFps), videoTemplate], {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  recorder.stderr?.on('data', (data: Buffer) => output.append(data.toString()));
+  // The end of its stderr is kept for an exit during the capture (LBA-REQ-116), as ffmpeg's is.
+  let stderrTail = '';
+  recorder.stderr?.on('data', (data: Buffer) => {
+    const text = data.toString();
+    output.append(text);
+    stderrTail = (stderrTail + text).slice(-4000);
+  });
+  let markClosed: (exit: RecorderExit) => void = () => undefined;
+  const closed = new Promise<RecorderExit>((resolve) => { markClosed = resolve; });
   return new Promise((resolve, reject) => {
     let stdout = '';
     let settled = false;
@@ -1042,11 +1115,14 @@ async function startGnomeScreencast(videoTemplate: string, output: vscode.Output
         recorder.kill();
         reject(error);
       } else {
-        resolve({ recorder, videoFile: String(videoFile) });
+        resolve({ recorder, videoFile: String(videoFile), closed });
       }
     };
     recorder.on('error', (error) => finish(error));
-    recorder.on('close', (code) => finish(new Error(`GNOME Shell screencast exited before capture began (exit ${code})`)));
+    recorder.on('close', (code, signal) => {
+      markClosed({ code, signal, stderrTail });
+      finish(new Error(`GNOME Shell screencast exited before capture began (exit ${code})`));
+    });
     recorder.stdout?.on('data', (data: Buffer) => {
       stdout += data.toString();
       const match = /(?:^|\n)READY:([^\r\n]+)/.exec(stdout);
@@ -1058,8 +1134,25 @@ async function startGnomeScreencast(videoTemplate: string, output: vscode.Output
 function captureCfg<T>(key: string, dflt: T): T {
   return vscode.workspace.getConfiguration('labviewBenchmarkActor').get<T>(key, dflt);
 }
+function captureStorage(context: vscode.ExtensionContext): CaptureStorage {
+  return resolveCaptureStorage(captureCfg<unknown>('captureStorageRoot', ''), context.globalStorageUri.fsPath);
+}
 function capturesRoot(context: vscode.ExtensionContext): string {
-  return path.join(context.globalStorageUri.fsPath, 'captures');
+  return captureStorage(context).capturesDir;
+}
+/** LBA-REQ-108: check the capture storage before any capture process starts. Returns the captures folder, or
+ *  undefined after reporting why the capture cannot start there. */
+function preflightCapturesRoot(context: vscode.ExtensionContext, output: vscode.OutputChannel, label: string): string | undefined {
+  try {
+    const storage = captureStorage(context);
+    const check = preflightCaptureStorage(storage, captureCfg<unknown>('captureMinFreeGiB', DEFAULT_CAPTURE_MIN_FREE_GIB));
+    const free = check.freeBytes === null ? 'free space unknown' : `${(check.freeBytes / 1024 ** 3).toFixed(1)} GiB free`;
+    output.appendLine(`capture storage: ${storage.capturesDir} (${free}, minimum ${(check.minFreeBytes / 1024 ** 3).toFixed(1)} GiB)`);
+    return storage.capturesDir;
+  } catch (err) {
+    reportUiError(output, label, err);
+    return undefined;
+  }
 }
 function resolveLabview(): string | null {
   const configured = captureCfg<string>('labviewPath', '').trim();
@@ -1074,69 +1167,8 @@ function resolveLabview(): string | null {
 // under %LOCALAPPDATA%\lba -> `ffmpeg` on PATH. resolveFfmpegChecked returns null when NONE is a spawnable binary,
 // so the capture fails FAST with an actionable prompt instead of a raw `spawn ffmpeg ENOENT` mid-run (the v1.0.0
 // Marketplace complaint: a fresh install has no ffmpeg on PATH).
-export function ffmpegRunnable(cmd: string): boolean {
-  try {
-    // `-version` is a fast, side-effect-free probe. We only care that the binary SPAWNS (no ENOENT): a present
-    // ffmpeg exits 0, and even a mismatched build still spawns. spawnSync sets `.error` (does not throw) on ENOENT.
-    return !spawnSync(cmd, ['-version'], { windowsHide: true, timeout: 5000 }).error;
-  } catch {
-    return false;
-  }
-}
-
-function findWingetPackageFfmpeg(localAppData: string): string | null {
-  const packagesRoot = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
-  let packages;
-  try {
-    packages = readdirSync(packagesRoot, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  const findBelow = (directory: string, depth: number): string | null => {
-    if (depth > 3) return null;
-    let entries;
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch {
-      return null;
-    }
-    for (const entry of entries) {
-      const candidate = path.join(directory, entry.name);
-      if (entry.isFile() && entry.name.toLowerCase() === 'ffmpeg.exe' && ffmpegRunnable(candidate)) return candidate;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const found = findBelow(path.join(directory, entry.name), depth + 1);
-      if (found) return found;
-    }
-    return null;
-  };
-  for (const packageDir of packages) {
-    if (!packageDir.isDirectory() || !/^Gyan\.FFmpeg_/i.test(packageDir.name)) continue;
-    const found = findBelow(path.join(packagesRoot, packageDir.name), 0);
-    if (found) return found;
-  }
-  return null;
-}
-
 export function resolveFfmpegChecked(): string | null {
-  const configured = captureCfg<string>('ffmpegPath', '').trim();
-  if (configured) return ffmpegRunnable(configured) ? configured : null;
-  const localAppData = process.env.LOCALAPPDATA;
-  const staged = localAppData ? path.join(localAppData, 'lba', 'ffmpeg.exe') : '';
-  if (staged && existsSync(staged)) return staged;
-  if (ffmpegRunnable('ffmpeg')) return 'ffmpeg';
-  // A winget-installed ffmpeg (the "Install ffmpeg (winget)" button installs Gyan.FFmpeg) often symlinks ffmpeg.exe
-  // into %LOCALAPPDATA%\Microsoft\WinGet\Links and adds that dir to the USER PATH. The extension-host process can
-  // retain its pre-install PATH, and some WinGet installations omit the Links shim entirely; check both the shim and
-  // the Gyan package store directly so the capture works without a VS Code or terminal restart.
-  if (localAppData) {
-    const wingetLink = path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe');
-    if (existsSync(wingetLink) && ffmpegRunnable(wingetLink)) return wingetLink;
-    const wingetPackageFfmpeg = findWingetPackageFfmpeg(localAppData);
-    if (wingetPackageFfmpeg) return wingetPackageFfmpeg;
-  }
-  return null;
+  return resolveFfmpegCommand(captureCfg<string>('ffmpegPath', ''));
 }
 
 // When ffmpeg is missing, GUIDE the user (one-click winget, manual download, or point at an existing ffmpeg.exe)
@@ -1195,46 +1227,6 @@ async function promptInstallFfmpeg(output: vscode.OutputChannel): Promise<void> 
   output.appendLine('capture aborted: ffmpeg not found (prompted winget install / download / set-path).');
 }
 
-// PowerShell sampler: fast System.Diagnostics.PerformanceCounter reads (NextValue() is sub-ms, unlike the old
-// ~0.8 s CIM loop) frame-locked to ~100 ms. Emits CPU %, used RAM MB, disk % busy (kept for back-compat) AND
-// per-PHYSICAL-DISK write/read THROUGHPUT in MB/s (decimal, bytes/1e6) for every physical disk. A modest
-// sustained write (e.g. ~11 MB/s) registers on the throughput curve even though % Disk Time barely moves.
-export function samplerScript(outFile: string): string {
-  const out = outFile.replace(/'/g, "''");
-  return [
-    "$ErrorActionPreference='SilentlyContinue'",
-    `$out='${out}'`,
-    'function NewPC($cat,$ctr,$inst){ try { if ($inst) { New-Object System.Diagnostics.PerformanceCounter $cat,$ctr,$inst } else { New-Object System.Diagnostics.PerformanceCounter $cat,$ctr } } catch { $null } }',
-    '$totalMb=[math]::Round((Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize/1024,0)',
-    "$cpu=NewPC 'Processor' '% Processor Time' '_Total'",
-    "$avail=NewPC 'Memory' 'Available MBytes' $null",
-    "$dt=NewPC 'PhysicalDisk' '% Disk Time' '_Total'",
-    "$insts=@()",
-    "try { $insts=@((New-Object System.Diagnostics.PerformanceCounterCategory 'PhysicalDisk').GetInstanceNames() | Where-Object { $_ -ne '_Total' } | Sort-Object) } catch {}",
-    '$wc=@{}; $rc=@{}',
-    "foreach($i in $insts){ $wc[$i]=NewPC 'PhysicalDisk' 'Disk Write Bytes/sec' $i; $rc[$i]=NewPC 'PhysicalDisk' 'Disk Read Bytes/sec' $i }",
-    'foreach($x in @($cpu,$dt)+$wc.Values+$rc.Values){ if($x){ try{ [void]$x.NextValue() }catch{} } }',
-    'while ($true) {',
-    '  $t0=[DateTimeOffset]::UtcNow',
-    '  $c=if($cpu){[math]::Round($cpu.NextValue(),1)}else{0}',
-    '  $am=if($avail){$avail.NextValue()}else{0}',
-    '  $r=[math]::Round($totalMb-$am,1)',
-    '  $d=if($dt){[math]::Round($dt.NextValue(),1)}else{0}',
-    '  $ds=@()',
-    '  foreach($i in $insts){',
-    '    $w=if($wc[$i]){[math]::Round($wc[$i].NextValue()/1000000,3)}else{0}',
-    '    $rd=if($rc[$i]){[math]::Round($rc[$i].NextValue()/1000000,3)}else{0}',
-    '    $nm=$i.Replace(\'"\',\'\')',
-    '    $ds+=("{""name"":"""+$nm+""",""writeMBs"":"+$w+",""readMBs"":"+$rd+"}")',
-    '  }',
-    '  $ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
-    '  Add-Content -Path $out -Value ("{""ms"":"+$ms+",""cpuPct"":"+$c+",""ramMb"":"+$r+",""diskPct"":"+$d+",""disks"":["+($ds -join ",")+"]}")',
-    '  $el=([DateTimeOffset]::UtcNow-$t0).TotalMilliseconds',
-    '  $sl=100-$el; if($sl -gt 0){ Start-Sleep -Milliseconds ([int]$sl) }',
-    '}',
-  ].join('\n');
-}
-
 // Cross-platform mprr capture: run the mprr visual-ring launch-trend runner against a target VBox VM (SSH-trigger
 // xinit labview64 + capture over VBox-VNC), producing a real workload-trend@1. Unlike captureLaunchCommand (Windows
 // gdigrab of the host desktop), this works on a Linux/Wayland host because it captures the VM, not the host screen.
@@ -1254,7 +1246,9 @@ async function captureLaunchMprrCommand(context: vscode.ExtensionContext, output
   const vncPassword = captureCfg<string>('mprrVncPassword', '').trim();
   const iterations = captureCfg<number>('mprrIterations', 5);
   const targetVm = captureCfg<string>('mprrTargetVm', '').trim();
-  const dir = path.join(capturesRoot(context), `mprr-${Date.now()}`);
+  const mprrCapturesDir = preflightCapturesRoot(context, output, 'Capture LabVIEW Launch (mprr)');
+  if (!mprrCapturesDir) return;
+  const dir = path.join(mprrCapturesDir, `mprr-${Date.now()}`);
   try {
     mkdirSync(dir, { recursive: true });
   } catch (err) {
@@ -1308,22 +1302,63 @@ async function captureLaunchMprrCommand(context: vscode.ExtensionContext, output
   );
 }
 
+/** Set while a Capture command is starting, before activeCapture is set, so a second one cannot start beside it. */
+let captureStarting = false;
+/**
+ * Set when Stop is asked for while a capture is starting (its recorder may already be recording): the capture is
+ * stopped as soon as it is handed over, and a start that fails has nothing left to stop.
+ */
+let captureStopRequested = false;
+/**
+ * Set while Stop finalizes a capture, after activeCapture is cleared, so a new capture cannot compete with its
+ * recorder, ring and TDMS worker for RAM and the drive, and a repeated Stop does not finalize it twice.
+ */
+let captureFinalizing = false;
+
 async function captureLaunchCommand(context: vscode.ExtensionContext, output: vscode.OutputChannel, workload: CaptureWorkload = 'labview-launch'): Promise<void> {
-  if (activeCapture) {
+  if (captureFinalizing) {
+    void vscode.window.showWarningMessage('The last LabVIEW capture is still stopping. Capture again once it has stopped.');
+    return;
+  }
+  if (activeCapture || captureStarting) {
     void vscode.window.showWarningMessage('A LabVIEW capture is already running. Stop it first.');
     return;
   }
+  captureStarting = true;
+  captureStopRequested = false;
+  try {
+    await startCaptureLaunch(context, output, workload);
+  } finally {
+    captureStarting = false;
+  }
+  const stopNow = captureStopRequested;
+  captureStopRequested = false;
+  if (stopNow && activeCapture) {
+    output.appendLine('capture: Stop was asked for while the capture was starting; stopping it now');
+    await stopCaptureCommand(context, output);
+  }
+}
+
+async function startCaptureLaunch(context: vscode.ExtensionContext, output: vscode.OutputChannel, workload: CaptureWorkload): Promise<void> {
   const desktop = workload === 'desktop-capture';
   if (desktop && process.platform !== 'win32') {
     void vscode.window.showErrorMessage('Standalone desktop capture currently requires Windows.');
     return;
   }
   let frameIntervalSeconds: number | undefined;
+  let maxFps: number | undefined;
   if (desktop) {
     try {
       frameIntervalSeconds = desktopCaptureInterval(captureCfg<unknown>('desktopCaptureIntervalSeconds', 60));
     } catch (error) {
       reportUiError(output, 'Capture Desktop', error);
+      return;
+    }
+  } else {
+    try {
+      maxFps = captureMaxFps(captureCfg<unknown>('captureMaxFps', DEFAULT_CAPTURE_MAX_FPS));
+    } catch (error) {
+      reportUiError(output, 'Capture LabVIEW Launch', error);
       return;
     }
   }
@@ -1337,6 +1372,24 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
       void vscode.commands.executeCommand('labviewBenchmarkActor.captureLaunchMprr');
     }
     return;
+  }
+  const label = desktop ? 'Capture Desktop' : 'Capture LabVIEW Launch';
+  const capturesDir = preflightCapturesRoot(context, output, label);
+  if (!capturesDir) return;
+  const sessionType = String(process.env.XDG_SESSION_TYPE || '').trim().toLowerCase();
+  const waylandCapture = process.platform === 'linux' && sessionType === 'wayland';
+  // LBA-REQ-109: frames stream through a RAM ring first; refuse before launching anything if RAM cannot hold it.
+  // LBA-REQ-110: TDMS (on by default) also needs RAM for the worker's decoded frame.
+  let ringBytes = 0;
+  const tdmsOn = !waylandCapture && captureCfg<unknown>('captureTdms', true) !== false;
+  if (!waylandCapture) {
+    try {
+      ringBytes = captureRingBytes(captureCfg<unknown>('captureRingMiB', DEFAULT_CAPTURE_RING_MIB));
+      admitCaptureRing(ringBytes, freemem(), tdmsOn ? TDMS_RAM_RESERVE_BYTES : 0);
+    } catch (error) {
+      reportUiError(output, label, error);
+      return;
+    }
   }
   const labview = desktop ? null : resolveLabview();
   if (!desktop && !labview) {
@@ -1372,8 +1425,6 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
     await promptInstallFfmpeg(output);
     return;
   }
-  const sessionType = String(process.env.XDG_SESSION_TYPE || '').trim().toLowerCase();
-  const waylandCapture = process.platform === 'linux' && sessionType === 'wayland';
   let x11VideoSize: string | undefined;
   if (process.platform === 'linux' && !waylandCapture) {
     let x11Display: string;
@@ -1400,7 +1451,7 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
     }
   }
   const runId = newCaptureRunId();
-  const dir = path.join(capturesRoot(context), `run-${runId}`);
+  const dir = path.join(capturesDir, `run-${runId}`);
   const framePattern = path.join(dir, 'frame-%05d.png');
   try {
     mkdirSync(dir, { recursive: true });
@@ -1409,44 +1460,154 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
     return;
   }
   let ffmpegArgs: string[] = [];
+  let passthrough: string[] = [];
+  // LBA-REQ-117: an ffmpeg that lists each frame's grab time as the frame passes times the frames by it.
+  let grabTimes = false;
+  let metadataHelp = '';
   if (!waylandCapture) {
     try {
-      ffmpegArgs = ffmpegCaptureArgsForPlatform(process.platform, framePattern, process.env, x11VideoSize, frameIntervalSeconds);
+      passthrough = ffmpegPassthroughArgs(ffmpegVersionText(ffmpeg));
+      metadataHelp = ffmpegMetadataFilterHelpText(ffmpeg);
+      grabTimes = ffmpegFrameGrabTimesSupported(metadataHelp);
+      ffmpegArgs = ffmpegPipeCaptureArgsForPlatform(process.platform, process.env, x11VideoSize, frameIntervalSeconds, maxFps, passthrough, grabTimes);
     } catch (error) {
       reportUiError(output, 'Capture LabVIEW Launch (ffmpeg arguments)', error);
       return;
     }
   }
-  // Handoff beacon: mark the capture in flight so the agent's poll knows one is running (LBA-REQ-055).
-  const startedAt = new Date().toISOString();
-  void writeCaptureStatusBeacon(context.extensionUri, dir, (b) => b.buildCapturingStatus({ runDir: dir, startedAt }), output);
+  // An ffmpeg that prints nothing has not said it cannot: a first start can outlast the 5 s probe while it is scanned.
+  const arrivalClockReason = waylandCapture || grabTimes
+    ? undefined
+    : metadataHelp.trim() === ''
+      ? 'ffmpeg did not say whether it can list the time it grabs each frame (-hide_banner -h filter=metadata printed nothing within 5 s)'
+      : 'this ffmpeg cannot list the time it grabs each frame (its metadata filter has no direct option, which ffmpeg 4.3 added)';
   const resourcesFile = path.join(dir, 'resources.jsonl');
   const captureMetadata = captureMetadataForPlatform(process.platform, sessionType);
   captureMetadata.workload = workload;
   if (frameIntervalSeconds !== undefined) captureMetadata.frameIntervalSeconds = frameIntervalSeconds;
+  if (maxFps !== undefined) captureMetadata.framesPerSecond = maxFps;
   writeFileSync(
     path.join(dir, 'capture-meta.json'),
     `${JSON.stringify(captureMetadata, null, 2)}\n`,
   );
+  // Handoff beacon: mark the capture in flight so the agent's poll knows one is running (LBA-REQ-055).
+  const startedAt = new Date().toISOString();
+  const capturingBeacon = writeCaptureStatusBeacon(context.extensionUri, dir, (b) => b.buildCapturingStatus({ runDir: dir, startedAt }), output);
+  // LBA-REQ-116: ffmpeg's frames are counted as they arrive, against a stall threshold of ten frame periods (one frame
+  // period is 1 / the maximum frame rate, or the desktop interval), at least 5 s. The GNOME recorder's frames are taken
+  // from its video at Stop, so only its exit is watched.
+  const framePeriodSeconds = desktop ? frameIntervalSeconds ?? 60 : 1 / (maxFps ?? DEFAULT_CAPTURE_MAX_FPS);
+  const frameSource = trackFrameSource(
+    context.extensionUri,
+    dir,
+    startedAt,
+    capturingBeacon,
+    waylandCapture ? null : frameSourceStallMs(framePeriodSeconds),
+    waylandCapture ? 'the GNOME Shell recorder' : 'ffmpeg',
+    output
+  );
 
   // 1) Capture the operator-visible desktop: direct ffmpeg on Windows/Xorg, GNOME Shell recorder on Wayland.
   let recorder: ChildProcess;
+  let recorderClosed: Promise<RecorderExit>;
   let recorderKind: ActiveCapture['recorderKind'] = 'frame-sequence';
   let videoFile: string | undefined;
+  let ring: CaptureRing | undefined;
+  let tdms: CaptureTdmsSink | undefined;
+  let frameStamper: FrameGrabStamper | undefined;
+  // A capture that fails to start finishes its TDMS worker and replaces its capturing beacon with a failed one: the
+  // agent's poll must not wait on a capture that never started.
+  const failStart = async (step: string, err: unknown): Promise<void> => {
+    frameStamper?.close();
+    if (tdms) await finishCaptureTdms(tdms, output);
+    const message = err instanceof Error ? err.message : String(err);
+    await frameSource.written();
+    await writeCaptureStatusBeacon(context.extensionUri, dir, (b) => b.buildFailedStatus({ runDir: dir, startedAt, stoppedAt: new Date().toISOString(), error: message }), output);
+    reportUiError(output, `Capture LabVIEW Launch (${step})`, err);
+  };
   try {
     if (waylandCapture) {
-      const started = await startGnomeScreencast(path.join(dir, 'visible-desktop'), output);
+      const started = await startGnomeScreencast(path.join(dir, 'visible-desktop'), output, maxFps ?? DEFAULT_CAPTURE_MAX_FPS);
       recorder = started.recorder;
+      recorderClosed = started.closed;
       recorderKind = 'gnome-video';
       videoFile = started.videoFile;
       output.appendLine(`Wayland session detected; recording the operator-visible desktop through GNOME Shell -> ${videoFile}`);
     } else {
-      recorder = spawn(ffmpeg, ffmpegArgs, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+      if (tdmsOn) {
+        try {
+          tdms = new CaptureTdmsSink(dir, {
+            minFreeBytes: captureMinFreeBytes(captureCfg<unknown>('captureMinFreeGiB', DEFAULT_CAPTURE_MIN_FREE_GIB)),
+            onStop: (error) => {
+              output.appendLine(`TDMS: stopped: ${error.message}`);
+              void vscode.window.showWarningMessage(`TDMS stopped: ${error.message}. The PNG capture goes on.`);
+            },
+            backlog: () => ring?.backlogFraction() ?? 0,
+          });
+        } catch (error) {
+          // TDMS is a copy for review: a worker that cannot start leaves the PNG capture as it is.
+          const message = error instanceof Error ? error.message : String(error);
+          output.appendLine(`TDMS: could not start: ${message}`);
+          void vscode.window.showWarningMessage(`TDMS could not start: ${message}. The PNG capture goes on.`);
+        }
+      }
+      const tdmsSink = tdms;
+      // LBA-REQ-117: each frame is timed by the grab time ffmpeg lists in the run folder, or by its arrival from the
+      // first grab time that cannot be trusted.
+      const stamper = grabTimes
+        ? new FrameGrabStamper(new FrameGrabTimesReader(path.join(dir, FRAME_GRAB_TIMES_FILE)), {
+          maxAgeMs: frameGrabMaxAgeMs(framePeriodSeconds),
+          onFallback: (state) => output.appendLine(frameClockFallbackLine(state)),
+        })
+        : undefined;
+      frameStamper = stamper;
+      const frameRing = new CaptureRing(dir, ringBytes, {
+        onError: (error) => {
+          output.appendLine(`capture ring: ${error.message}`);
+          void vscode.window.showErrorMessage(`Capture frames are not reaching ${dir}: ${error.message}. Stop the capture and check the drive.`);
+        },
+        ...(tdmsSink
+          ? { onFrameWritten: (packet, bytes, stream) => tdmsSink.offer(packet, bytes, stream), onBacklogChange: () => tdmsSink.updateBacklog() }
+          : {}),
+        ...(stamper ? { frameTime: (frameIndex, arrivalEpochMs) => stamper.frameTime(frameIndex, arrivalEpochMs) } : {}),
+      });
+      ring = frameRing;
+      // ffmpeg runs in the run folder, where it writes FRAME_GRAB_TIMES_FILE (LBA-REQ-117); resolveFfmpegCommand has
+      // already made a configured path absolute.
+      const ffmpegProcess = spawn(ffmpeg, ffmpegArgs, { cwd: dir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      recorder = ffmpegProcess;
+      // An ffmpeg that already stopped reading fails the quit request with EPIPE, an 'error' on the stream, not a throw.
+      ffmpegProcess.stdin?.on('error', (error) => output.appendLine(`ffmpeg could not be asked to quit (${error.message}); Stop waits for it to close.`));
+      ffmpegProcess.stdout?.on('data', (chunk: Buffer) => {
+        frameRing.write(chunk);
+        frameSource.watch.frames(frameRing.stats().framesReceived);
+      });
+      // Read stderr so ffmpeg never blocks on a full pipe; keep the end for an unexpected exit (LBA-REQ-116).
+      let stderrTail = '';
+      ffmpegProcess.stderr?.on('data', (data: Buffer) => { stderrTail = (stderrTail + data.toString()).slice(-4000); });
+      recorderClosed = new Promise<RecorderExit>((resolve) => {
+        ffmpegProcess.on('close', (code, signal) => resolve({ code, signal, stderrTail }));
+      });
+      // An ffmpeg that cannot start emits 'error' instead of throwing: wait for 'spawn', so that failure ends here too.
+      await new Promise<void>((resolve, reject) => {
+        const started = (): void => {
+          ffmpegProcess.off('error', failed);
+          resolve();
+        };
+        const failed = (error: Error): void => {
+          ffmpegProcess.off('spawn', started);
+          reject(new Error(`ffmpeg failed to start (${error.message}). Install ffmpeg or set labviewBenchmarkActor.ffmpegPath.`));
+        };
+        ffmpegProcess.once('spawn', started);
+        ffmpegProcess.once('error', failed);
+      });
     }
   } catch (err) {
-    reportUiError(output, 'Capture LabVIEW Launch (screen recorder)', err);
+    await failStart('screen recorder', err);
     return;
   }
+  // LBA-REQ-116: an exit before Stop stops the frame source; at Stop or after a failed start the watch is stopped first.
+  void recorderClosed.then((exit) => frameSource.watch.recorderExited(exit));
   recorder.on('error', (e) => {
     output.appendLine(`ffmpeg error: ${e.message}. Set "labviewBenchmarkActor.ffmpegPath" to ffmpeg.exe.`);
     void vscode.window.showErrorMessage(
@@ -1454,52 +1615,116 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
     );
   });
 
-  // 2) CPU/RAM/disk sampler.
-  const sampler = process.platform === 'linux'
-    ? spawn('bash', ['-c', linuxSamplerScript(resourcesFile)], { stdio: 'ignore' })
-    : spawn(
-      'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', samplerScript(resourcesFile)],
-      { windowsHide: true, stdio: 'ignore' }
-    );
+  // The recorder, ring and TDMS worker are running, and Stop reaches them only once the capture is handed over below:
+  // until then, a step that throws stops what has started and fails the start.
+  let sampler: ChildProcess | undefined;
+  let gpuSampler: GpuSampler | undefined;
+  let status: vscode.StatusBarItem | undefined;
+  let captureOwner: ActiveCapture;
+  try {
+    // 2) CPU/RAM/disk sampler.
+    const samplerCommand = resourceSamplerCommand(process.platform, resourcesFile);
+    const samplerProcess = spawn(samplerCommand.command, samplerCommand.args,
+      samplerCommand.windowsHide ? { windowsHide: true, stdio: 'ignore' } : { stdio: 'ignore' });
+    sampler = samplerProcess;
+    // Like ffmpeg, a sampler that cannot start (no powershell or bash) emits 'error' instead of throwing: wait for
+    // 'spawn', so that failure fails the start; a later error is logged.
+    await new Promise<void>((resolve, reject) => {
+      let started = false;
+      samplerProcess.once('spawn', () => {
+        started = true;
+        resolve();
+      });
+      samplerProcess.on('error', (error) => {
+        if (started) output.appendLine(`resource sampler error: ${error.message}`);
+        else reject(new Error(`the CPU/RAM/disk sampler (${samplerCommand.command}) failed to start (${error.message})`));
+      });
+    });
 
-  // 3) launch LabVIEW itself.
-  if (labview) {
-    try {
-      spawn(labview, [], { detached: true, stdio: 'ignore' }).unref();
-    } catch (err) {
-      output.appendLine(`LabVIEW launch error: ${err instanceof Error ? err.message : String(err)}`);
+    // 2b) GPU sampler: one-shot nvidia-smi per sample at the same cadence, stamped by nvidia-smi's own timestamp
+    // on the same epoch-ms axis; no nvidia-smi => gpu.json says why (never zeros).
+    gpuSampler = startGpuSampler({ dir, run: nvidiaSmiRunner() });
+    // A gpu.json that cannot be written at start rejects `ready` long before Stop awaits it: say so now. Stop reports it
+    // again, as gpu.json not finished.
+    gpuSampler.ready.catch((error: unknown) => output.appendLine(
+      `GPU series: gpu.json could not be written (${error instanceof Error ? error.message : String(error)}); the capture goes on without GPU samples`));
+
+    // 3) launch LabVIEW itself.
+    if (labview) {
+      try {
+        // A file that cannot be run (EACCES) is reported as an 'error' after spawn returns, not as a throw.
+        const labviewProcess = spawn(labview, [], { detached: true, stdio: 'ignore' });
+        labviewProcess.on('error', (error) => output.appendLine(`LabVIEW launch error: ${error.message}`));
+        labviewProcess.unref();
+      } catch (err) {
+        output.appendLine(`LabVIEW launch error: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
+
+    status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
+    status.text = desktop ? '$(debug-stop) Stop Desktop Capture' : '$(debug-stop) Stop LabVIEW Capture';
+    status.tooltip = 'Stop the LabVIEW-launch capture and open the frame correlator';
+    status.command = 'labviewBenchmarkActor.stopCapture';
+    status.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+    status.show();
+
+    captureOwner = {
+      runId,
+      workload,
+      source: String(captureMetadata.source),
+      plane: process.platform === 'win32' ? 'WIN' : 'LINUX',
+      dir,
+      recorder,
+      recorderClosed,
+      recorderKind,
+      ffmpegCommand: ffmpeg,
+      framePattern,
+      maxFps,
+      videoFile,
+      ring,
+      tdms,
+      frameSource,
+      frameStamper,
+      arrivalClockReason,
+      sampler,
+      gpuSampler,
+      status,
+      startedAt
+    };
+    activeCapture = captureOwner;
+  } catch (err) {
+    // Each step is tried on its own; the recorder stops first, so the ring and TDMS worker are finished with every
+    // frame it sent. The recorder's exit is then not one of the frame source's.
+    frameSource.watch.stop();
+    status?.dispose();
+    try {
+      sampler?.kill();
+    } catch {
+      /* ignore */
+    }
+    await gpuSampler?.stop().catch(() => undefined);
+    try {
+      if (recorderKind === 'gnome-video') recorder.kill('SIGINT');
+      else recorder.stdin?.write('q\n');
+    } catch {
+      /* stopRecorder kills it */
+    }
+    await stopRecorder(recorder, recorderClosed).catch(() => undefined);
+    await ring?.finish().catch((error: unknown) => output.appendLine(`capture ring: ${error instanceof Error ? error.message : String(error)}`));
+    await failStart('capture start', err);
+    return;
   }
-
-  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
-  status.text = desktop ? '$(debug-stop) Stop Desktop Capture' : '$(debug-stop) Stop LabVIEW Capture';
-  status.tooltip = 'Stop the LabVIEW-launch capture and open the frame correlator';
-  status.command = 'labviewBenchmarkActor.stopCapture';
-  status.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-  status.show();
-
-  const captureOwner: ActiveCapture = {
-    runId,
-    workload,
-    source: String(captureMetadata.source),
-    plane: process.platform === 'win32' ? 'WIN' : 'LINUX',
-    dir,
-    recorder,
-    recorderKind,
-    ffmpegCommand: ffmpeg,
-    framePattern,
-    videoFile,
-    sampler,
-    status,
-    startedAt
-  };
-  activeCapture = captureOwner;
   writeCaptureSessionState(captureOwner, 'capturing', undefined, output);
-  output.appendLine(`capture started: ${dir} (${captureOwner.source} 12fps + CPU/RAM/disk; LabVIEW launching)`);
+  frameSource.watch.start();
+  const rate = desktop ? `one frame every ${frameIntervalSeconds} s` : `up to ${maxFps} fps`;
+  output.appendLine(`capture started: ${dir} (${captureOwner.source} ${rate}${passthrough.length > 0 ? `, ${passthrough.join(' ')}` : ''} + CPU/RAM/disk; ${desktop ? 'desktop' : 'LabVIEW launching'})${ring ? ` through a ${ringBytes / 1024 ** 2} MiB RAM ring` : ''}`);
+  if (frameStamper?.state().clock === 'recorder') output.appendLine(`frame times: when ffmpeg grabbed each frame, as it lists them in ${path.join(dir, FRAME_GRAB_TIMES_FILE)} (LBA-REQ-117)`);
+  else if (arrivalClockReason) output.appendLine(`frame times: when each frame arrives, because ${arrivalClockReason} (LBA-REQ-117)`);
+  // A Stop asked for while starting stops it next (captureLaunchCommand): there is nothing to offer a Stop for.
+  if (captureStopRequested) return;
   void vscode.window
     .showInformationMessage(
-      desktop ? `Recording the desktop every ${frameIntervalSeconds} seconds.` : 'Capturing the visible LabVIEW launch at 12 fps. Interact with LabVIEW to create benchmark variations, then click "Stop LabVIEW Capture" in the status bar.',
+      desktop ? `Recording the desktop every ${frameIntervalSeconds} seconds.` : `Capturing the visible LabVIEW launch at up to ${maxFps} fps, as many frames as this computer takes in. Interact with LabVIEW to create benchmark variations, then click "Stop LabVIEW Capture" in the status bar.`,
       'Stop now'
     )
     .then((a) => {
@@ -1510,59 +1735,97 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
 async function stopCaptureCommand(context: vscode.ExtensionContext, output: vscode.OutputChannel): Promise<void> {
   const cap = activeCapture;
   if (!cap) {
-    void vscode.window.showInformationMessage('No LabVIEW capture is running.');
+    if (captureStarting) {
+      captureStopRequested = true;
+      void vscode.window.showInformationMessage('The LabVIEW capture is still starting. It stops as soon as it has started.');
+      return;
+    }
+    void vscode.window.showInformationMessage(captureFinalizing ? 'The LabVIEW capture is already stopping.' : 'No LabVIEW capture is running.');
     return;
   }
-  writeCaptureSessionState(cap, 'finalizing', undefined, output);
   activeCapture = undefined;
+  captureFinalizing = true;
+  try {
+    await finalizeCapture(context, output, cap);
+  } finally {
+    captureFinalizing = false;
+  }
+}
+
+async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.OutputChannel, cap: ActiveCapture): Promise<void> {
+  // LBA-REQ-116: from here the recorder ends because Stop asked. One that exited before was reported then, and Stop
+  // keeps the frames it sent instead of failing for that exit.
+  const exitedBeforeStop = cap.frameSource.watch.state === 'stopped';
+  cap.frameSource.watch.stop();
+  writeCaptureSessionState(cap, 'finalizing', undefined, output);
   cap.status.dispose();
   try {
     cap.sampler.kill();
   } catch {
     /* ignore */
   }
-  // Finalize the active recorder before assembling its frames.
+  // A GPU series that cannot be finished is a warning: the recorder, ring and TDMS worker are still stopped below, as
+  // Stop has already let go of the capture.
+  try {
+    const gpuHeader = await cap.gpuSampler.stop();
+    output.appendLine(`GPU series: ${JSON.stringify({ available: gpuHeader.available, reason: gpuHeader.reason, gpus: gpuHeader.gpus, sampleCount: gpuHeader.sampleCount, queryFallback: gpuHeader.queryFallback })}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    output.appendLine(`GPU series: gpu.json could not be finished (${message}); the capture stops without it`);
+    void vscode.window.showWarningMessage(`The GPU series (gpu.json) could not be finished: ${message}. The capture stops without it.`);
+  }
+  // Finalize the active recorder before assembling its frames: the ring is finished only after the recorder has
+  // closed, so every frame it wrote to its stdout is in the ring (LBA-REQ-109).
   try {
     if (cap.recorderKind === 'gnome-video') cap.recorder.kill('SIGINT');
     else cap.recorder.stdin?.write('q\n');
   } catch {
-    /* fall through to kill */
+    /* stopRecorder kills it */
   }
-  await new Promise<void>((resolve) => {
-    let done = false;
-    const finish = (): void => {
-      if (!done) {
-        done = true;
-        resolve();
-      }
-    };
-    cap.recorder.on('close', finish);
-    setTimeout(() => {
-      try {
-        cap.recorder.kill();
-      } catch {
-        /* ignore */
-      }
-      finish();
-    }, 4000);
-  });
+  let recorderStopFailure: unknown;
+  try {
+    const outcome = await stopRecorder(cap.recorder, cap.recorderClosed);
+    const ffmpegRecorder = cap.recorderKind === 'frame-sequence';
+    recorderStopFailure = exitedBeforeStop ? undefined : recorderExitFailure(ffmpegRecorder ? 'ffmpeg' : 'the GNOME Shell recorder', await cap.recorderClosed, outcome, ffmpegRecorder);
+  } catch (error) {
+    recorderStopFailure = error;
+  }
+  // The frame source's last capturing beacon is written before the stopped or failed one.
+  await cap.frameSource.written();
   if (cap.recorderKind === 'gnome-video') {
     try {
+      if (recorderStopFailure !== undefined) throw recorderStopFailure;
       if (!cap.videoFile || !existsSync(cap.videoFile)) throw new Error('GNOME Shell did not produce a visible-desktop recording');
-      await execFileAsync(cap.ffmpegCommand, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-i', cap.videoFile, '-vf', 'fps=12', cap.framePattern], {
-        timeout: 120000,
-        windowsHide: true,
-      });
+      // LBA-REQ-112: GNOME records a video at the maximum rounded up. Stop keeps at most one of its frames in each
+      // 1/maximum, with no copy added, and times each frame kept by its own timestamp in the recording.
+      const waylandFps = cap.maxFps ?? DEFAULT_CAPTURE_MAX_FPS;
+      const passthrough = ffmpegPassthroughArgs(ffmpegVersionText(cap.ffmpegCommand));
+      const timesFile = path.join(cap.dir, WAYLAND_FRAME_TIMES_FILE);
+      let frameTimes: number[];
+      try {
+        await execFileAsync(cap.ffmpegCommand, waylandFrameExtractionArgs(cap.videoFile, cap.framePattern, waylandFps, passthrough), {
+          cwd: cap.dir,
+          timeout: 120000,
+          windowsHide: true,
+        });
+        frameTimes = waylandFrameTimes(readFileSync(timesFile, 'utf8'));
+      } finally {
+        rmSync(timesFile, { force: true });
+      }
+      const frames = frameFilesInSequence(readdirSync(cap.dir));
+      if (frames.length !== frameTimes.length) {
+        throw new Error(`ffmpeg took ${frames.length} frame(s) from the GNOME recording but timed ${frameTimes.length}`);
+      }
       const startSeconds = Date.parse(cap.startedAt) / 1000;
-      readdirSync(cap.dir).filter((name) => /^frame-\d+\.png$/.test(name)).sort().forEach((name, index) => {
-        const timestamp = startSeconds + index / 12;
+      frames.forEach((name, index) => {
+        const timestamp = startSeconds + frameTimes[index];
         utimesSync(path.join(cap.dir, name), timestamp, timestamp);
       });
     } catch (error) {
       const stoppedAt = new Date().toISOString();
       const message = error instanceof Error ? error.message : String(error);
       writeCaptureSessionState(cap, 'failed', stoppedAt, output);
-      await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message }), output);
+      await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message, frameSource: cap.frameSource.watch.status() }), output);
       reportUiError(output, 'Finalize visible Wayland capture', error);
       return;
     }
@@ -1570,66 +1833,99 @@ async function stopCaptureCommand(context: vscode.ExtensionContext, output: vsco
 
   const stoppedAt = new Date().toISOString();
   try {
+    let ringFailure: unknown;
+    if (cap.ring) {
+      try {
+        const ring = await cap.ring.finish().finally(() => (cap.tdms ? finishCaptureTdms(cap.tdms, output) : undefined));
+        const mib = (bytes: number): string => (bytes / 1024 ** 2).toFixed(1);
+        output.appendLine(
+          `capture ring: ${ring.framesWritten} of ${ring.framesReceived} frame(s) written, ${ring.framesDeferred} deferred (ring full); `
+          + `peak ${mib(ring.peakUsedBytes)} of ${mib(ring.ringBytes)} MiB; drain ${ring.drainMBps ?? 0} MB/s, slowest frame ${ring.maxFrameWriteMs} ms`,
+        );
+      } catch (error) {
+        ringFailure = error;
+      }
+    }
+    recordFrameClock(cap, output);
+    // The frames that did arrive are on the drive; a recorder that failed or never closed still fails the stop,
+    // and names its own cause beside a ring failure it may have caused.
+    const failures = [recorderStopFailure, ringFailure].filter((failure) => failure !== undefined);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new Error(failures.map((failure) => (failure instanceof Error ? failure.message : String(failure))).join('; '));
     const record = await assembleCapture(context, cap.dir);
     // Handoff beacon FIRST: the rich stop status (which resolves the agent's await poll) also tells us the
     // peak-write frame, so the correlator opens THERE -- the human + agent land on the evidence, not frame 0.
     const samples = readResourceSamples(cap.dir);
-    const status = await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildCaptureStatus(record, samples, { runDir: cap.dir, startedAt: cap.startedAt, stoppedAt }), output);
+    const status = await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildCaptureStatus(record, samples, { runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, frameSource: cap.frameSource.watch.status() }), output);
     writeCaptureSessionState(cap, 'stopped', stoppedAt, output);
     const peakIndex = peakFrameIndexOf(status);
     await openCorrelatorForCapture(context, output, cap.dir, record, peakIndex);
-    output.appendLine(`capture stopped: ${record.frameCount} frames -> correlator @ frame ${peakIndex + 1} (peak write; beacon written)`);
+    const achieved = achievedFramesPerSecond(record.frames.map((frame) => Number(frame.tMs)));
+    const rate = `${achieved === null ? 'rate unknown' : `${achieved.toFixed(2)} fps achieved`}${cap.maxFps === undefined ? '' : ` (maximum ${cap.maxFps} fps)`}`;
+    output.appendLine(`capture stopped: ${record.frameCount} frames, ${rate} -> correlator @ frame ${peakIndex + 1} (peak write; beacon written)`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     writeCaptureSessionState(cap, 'failed', stoppedAt, output);
-    await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message }), output);
+    await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message, frameSource: cap.frameSource.watch.status() }), output);
     reportUiError(output, 'Assemble LabVIEW capture', err);
   }
 }
 
-async function assembleCapture(context: vscode.ExtensionContext, dir: string): Promise<LaunchCaptureRecord> {
-  const builder = await loadCaptureBuilder(context.extensionUri);
-  return assembleCaptureFromDir(dir, builder);
+/** LBA-REQ-117: the Output line for a capture whose frames are timed by their arrival from `state.frame` on. */
+function frameClockFallbackLine(state: FrameClockState): string {
+  return `frame times: from frame ${state.frame} on, each frame is timed by its arrival instead of by when ffmpeg grabbed it, because ${state.reason} (LBA-REQ-117)`;
 }
 
-// Assemble the captured PNG frames + resource samples in `dir` into a launch-capture@1 record (mprr dual-packet)
-// and write capture.json. Split out from the cleanroom-gated ffmpeg CAPTURE that PRODUCES the frames, so this
-// pure file-assembly around the unit-tested builder is itself directly unit-testable with fixture frames.
-export function assembleCaptureFromDir(dir: string, builder: CaptureBuilder): LaunchCaptureRecord {
-  const frameFiles = readdirSync(dir)
-    .filter((f) => /^frame-\d+\.png$/.test(f))
-    .sort();
-  if (frameFiles.length === 0) {
-    throw new Error('no frames were captured (is ffmpeg installed + did the capture run long enough?)');
+/**
+ * LBA-REQ-117: once every frame has arrived, records in capture-meta.json, which assembly copies into capture.json's
+ * `meta`, what the frame times are (see CaptureFrameClock) and, for arrival times, why and from which frame.
+ */
+function recordFrameClock(cap: ActiveCapture, output: vscode.OutputChannel): void {
+  cap.frameStamper?.close();
+  let clock: Pick<CaptureMetadata, 'frameClock' | 'frameClockReason' | 'frameClockFallbackFrame'>;
+  const state = cap.frameStamper?.state();
+  if (cap.recorderKind === 'gnome-video') clock = { frameClock: 'recording' };
+  else if (state === undefined) clock = { frameClock: 'arrival', frameClockReason: cap.arrivalClockReason };
+  else if (state.clock === 'recorder') clock = { frameClock: 'recorder' };
+  else clock = { frameClock: 'arrival', frameClockReason: state.reason, frameClockFallbackFrame: state.frame };
+  const metaFile = path.join(cap.dir, 'capture-meta.json');
+  try {
+    const meta = JSON.parse(readFileSync(metaFile, 'utf8')) as Record<string, unknown>;
+    writeFileSync(metaFile, `${JSON.stringify({ ...meta, ...clock }, null, 2)}\n`);
+  } catch (error) {
+    output.appendLine(`frame times: capture-meta.json could not record them as ${clock.frameClock} (${error instanceof Error ? error.message : String(error)})`);
   }
-  // Align each frame to REAL wall-clock via its PNG mtime (when ffmpeg wrote it), NOT startMs + i/fps -- that
-  // removes ffmpeg's startup lag so every frame takes its true nearest CPU/RAM/disk sample. The mtime and the
-  // PowerShell sampler's UnixTimeMilliseconds share the one Windows clock, so they compare directly.
-  const frames = frameFiles.map((image, i) => {
-    const st = statSync(path.join(dir, image));
-    return { index: i, imageFile: image, imageBytes: st.size, ms: st.mtimeMs };
-  });
-  const firstFrameMs = frames[0].ms;
-  const resourceSamples = readResourceSamples(dir);
-  let meta = captureMetadataForPlatform('win32');
-  const metaFile = path.join(dir, 'capture-meta.json');
-  if (existsSync(metaFile)) {
-    const parsed = JSON.parse(readFileSync(metaFile, 'utf8')) as Partial<typeof meta>;
-    if ((parsed.workload === 'labview-launch' || parsed.workload === 'desktop-capture')
-      && ['WIN', 'LINUX'].includes(String(parsed.plane))
-      && ['ffmpeg-gdigrab', 'ffmpeg-x11grab', 'gnome-shell-screencast'].includes(String(parsed.source))) {
-      meta = parsed as typeof meta;
+}
+
+/** LBA-REQ-110: finish the capture's TDMS series and tell the reviewer where to open each stream's series (LBA-REQ-111). */
+async function finishCaptureTdms(sink: CaptureTdmsSink, output: vscode.OutputChannel): Promise<void> {
+  const tdms = await sink.finish();
+  const mib = (tdms.bytesWritten / 1024 ** 2).toFixed(1);
+  output.appendLine(
+    `TDMS: ${tdms.framesWritten} frame(s) (one per second per stream), ${tdms.streams.length} stream(s), ${tdms.splits} split(s), ${mib} MiB in ${tdms.dir}; `
+    + `${tdms.framesSkippedBusy} skipped while the writer was busy, ${tdms.framesSkippedBacklog} while PNG frames waited for the drive, `
+    + `${tdms.framesSkippedRam} to stay within its RAM`
+    + (tdms.stopped === null ? '' : `; stopped early: ${tdms.stopped}`),
+  );
+  // The path index.json lists first: a series recovered without its first split names the split it kept.
+  for (const stream of tdms.streams.filter((s) => s.frames > 0 && s.firstSplitPath !== null)) {
+    output.appendLine(
+      `TDMS: review ${stream.firstSplitPath} (stream ${stream.stream}, ${stream.width}x${stream.height}) in Measurement Data Viewer (VS Code extension wovalab.tdms-viewer).`,
+    );
+  }
+  for (const line of tdmsFailureLines(tdms, sink.summaryError)) output.appendLine(line);
+}
+
+async function assembleCapture(context: vscode.ExtensionContext, dir: string): Promise<LaunchCaptureRecord> {
+  const builder = await loadCaptureBuilder(context.extensionUri);
+  const grab = (await importEsm(mediaEsmUrl(context.extensionUri, 'markerImageGrab.mjs'))).resolveMarkerImageGrab as MarkerImageGrabFn;
+  return assembleCaptureFromDir(dir, builder, {
+    grab,
+    gpuCue: {
+      utilThresholdPct: captureCfg<number>('gpuCueThresholdPct', 10),
+      memoryRiseMb: captureCfg<number>('gpuCueMemoryRiseMb', 100)
     }
-  }
-  const record = builder.buildLaunchCapture({
-    frames,
-    resourceSamples,
-    startMs: firstFrameMs,
-    fps: meta.workload === 'desktop-capture' ? 1 / desktopCaptureInterval(meta.frameIntervalSeconds) : 12,
-    meta,
   });
-  writeFileSync(path.join(dir, 'capture.json'), `${JSON.stringify(record, null, 2)}\n`);
-  return record;
 }
 
 async function openCorrelatorForCapture(
@@ -1653,30 +1949,194 @@ async function openCorrelatorForCapture(
   const model = buildCorrelatorModel(framesModel, initialIndex, record.markers, record.diskNames, record);
   panel.webview.html = correlator.buildFrameCorrelatorHtml(model, getNonce(), panel.webview.cspSource);
 
-  // Persist a CLICK marker into the capture metadata ("mouse click -> label in metadata"): the webview posts
-  // { type:'frame-marker', marker } on each click; append it to capture.json so markers survive a reopen.
+  // Persist the correlator's marker edits into the capture metadata so they survive a reopen: an added marker
+  // (LBA-REQ-114) and a removal or its Undo (LBA-REQ-115). Every one of them with a request number is answered,
+  // because the correlator waits for each answer, and `failed` says why capture.json could not be read or written:
+  // - an add (`add`) as frame-marker-add, with `failed` also when the marker is not an object, its label is refused
+  //   or capture.json already holds an exact twin of it; with `failed` the correlator takes the marker off again;
+  // - a removal (`removal`) as frame-marker-removal, with the index capture.json had the marker at, which Undo
+  //   restores it to; null when no stored marker matched (or the posted one is not a marker); with `failed`
+  //   capture.json still holds the marker;
+  // - an Undo (`restore`) as frame-marker-restore, with the index capture.json got the marker back at; null when it
+  //   already held it (or the posted one is not a marker); the correlator shows the marker again only without `failed`.
+  // Other messages are ignored.
   const capturePath = path.join(dir, 'capture.json');
   panel.webview.onDidReceiveMessage(
-    (msg: { type?: string; marker?: unknown } | undefined) => {
-      if (!msg || msg.type !== 'frame-marker' || !msg.marker) {
+    (msg: CorrelatorMarkerMessage | undefined) => {
+      if (!msg || !CORRELATOR_MARKER_MESSAGES.has(String(msg.type))) {
         return;
       }
-      try {
-        const current = JSON.parse(readFileSync(capturePath, 'utf8')) as LaunchCaptureRecord;
-        const markers = Array.isArray(current.markers) ? current.markers : [];
-        markers.push(msg.marker);
-        current.markers = markers;
-        writeFileSync(capturePath, `${JSON.stringify(current, null, 2)}\n`);
-        const m = msg.marker as { frameIndex?: unknown };
-        output.appendLine(`persisted frame-marker @frame ${String(m.frameIndex)} (${markers.length} total) to ${capturePath}`);
-      } catch (err) {
-        output.appendLine(`failed to persist frame-marker: ${String(err)}`);
+      const outcome: CorrelatorMarkerOutcome = msg.marker && typeof msg.marker === 'object'
+        ? applyCorrelatorMarkerMessage(output, capturePath, msg)
+        : { index: null, ...(msg.type === 'frame-marker' ? { failed: 'the marker is not an object' } : {}) };
+      const failed = outcome.failed === undefined ? {} : { failed: outcome.failed };
+      if (msg.type === 'frame-marker-removed' && typeof msg.removal === 'number') {
+        void panel.webview.postMessage({ type: 'frame-marker-removal', removal: msg.removal, index: outcome.index, ...failed });
+      } else if (msg.type === 'frame-marker-restored' && typeof msg.restore === 'number') {
+        void panel.webview.postMessage({ type: 'frame-marker-restore', restore: msg.restore, index: outcome.index, ...failed });
+      } else if (msg.type === 'frame-marker' && typeof msg.add === 'number') {
+        void panel.webview.postMessage({ type: 'frame-marker-add', add: msg.add, ...failed });
       }
     },
     undefined,
     context.subscriptions
   );
   output.appendLine(`correlator opened for ${dir} (${framesModel.length} frames)`);
+}
+
+interface CorrelatorMarkerMessage {
+  type?: string;
+  marker?: unknown;
+  index?: unknown;
+  removal?: unknown;
+  restore?: unknown;
+  add?: unknown;
+}
+const CORRELATOR_MARKER_MESSAGES: ReadonlySet<string> = new Set(['frame-marker', 'frame-marker-removed', 'frame-marker-restored']);
+
+/**
+ * The index a removed marker had in capture.json, or a restored one got there (else null), and why capture.json
+ * could not be read or written, or did not store an added marker.
+ */
+interface CorrelatorMarkerOutcome {
+  index: number | null;
+  failed?: string;
+}
+
+/** LBA-REQ-114/115: apply one correlator marker message to capture.json; the Output line names the marker. */
+function applyCorrelatorMarkerMessage(output: vscode.OutputChannel, capturePath: string, msg: CorrelatorMarkerMessage): CorrelatorMarkerOutcome {
+  const marker = msg.marker as { frameIndex?: unknown; label?: unknown };
+  const frame = String(marker.frameIndex);
+  try {
+    if (msg.type === 'frame-marker-removed') {
+      const removed = removeCaptureMarker(capturePath, marker);
+      output.appendLine(
+        removed
+          ? `removed marker @frame ${frame} (index ${removed.index}) from ${capturePath}: ${JSON.stringify(removed.marker)}`
+          : `frame-marker-removed: no stored marker matches, capture.json is unchanged: ${JSON.stringify(marker)}`
+      );
+      return { index: removed ? removed.index : null };
+    }
+    if (msg.type === 'frame-marker-restored') {
+      const index = restoreCaptureMarker(capturePath, marker, msg.index);
+      output.appendLine(
+        index === null
+          ? `frame-marker-restored: not restored (already stored, or not a marker), capture.json is unchanged: ${JSON.stringify(marker)}`
+          : `restored marker @frame ${frame} at index ${index} in ${capturePath}: ${JSON.stringify(marker)}`
+      );
+      return { index };
+    }
+    let stored: unknown = marker;
+    if (marker.label !== undefined) {
+      try {
+        stored = { ...marker, label: validateMarkerLabel(marker.label) };
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        output.appendLine(`frame-marker refused (${reason}), capture.json is unchanged: ${JSON.stringify(marker)}`);
+        return { index: null, failed: reason };
+      }
+    }
+    // appendCaptureMarker skips an exact twin (#138) without a word; the correlator, which shows the marker, is told
+    const held = (JSON.parse(readFileSync(capturePath, 'utf8')) as { markers?: unknown }).markers;
+    if (Array.isArray(held) && held.some((existing) => isTwinMarker(existing, stored))) {
+      output.appendLine(`frame-marker not stored (capture.json already holds an exact twin of it), capture.json is unchanged: ${JSON.stringify(marker)}`);
+      return { index: null, failed: 'capture.json already holds an exact twin of it' };
+    }
+    const count = appendCaptureMarker(capturePath, stored);
+    output.appendLine(`persisted frame-marker @frame ${frame} (${count} total) to ${capturePath}`);
+  } catch (err) {
+    output.appendLine(`failed to persist ${String(msg.type)}: ${String(err)}`);
+    return { index: null, failed: err instanceof Error ? err.message : String(err) };
+  }
+  return { index: null };
+}
+
+interface MarkerPickItem extends vscode.QuickPickItem {
+  index: number;
+  instantMs: number;
+}
+
+/** One quick-pick row per stored marker: frame (from 1, as the correlator shows it), time, kind, label, index. */
+function markerPickItem(marker: unknown, index: number, twin: boolean): MarkerPickItem {
+  const m = (marker && typeof marker === 'object' ? marker : {}) as Record<string, unknown>;
+  const timed = typeof m.instantMs === 'number' && Number.isFinite(m.instantMs);
+  const frame = typeof m.frameIndex === 'number' ? `frame ${m.frameIndex + 1}` : 'no frame';
+  const time = timed ? `t=${Math.round(m.instantMs as number)} ms` : 't=?';
+  return {
+    label: `${frame} \u00b7 ${time} \u00b7 ${typeof m.kind === 'string' ? m.kind : 'marker'}`,
+    ...(typeof m.label === 'string' ? { description: m.label } : {}),
+    detail: `index ${index}${typeof m.id === 'string' ? `, id ${m.id}` : ''}${twin ? ', exact twin of an earlier marker' : ''}`,
+    picked: twin,
+    index,
+    instantMs: timed ? (m.instantMs as number) : Number.POSITIVE_INFINITY
+  };
+}
+
+// LBA-REQ-115: remove markers from a capture on disk. The latest capture, or the one the user picks; every marker in a
+// multi-select quick pick in time order, the later marker of each exact twin pair already selected; one write.
+async function removeCaptureMarkersCommand(context: vscode.ExtensionContext, output: vscode.OutputChannel): Promise<void> {
+  try {
+    const captures = listCaptureDirs(capturesRoot(context));
+    if (captures.length === 0) {
+      void vscode.window.showInformationMessage('No LabVIEW capture yet. Run "Capture LabVIEW Launch" to record one.');
+      return;
+    }
+    let capture = captures[0];
+    if (captures.length > 1) {
+      const pick = await vscode.window.showQuickPick(
+        captures.map((c, i) => ({ label: c.runId, ...(i === 0 ? { description: 'latest' } : {}), capture: c })),
+        { title: 'Remove Capture Markers', placeHolder: 'Pick the capture (the latest is first)' }
+      );
+      if (!pick) return;
+      capture = pick.capture;
+    }
+    const capturePath = path.join(capture.dir, 'capture.json');
+    const record = JSON.parse(readFileSync(capturePath, 'utf8')) as { markers?: unknown };
+    const markers: unknown[] = Array.isArray(record.markers) ? record.markers : [];
+    if (markers.length === 0) {
+      void vscode.window.showInformationMessage(`Capture ${capture.runId} has no markers.`);
+      return;
+    }
+    const items = markers
+      .map((marker, index) => markerPickItem(marker, index, markers.slice(0, index).some((earlier) => isTwinMarker(earlier, marker))))
+      .sort((a, b) => a.instantMs - b.instantMs || a.index - b.index);
+    const chosen = await vscode.window.showQuickPick(items, {
+      title: `Remove Capture Markers: capture ${capture.runId}`,
+      placeHolder: 'Select the markers to remove (exact twins are already selected)',
+      canPickMany: true
+    });
+    if (!chosen || chosen.length === 0) return;
+    // The picked indexes are into the markers listed above; an agent may have changed capture.json meanwhile.
+    const removed = removeCaptureMarkersAt(capturePath, chosen.map((item) => item.index), markers);
+    for (const { marker, index } of removed) {
+      const frame = String((marker as { frameIndex?: unknown } | null)?.frameIndex);
+      output.appendLine(`removed marker @frame ${frame} (index ${index}) from ${capturePath}: ${JSON.stringify(marker)}`);
+    }
+    void vscode.window.showInformationMessage(`Removed ${removed.length} marker(s) from capture ${capture.runId}.`);
+  } catch (err) {
+    reportUiError(output, 'Remove Capture Markers', err);
+  }
+}
+
+// #134 slice 1: export the frames between two markers of the latest local capture as an MP4 inside that capture's
+// clips/ directory (the clip never leaves the machine). Options use the clip CLI's flags.
+async function exportClipCommand(context: vscode.ExtensionContext, output: vscode.OutputChannel): Promise<void> {
+  try {
+    const { dir, runId } = resolveCaptureDir(capturesRoot(context), 'latest');
+    const spec = await vscode.window.showInputBox({
+      title: 'Export Clip Between Markers',
+      prompt: `Capture ${runId}: leave empty for the latest two markers (full frame), or give clip options`,
+      placeHolder: '--from-marker 0 --to-marker 1 | --from-frame 10 --to-frame 40 [--crop x,y,w,h | --monitor 0]'
+    });
+    if (spec === undefined) return;
+    const { options } = parseClipArgs(spec.split(/\s+/).filter((t) => t.length > 0));
+    const receipt = await exportCaptureClip(dir, options, { ffmpeg: resolveFfmpegChecked() });
+    const clip = receipt.clip as { file: string; sha256: string; durationMs: number };
+    output.appendLine(`clip exported: ${path.join(dir, clip.file)} sha256=${clip.sha256} (${clip.durationMs} ms)`);
+    void vscode.window.showInformationMessage(`Clip exported to ${clip.file} in capture ${runId} (${clip.durationMs} ms, sha256 ${clip.sha256.slice(0, 12)}\u2026).`);
+  } catch (err) {
+    reportUiError(output, 'Export Clip Between Markers', err);
+  }
 }
 
 // Open the frame correlator for the most recent VM-local capture (or guide the user to record one).
@@ -2147,6 +2607,12 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand('labviewBenchmarkActor.stopCapture', () =>
       stopCaptureCommand(context, output)
+    ),
+    vscode.commands.registerCommand('labviewBenchmarkActor.exportClip', () =>
+      exportClipCommand(context, output)
+    ),
+    vscode.commands.registerCommand('labviewBenchmarkActor.removeCaptureMarkers', () =>
+      removeCaptureMarkersCommand(context, output)
     )
   );
 

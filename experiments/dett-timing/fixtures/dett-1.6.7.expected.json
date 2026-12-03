@@ -1,0 +1,35 @@
+{
+  "$comment": "The public DETT trace of the 1.6.7 Stage 6 run (#19, #20), as decoded independently by the Python prototype; selftest.mjs checks the Node reader against it.",
+  "bytes": 31442,
+  "sha256": "41df4ee2772bc0bcc79d7741abda853827a0a9d31a33473b2dcf3daf74a6363d",
+  "consumedBytes": 31442,
+  "totalBytes": 31442,
+  "rootClass": "DETT.DataServer.TraceData",
+  "machineName": "localhost",
+  "isOverflowed": false,
+  "startIndex": 0,
+  "messageCount": 188,
+  "countsByEventType": {
+    "25": 47,
+    "26": 47,
+    "27": 47,
+    "28": 47
+  },
+  "firstTimeStamp": "3879133067.50851536",
+  "lastTimeStamp": "3879133123.05457449",
+  "firstEpochUs": "1796288267508515",
+  "lastEpochUs": "1796288323054574",
+  "timeOrdered": true,
+  "runs": {
+    "pattern": [
+      25,
+      27,
+      28,
+      26
+    ],
+    "complete": 47,
+    "strayEvents": 0,
+    "otherEvents": 0
+  },
+  "eventsSha256": "e60f9ec512d2966accbe8e686dd9cf0459caabab5eea39e1074afc6481ff3b13"
+}

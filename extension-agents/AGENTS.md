@@ -16,7 +16,7 @@ Treat this as an executable agent preflight, not optional human setup prose. Run
 | Tool | Required/validated version | Agent action |
 | --- | --- | --- |
 | VS Code | `>=1.101.0` | Required for the extension and contributed MCP server. |
-| `lbabus` | **exactly `0.17.1` for this extension build** | Run `lbabus version`. Windows reviewer staging installs this version at `C:\lba-tools\lbabus\lbabus.exe`; Ubuntu reviewers use `/usr/local/bin/lbabus`. Extension commands, MCP, and human tasks require the exact binary. Else download `LabViewBenchmarkActor.CollabBus.0.16.0.nupkg` from the [lbabus v0.16.0 release](https://github.com/svelderrainruiz/lbabus/releases/tag/v0.16.0) into a folder and install with `dotnet tool install --global LabViewBenchmarkActor.CollabBus --version 0.17.1 --add-source <folder>`. |
+| `lbabus` | **exactly `0.17.1` for this extension build** | Run `lbabus version`. Windows reviewer staging installs this version at `C:\lba-tools\lbabus\lbabus.exe`; Ubuntu reviewers use `/usr/local/bin/lbabus`. Extension commands, MCP, and human tasks require the exact binary. Else download `LabViewBenchmarkActor.CollabBus.0.17.1.nupkg` from the [lbabus v0.17.1 release](https://github.com/svelderrainruiz/lbabus/releases/tag/v0.17.1) into a folder and install with `dotnet tool install --global LabViewBenchmarkActor.CollabBus --version 0.17.1 --add-source <folder>`. |
 | Node.js | **exactly `24.19.0` for source-checkout repository/release work** | Match the repository `.nvmrc`; packaging is Node-version-bound. Evidence-only reviewer workspaces use VS Code's bundled runtime and do not require a separate Node installation. |
 | `ffmpeg` | distribution package on Ubuntu; Gyan/WinGet or configured path on Windows | Required by **Capture LabVIEW Launch**. Ubuntu uses native `x11grab` on the active graphical seat; Windows uses `gdigrab`. |
 | .NET runtime | `>=8.0` | Required to execute the framework-dependent `lbabus` payload. |
@@ -132,7 +132,13 @@ Code:
 - **Coordination bus** — read and post notes on the cross-plane coordination bus (the WIN ⟷ LINUX channel).
 - **MCP tools (agent mode)** — the extension contributes a Model Context Protocol server so you can call its
   tools directly in agent mode: `get_host_capabilities`, `get_benchmark_series`, `poll_coordination_bus`, and
-  `post_coordination_note` — the same surfaces as the commands, callable programmatically.
+  `post_coordination_note` — the same surfaces as the commands, callable programmatically. For a local capture,
+  `add_capture_marker` adds an `agent-cue` marker, `remove_capture_marker` removes one marker (by `id` or
+  `markerIndex`) and `export_capture_clip` encodes the clip between two markers inside that capture's directory;
+  all return metadata only (receipts, hashes), never pixels.
+- **Local-model loop (no editor)** — `node out/mcp/localModelLoop.js` records a capture, prompts a local
+  Ollama model through the MCP bridge, cues prompt sent, first token, response done and the GPU rise, clips
+  around them and prints one metadata-only JSON receipt (see the command reference).
 
 ## Commands (Command Palette)
 
@@ -154,6 +160,8 @@ Code:
 | `LabVIEW Benchmark Actor: Capture Desktop` | Record a standalone Windows desktop without launching LabVIEW, at the bounded configured frame interval. |
 | `LabVIEW Benchmark Actor: Capture LabVIEW Launch (mprr, cross-platform VM)` | Capture a VM LabVIEW launch through the mprr visual ring. |
 | `LabVIEW Benchmark Actor: Stop LabVIEW Capture` | Stop the active launch capture and finalize available evidence. |
+| `LabVIEW Benchmark Actor: Export Clip Between Markers` | Encode the latest capture's frames between two markers into an MP4 inside that capture (receipt with SHA-256). |
+| `LabVIEW Benchmark Actor: Remove Capture Markers…` | Remove markers from a capture on disk; exact twins are already selected. |
 | `LabVIEW Benchmark Actor: Mark Handoff Step Done` | Complete the active human-assisted handoff step. |
 | `LabVIEW Benchmark Actor: Skip Handoff Step` | Explicitly skip the active handoff step with recorded intent. |
 | `LabVIEW Benchmark Actor: Render Reviewer Verdict` | Render and sign PASS/CHANGES/FAIL for the bound release candidate. |

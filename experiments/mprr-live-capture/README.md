@@ -10,7 +10,9 @@ time T → show the captured picture at T* — is realizable on mprr's frozen
 contract, and the VM-local dual-packet storage model is real, **without a golden
 VM, a display, or the `/mnt/e` surface**. A headless run of mprr's own
 `runReviewCaptureSelfTestDualPacketLiveCapture.js` (driven by the two synthesized
-inputs here) produced real `short.tdms` + `long.tdms` and these receipts:
+inputs here) produced real `short.tdms` + `long.tdms` and these receipts. Both
+files are mprr's own dual-packet layout (`DPKT2000` packets), not NI TDMS, so
+Measurement Data Viewer does not open them (User Guide §3.3):
 
 - **dual-packet-contract**: `authoritative` — short/long streams, short-packet is
   the primary analysis surface, schema `1.0` frozen (successor `2.0` reserved,

@@ -15,6 +15,8 @@
 | **Cross-plane comparison** | Comparing the same benchmark across planes; the deterministic `seriesHash` must match, while machine cost may differ. |
 | **Exactly 12 FPS** | The frame-locked capture cadence (1000/12 ≈ 83.33 ms/frame). The shared clock across every plane + sampler; each frame maps to one mprr long-packet. |
 | **mprr** | The ring-buffer model for VM-local frame/metric storage: short-packets (metrics) index long-packets (image payloads). Images never cross the bus. |
+| **TDMS** | NI's Technical Data Management Streaming file format; a TDMS file starts with the tag `TDSm`. The mprr transport files named `.tdms` (`VHTRSEG1` segments, `DPKT2000` dual packets) are not TDMS. |
+| **Measurement Data Viewer** | Wovalab's read-only VS Code extension `wovalab.tdms-viewer`, release 0.6.0: the canonical tool for a person to review TDMS files made from captures ([User Guide §3.3](./user-guide.md#33-review-tdms-files-in-measurement-data-viewer)). |
 | **Frame correlator** | The webview that plots metric curves over the frame timeline with a draggable time cursor bound to the captured screenshot. |
 | **Performance signature** | The repetitive + outlier features of an actor's performance-counter series across repeated runs — its fingerprint at a stress level. |
 | **Stress ladder / rung** | The monotone commanded stress levels idle → light → medium → heavy → saturate; a rung is one level. |

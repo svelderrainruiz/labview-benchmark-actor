@@ -52,6 +52,24 @@ const STYLE = `
     border: 1px solid var(--vscode-editorWidget-border, #444); display: none; }
   #fc-markreadout.on { display: block; }
   .fc-marker { cursor: pointer; }
+  .fc-marker.sel { stroke: #ffffff; stroke-width: 1.5; }
+  #fc-markerbar { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 4px 10px; font-size: 12px;
+    border-bottom: 1px solid var(--vscode-editorWidget-border, #444); }
+  #fc-markerctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #fc-label { flex: 0 1 28em; min-width: 10em; font: inherit; color: var(--vscode-input-foreground, #ddd);
+    background: var(--vscode-input-background, #3c3c3c); border: 1px solid var(--vscode-input-border, #555); padding: 2px 6px; }
+  #fc-label-left { opacity: 0.75; }
+  #fc-label-left.over { opacity: 1; color: var(--vscode-errorForeground, #f48771); }
+  #fc-markerbar button { font: inherit; cursor: pointer; border: none; padding: 2px 10px;
+    color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-background, #0e639c); }
+  #fc-toast { display: none; }
+  #fc-toast.on { display: inline; }
+  #fc-markerlist { list-style: none; margin: 0; padding: 0; max-height: 7.5em; overflow-y: auto;
+    font-family: var(--vscode-editor-font-family, monospace); }
+  #fc-markerlist li { display: flex; align-items: center; gap: 12px; padding: 1px 4px; cursor: pointer; }
+  #fc-markerlist li.sel { background: var(--vscode-list-activeSelectionBackground, #094771); }
+  #fc-markerlist li .l { flex: 1 1 auto; }
+  #fc-markerlist li button.x { background: transparent; color: inherit; padding: 0 6px; }
 `;
 
 const SCRIPT = `
@@ -69,6 +87,11 @@ const SCRIPT = `
   // same 12 FPS frame axis), else the legacy flat CPU/RAM/disk fields. Backward-compatible.
   var PALETTE = ['#4fc1ff', '#a5d6a7', '#ffd166', '#ff8fab', '#c792ea', '#82e0aa', '#f78c6c', '#7fdbff'];
   function valueOf(f, m) {
+    if (m.gpu != null) {
+      if (!f || !Array.isArray(f.gpus)) { return null; }
+      for (var g = 0; g < f.gpus.length; g++) { if (f.gpus[g] && f.gpus[g].index === m.gpu) { var gv = f.gpus[g][m.field]; return typeof gv === 'number' ? gv : null; } }
+      return null;
+    }
     if (m.disk != null) {
       if (!f || !Array.isArray(f.disks)) { return null; }
       for (var j = 0; j < f.disks.length; j++) { if (f.disks[j] && f.disks[j].name === m.disk) { var dv = f.disks[j][m.field]; return typeof dv === 'number' ? dv : null; } }
@@ -105,6 +128,46 @@ const SCRIPT = `
     metrics.push({ disk: name, field: 'writeMBs', label: 'Disk ' + name + ' write MB/s' });
     metrics.push({ disk: name, field: 'readMBs', label: 'Disk ' + name + ' read MB/s' });
   });
+  // per-GPU indicators (#134, LBA-REQ-113), one set per GPU index like the per-disk curves: utilization %,
+  // dedicated memory MiB (with the card's total in the label and the percentage beside the value), power W and the
+  // card's temperature in degrees C as the NVIDIA driver reports it. "[N/A]" readings stay gaps (null), never zero.
+  // A sampled field this GPU never reported says "not reported by this GPU"; a capture whose nvidia-smi rejected
+  // temperature.gpu says it was not sampled; an old capture (no temperature field at all) charts as before. When the
+  // model carries gpuSeries (what each GPU reported over ALL its samples), it decides "not reported" and the total,
+  // so a reading taken between frames counts and a reading missing at the selected frame shows "--".
+  var gpuIndices = [];
+  var gpuSampled = {};
+  frames.forEach(function (f) { if (f && Array.isArray(f.gpus)) { f.gpus.forEach(function (g) { if (g && typeof g.index === 'number') { if (gpuIndices.indexOf(g.index) < 0) { gpuIndices.push(g.index); } Object.keys(g).forEach(function (k) { gpuSampled[k] = 1; }); } }); } });
+  var rejected = (model && model.gpuQueryFallback && Array.isArray(model.gpuQueryFallback.fields)) ? model.gpuQueryFallback.fields : [];
+  var gpuSeries = (model && Array.isArray(model.gpuSeries)) ? model.gpuSeries : [];
+  function seriesOf(index) {
+    for (var i = 0; i < gpuSeries.length; i++) { if (gpuSeries[i] && gpuSeries[i].index === index && Array.isArray(gpuSeries[i].reported)) { return gpuSeries[i]; } }
+    return null;
+  }
+  function gpuTotalMb(index) {
+    var series = seriesOf(index);
+    if (series) { return typeof series.memoryTotalMb === 'number' && series.memoryTotalMb > 0 ? series.memoryTotalMb : null; }
+    var best = null;
+    frames.forEach(function (f) { var t = valueOf(f, { gpu: index, field: 'memoryTotalMb' }); if (typeof t === 'number' && t > 0 && (best == null || t > best)) { best = t; } });
+    return best;
+  }
+  function gpuMetric(index, field, label, extra) {
+    var series = seriesOf(index);
+    var m = { gpu: index, field: field, label: label };
+    if (series) { m.neverReported = !!gpuSampled[field] && series.reported.indexOf(field) < 0; }
+    Object.keys(extra || {}).forEach(function (k) { m[k] = extra[k]; });
+    return m;
+  }
+  gpuIndices.sort(function (a, b) { return a - b; }).forEach(function (index) {
+    var total = gpuTotalMb(index);
+    var memNote = total != null ? ' of ' + total : gpuSampled.memoryTotalMb ? ' (total not reported by this GPU)' : rejected.indexOf('memory.total') >= 0 ? ' (total not sampled)' : '';
+    metrics.push(gpuMetric(index, 'utilizationPct', 'GPU ' + index + ' util %'));
+    metrics.push(gpuMetric(index, 'memoryUsedMb', 'GPU ' + index + ' dedicated memory MiB' + memNote, { totalMb: total }));
+    metrics.push(gpuMetric(index, 'powerW', 'GPU ' + index + ' power W'));
+    if (gpuSampled.temperatureC || rejected.indexOf('temperature.gpu') >= 0) {
+      metrics.push(gpuMetric(index, 'temperatureC', 'GPU ' + index + ' temperature \\u00b0C', { notSampled: !gpuSampled.temperatureC }));
+    }
+  });
   metrics.forEach(function (m, i) { m.color = PALETTE[i % PALETTE.length]; });
   var VW = 1000, VH = 300, PADL = 8, PADR = 8, PADT = 10, PADB = 16;
   function gx(i) { return PADL + (n <= 1 ? 0 : (i / (n - 1)) * (VW - PADL - PADR)); }
@@ -121,6 +184,8 @@ const SCRIPT = `
   metrics.forEach(function (m) {
     var vals = frames.map(function (f) { var v = valueOf(f, m); return typeof v === 'number' ? v : null; });
     var present = vals.filter(function (v) { return v != null; });
+    m.reported = present.length > 0;
+    if (m.gpu != null && m.neverReported == null) { m.neverReported = !m.reported && !!gpuSampled[m.field]; }
     m.min = present.length ? Math.min.apply(null, present) : 0;
     m.max = present.length ? Math.max.apply(null, present) : 1;
     var span = (m.max - m.min) || 1;
@@ -154,24 +219,61 @@ const SCRIPT = `
   var markreadout = document.getElementById('fc-markreadout');
   var vscode = (typeof acquireVsCodeApi === 'function') ? acquireVsCodeApi() : null;
   var TOL = (model && typeof model.markerToleranceMs === 'number') ? model.markerToleranceMs : 200;
+  var LABEL_MAX = model.maxMarkerLabelLength;
+  var USER_KIND = 'user-marker';
   var frameMs = 1000 / (model.fps || 12);
+  var labelInput = document.getElementById('fc-label');
+  var labelLeft = document.getElementById('fc-label-left');
+  var addBtn = document.getElementById('fc-add');
+  var list = document.getElementById('fc-markerlist');
+  var toast = document.getElementById('fc-toast');
+  var toastText = document.getElementById('fc-toast-text');
+  var undoBtn = document.getElementById('fc-undo');
+  // view entries { m, stored, pin, row } in the order capture.json had when the correlator opened
   var markers = [];
+  var selected = null;
+  // every removal the host acknowledged since the correlator opened, newest last, each with the index capture.json
+  // gave it (hostIndex): Undo / Ctrl+Z puts them back in reverse, at that index
+  var removals = [];
+  // removals posted to the host and not yet acknowledged, by request number; Undo waits for them
+  var pendingRemovals = {};
+  // the removal an Undo posted to the host: its marker is shown again only once the host has stored it
+  var restoring = null;
+  // added markers posted to the host and not yet acknowledged, by request number
+  var pendingAdds = {};
+  // what the host last could not do, for the toast: { text, removal }; removal is set when Undo can try it again
+  var failure = null;
+  var removalSeq = 0;
+  var restoreSeq = 0;
+  var addSeq = 0;
   var markerSeq = 0;
 
   function fmt(v, suffix) { return (v == null ? '--' : v) + (suffix || ''); }
   function fmtVal(v) { return (typeof v === 'number') ? (Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 100) / 100) : v; }
+  function valueText(f, m) {
+    if (m.notSampled) { return 'not sampled (nvidia-smi rejected temperature.gpu)'; }
+    if (m.neverReported) { return 'not reported by this GPU'; }
+    var v = valueOf(f, m);
+    if (m.totalMb != null && typeof v === 'number') { return fmtVal(v) + ' (' + Math.round(v / m.totalMb * 1000) / 10 + '%)'; }
+    return fmt(fmtVal(v));
+  }
   function render() {
     var f = frames[sel];
     line.setAttribute('x1', gx(sel).toFixed(1));
     line.setAttribute('x2', gx(sel).toFixed(1));
     legend.innerHTML = metrics.map(function (m) {
-      return '<span class=sw style="background:' + m.color + '"></span>' + m.label + ': <b>' + fmt(fmtVal(valueOf(f, m))) + '</b>';
+      return '<span class=sw style="background:' + m.color + '"></span>' + m.label + ': <b>' + valueText(f, m) + '</b>';
     }).join('<br>');
     readout.textContent = 'frame ' + (sel + 1) + '/' + n + '   t=' + (f.tMs != null ? f.tMs : sel * Math.round(1000 / (model.fps || 12))) + 'ms';
     root.setAttribute('data-selected-index', String(sel));
     if (img.getAttribute('src') !== (f.imageSrc || '')) { img.setAttribute('src', f.imageSrc || ''); }
   }
-  function setSel(i) { if (i < 0) { i = 0; } if (i >= n) { i = n - 1; } if (i !== sel) { sel = i; } render(); }
+  function setSel(i) {
+    if (i < 0) { i = 0; } if (i >= n) { i = n - 1; } if (i !== sel) { sel = i; }
+    // a selected marker stays selected only while the reference line is on it
+    if (selected && selected.m.frameIndex !== sel) { selected = null; renderList(); }
+    render();
+  }
 
   function frameFromClientX(clientX) {
     var r = svg.getBoundingClientRect();
@@ -181,17 +283,9 @@ const SCRIPT = `
     return Math.round(frac * (n - 1));
   }
 
-  // --- marker (click-to-label) helpers: mirror frameMarkers.mjs classifyPointerGesture + resolveMarkerImageGrab ---
+  // --- markers (LBA-REQ-114, LBA-REQ-115): added on purpose at the reference line, listed under the timeline,
+  // removed at once with Undo. The nearest-frame grab mirrors resolveMarkerImageGrab for seeded markers without one.
   function tMsOf(i) { var f = frames[i]; return f && f.tMs != null ? f.tMs : i * frameMs; }
-  function classifyGesture(dx, dy, slop) { return Math.hypot(dx, dy) <= (slop || 4) ? 'click' : 'drag'; }
-  function instantMsFromClientX(clientX) {
-    var r = svg.getBoundingClientRect();
-    if (!(r.width > 1)) { return tMsOf(sel); }
-    var frac = ((clientX - r.left) * (VW / r.width) - PADL) / (VW - PADL - PADR);
-    if (frac < 0) { frac = 0; } if (frac > 1) { frac = 1; }
-    var pos = frac * (n - 1), i0 = Math.floor(pos), i1 = Math.min(n - 1, i0 + 1), t = pos - i0;
-    return tMsOf(i0) + (tMsOf(i1) - tMsOf(i0)) * t;
-  }
   function grabNearestImage(instantMs) {
     var best = null;
     for (var i = 0; i < n; i++) {
@@ -202,7 +296,17 @@ const SCRIPT = `
     var admitted = best.d <= TOL;
     return { nearestFrameIndex: best.i, deltaMs: best.d, admitted: admitted, imageSrc: admitted ? best.img : null };
   }
-  function drawMarkerPin(m) {
+  function post(msg) { if (vscode) { try { vscode.postMessage(msg); } catch (_) {} } }
+  function frameText(m) { return 'frame ' + ((m.frameIndex | 0) + 1); }
+  function leaveLabel() { if (document.activeElement === labelInput) { labelInput.blur(); } }
+  function selectMarker(entry) {
+    setSel(entry.m.frameIndex | 0);
+    selected = entry;
+    renderMarkReadout(entry.m);
+    renderList();
+  }
+  function drawMarkerPin(entry) {
+    var m = entry.m;
     var x = gx(m.frameIndex);
     var pin = document.createElementNS(svgNs, 'polygon');
     pin.setAttribute('points', (x - 5).toFixed(1) + ',0 ' + (x + 5).toFixed(1) + ',0 ' + x.toFixed(1) + ',11');
@@ -210,69 +314,300 @@ const SCRIPT = `
     pin.setAttribute('vector-effect', 'non-scaling-stroke');
     pin.setAttribute('class', 'fc-marker');
     pin.setAttribute('data-frame', String(m.frameIndex));
+    pin.setAttribute('data-marker-id', String(m.id));
+    // a pin selects its marker; it does not start a scrub
+    pin.addEventListener('pointerdown', function (e) { e.stopPropagation(); e.preventDefault(); leaveLabel(); selectMarker(entry); });
     svg.appendChild(pin);
+    entry.pin = pin;
   }
   function renderMarkReadout(m) {
     var g = m.imageGrab || {};
     markreadout.className = 'on';
     markreadout.textContent = 'marker @frame ' + ((m.frameIndex | 0) + 1) + '  t=' + Math.round(m.instantMs) + 'ms  image ' +
-      (g.admitted ? '\\u2713 \\u0394' + Math.round(g.deltaMs) + 'ms' : '\\u2014 outside ' + TOL + 'ms');
+      (g.admitted ? '\\u2713 \\u0394' + Math.round(g.deltaMs) + 'ms' : '\\u2014 outside ' + TOL + 'ms') +
+      (m.label ? '  ' + m.kind + ': ' + m.label : '');
   }
-  function addMarker(m, silent) {
-    markers.push(m); drawMarkerPin(m);
+  // time order; markers at one instant (the 1.6.7 twins) keep their stored order as separate rows
+  function sortedEntries() {
+    return markers.slice().sort(function (a, b) { return (a.m.instantMs - b.m.instantMs) || (markers.indexOf(a) - markers.indexOf(b)); });
+  }
+  function renderList() {
+    while (list.firstChild) { list.removeChild(list.firstChild); }
+    sortedEntries().forEach(function (entry) {
+      var m = entry.m;
+      var row = document.createElement('li');
+      row.setAttribute('data-marker-id', String(m.id));
+      row.setAttribute('data-frame', String(m.frameIndex));
+      if (entry === selected) { row.className = 'sel'; }
+      [['f', frameText(m)], ['t', 't=' + Math.round(m.instantMs) + 'ms'], ['k', String(m.kind)], ['l', m.label || '']].forEach(function (cell) {
+        var span = document.createElement('span');
+        span.className = cell[0];
+        span.textContent = cell[1];
+        row.appendChild(span);
+      });
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'x';
+      x.textContent = '\\u00d7';
+      x.title = 'Remove this marker';
+      x.setAttribute('aria-label', 'Remove marker at ' + frameText(m));
+      x.addEventListener('click', function (e) { e.stopPropagation(); removeMarker(entry); });
+      row.appendChild(x);
+      row.addEventListener('click', function () { selectMarker(entry); });
+      list.appendChild(row);
+    });
+    markers.forEach(function (entry) { if (entry.pin) { entry.pin.setAttribute('class', entry === selected ? 'fc-marker sel' : 'fc-marker'); } });
     root.setAttribute('data-marker-count', String(markers.length));
+    root.setAttribute('data-selected-marker', selected ? String(selected.m.id) : '');
+  }
+  function addMarker(m, stored) {
+    var entry = { m: m, stored: stored, pin: null };
+    markers.push(entry);
+    drawMarkerPin(entry);
     root.setAttribute('data-last-marker-frame', String(m.frameIndex));
     root.setAttribute('data-last-marker-admitted', String(!!(m.imageGrab && m.imageGrab.admitted)));
-    if (!silent) {
-      renderMarkReadout(m);
-      if (vscode) { try { vscode.postMessage({ type: 'frame-marker', marker: m }); } catch (_) {} }
+    return entry;
+  }
+  function updateLabelLeft() {
+    var left = LABEL_MAX - labelInput.value.trim().length;
+    labelLeft.className = left < 0 ? 'over' : '';
+    labelLeft.textContent = left < 0 ? (-left) + ' characters over the limit of ' + LABEL_MAX : left + ' characters left';
+  }
+  function pendingRemovalList() {
+    return Object.keys(pendingRemovals).map(function (key) { return pendingRemovals[key]; });
+  }
+  // an id in the Undo history stays taken, so Undo never brings back a second marker with a new marker's id
+  function hasMarkerId(id) {
+    var held = markers.concat(removals.map(function (r) { return r.entry; }), pendingRemovalList().map(function (r) { return r.entry; }), restoring ? [restoring.entry] : []);
+    for (var k = 0; k < held.length; k++) { if (held[k].m.id === id) { return true; } }
+    return false;
+  }
+  // takes a marker off the timeline and the list
+  function unlist(entry) {
+    var index = markers.indexOf(entry);
+    if (index < 0) { return -1; }
+    markers.splice(index, 1);
+    if (entry.pin && entry.pin.parentNode) { entry.pin.parentNode.removeChild(entry.pin); }
+    entry.pin = null;
+    if (selected === entry) { selected = null; }
+    return index;
+  }
+  // LBA-REQ-114: one user-marker exactly at the reference line (that frame, its tMs, its image), with the trimmed label.
+  // It is shown at once; the host answers whether capture.json stored it.
+  function addAtLine() {
+    var label = labelInput.value.trim();
+    if (label.length > LABEL_MAX) {
+      labelLeft.className = 'over';
+      labelLeft.textContent = 'Label refused: ' + label.length + ' characters; the limit is ' + LABEL_MAX + '.';
+      return;
+    }
+    var instantMs = tMsOf(sel);
+    for (var k = 0; k < markers.length; k++) {
+      var had = markers[k].m;
+      // #138: the same marker again would be an exact twin; select the one already there
+      if (had.kind === USER_KIND && had.instantMs === instantMs && had.frameIndex === sel && (had.label || '') === label) {
+        labelInput.value = ''; updateLabelLeft(); selectMarker(markers[k]); return;
+      }
+    }
+    var id;
+    do { markerSeq += 1; id = 'm-' + Math.round(instantMs) + '-' + markerSeq; } while (hasMarkerId(id));
+    var m = { id: id, instantMs: instantMs, frameIndex: sel, kind: USER_KIND };
+    if (label) { m.label = label; }
+    m.imageGrab = { nearestFrameIndex: sel, deltaMs: 0, admitted: true, imageSrc: frames[sel].imageSrc || null };
+    var entry = addMarker(m, m);
+    labelInput.value = '';
+    updateLabelLeft();
+    selectMarker(entry);
+    failure = null;
+    showUndo();
+    if (vscode) {
+      addSeq += 1;
+      pendingAdds[addSeq] = entry;
+      post({ type: 'frame-marker', marker: m, add: addSeq });
     }
   }
-  function dropMarkerAtClientX(clientX) {
-    var instantMs = instantMsFromClientX(clientX);
-    var grab = grabNearestImage(instantMs);
-    markerSeq += 1;
-    addMarker({ id: 'm-' + Math.round(instantMs) + '-' + markerSeq, instantMs: instantMs, frameIndex: grab.nearestFrameIndex == null ? sel : grab.nearestFrameIndex, kind: 'user-click', imageGrab: grab }, false);
+  // the toast: a removal or an Undo waiting for the host, else what the host last could not do, else the removal
+  // Undo brings back next
+  function showUndo() {
+    var pending = pendingRemovalList();
+    var last = removals[removals.length - 1];
+    var text = '';
+    undoBtn.disabled = true;
+    if (pending.length) { text = 'Removing marker at ' + frameText(pending[pending.length - 1].entry.m) + ': '; }
+    else if (restoring) { text = 'Restoring marker at ' + frameText(restoring.entry.m) + '\\u2026 '; }
+    else if (failure) { text = failure.text; undoBtn.disabled = !failure.removal || failure.removal !== last; }
+    else if (last) { text = 'Removed marker at ' + frameText(last.entry.m) + ': '; undoBtn.disabled = false; }
+    else { undoBtn.disabled = false; }
+    toast.className = text ? 'on' : '';
+    toastText.textContent = text;
+  }
+  // LBA-REQ-115: a removal happens at once and offers Undo instead of a confirmation. Undo is offered once the host
+  // names the index the marker had in capture.json, which differs from its place here after an edit elsewhere (MCP).
+  function removeMarker(entry) {
+    var index = unlist(entry);
+    if (index < 0) { return; }
+    failure = null;
+    var removal = { entry: entry, index: index, hostIndex: index };
+    if (vscode) {
+      removalSeq += 1;
+      pendingRemovals[removalSeq] = removal;
+      post({ type: 'frame-marker-removed', marker: entry.stored, removal: removalSeq });
+    } else {
+      removals.push(removal);
+    }
+    showUndo();
+    renderList();
+  }
+  // the host's answer to a removal: the index capture.json had the marker at; null when it no longer held it (removed
+  // elsewhere, or never stored because its add failed), which leaves nothing to put back; or failed when capture.json
+  // could not be read or written and still holds the marker, which then comes back here too, unless its add failed
+  function removalAcknowledged(msg) {
+    var removal = pendingRemovals[msg.removal];
+    if (!removal) { return; }
+    delete pendingRemovals[msg.removal];
+    if (typeof msg.failed === 'string') {
+      if (!removal.entry.unstored) {
+        markers.splice(Math.min(removal.index, markers.length), 0, removal.entry);
+        drawMarkerPin(removal.entry);
+        failure = { text: 'Could not remove marker at ' + frameText(removal.entry.m) + ' (' + msg.failed + '); it is still stored. ' };
+        renderList();
+      }
+    } else if (typeof msg.index === 'number') {
+      removal.hostIndex = msg.index;
+      removals.push(removal);
+    }
+    showUndo();
+  }
+  // puts a removed marker back at its place in the list and selects it
+  function putBack(removal) {
+    markers.splice(Math.min(removal.index, markers.length), 0, removal.entry);
+    drawMarkerPin(removal.entry);
+    showUndo();
+    selectMarker(removal.entry);
+  }
+  // Undo / Ctrl+Z: the latest removal, once no removal or Undo waits for the host. With the host, the marker comes
+  // back only when the host has put it back in capture.json, at the index it gave for the removal.
+  function undoRemoval() {
+    if (pendingRemovalList().length || restoring) { return; }
+    var last = removals.pop();
+    if (!last) { return; }
+    failure = null;
+    if (!vscode) { putBack(last); return; }
+    restoreSeq += 1;
+    last.restore = restoreSeq;
+    restoring = last;
+    showUndo();
+    post({ type: 'frame-marker-restored', marker: last.entry.stored, index: last.hostIndex, restore: restoreSeq });
+  }
+  // the host's answer to an Undo: capture.json holds the marker again (index null: it already did), so it comes back
+  // here; or failed when capture.json could not be read or written, which leaves the marker removed and its removal
+  // back on top of the Undo history, so Undo can try again
+  function restoreAcknowledged(msg) {
+    var removal = restoring;
+    if (!removal || msg.restore !== removal.restore) { return; }
+    restoring = null;
+    if (typeof msg.failed === 'string') {
+      removals.push(removal);
+      failure = { text: 'Could not restore marker at ' + frameText(removal.entry.m) + ' (' + msg.failed + '); it is still removed. ', removal: removal };
+      showUndo();
+      return;
+    }
+    putBack(removal);
+  }
+  // the host's answer to an added marker: failed when capture.json did not store it (it could not be read or written,
+  // the host refused the label, or it holds an exact twin): the marker leaves the page, and its label goes back into
+  // the label field when the field is empty
+  function addAcknowledged(msg) {
+    var entry = pendingAdds[msg.add];
+    if (!entry) { return; }
+    delete pendingAdds[msg.add];
+    if (typeof msg.failed !== 'string') { return; }
+    entry.unstored = true;
+    if (unlist(entry) >= 0) { renderList(); }
+    if (labelInput.value === '' && entry.m.label) { labelInput.value = entry.m.label; updateLabelLeft(); }
+    failure = { text: 'Could not add marker at ' + frameText(entry.m) + ' (' + msg.failed + '); it is not stored. ' };
+    showUndo();
+  }
+  // [ and ]: the previous or next marker in time order (from the selected one, else from the reference line)
+  function stepMarker(dir) {
+    var order = sortedEntries();
+    var next = null;
+    var at = selected ? order.indexOf(selected) : -1;
+    if (at >= 0) { next = order[at + dir] || null; }
+    else {
+      for (var k = 0; k < order.length; k++) {
+        var cand = order[dir > 0 ? k : order.length - 1 - k];
+        if (dir > 0 ? cand.m.frameIndex > sel : cand.m.frameIndex < sel) { next = cand; break; }
+      }
+    }
+    if (next) { selectMarker(next); }
   }
 
-  var dragging = false, downX = 0, downY = 0, moved = 0;
+  // LBA-REQ-114: a click or a drag on the timeline only moves the reference line; it never adds a marker
+  var dragging = false;
   svg.addEventListener('pointerdown', function (e) {
-    dragging = true; downX = e.clientX; downY = e.clientY; moved = 0;
+    dragging = true;
+    leaveLabel();
     try { svg.setPointerCapture(e.pointerId); } catch (_) {}
     setSel(frameFromClientX(e.clientX)); e.preventDefault();
   });
   svg.addEventListener('pointermove', function (e) {
     if (!dragging) { return; }
-    var d = Math.hypot(e.clientX - downX, e.clientY - downY); if (d > moved) { moved = d; }
     setSel(frameFromClientX(e.clientX));
   });
-  function endGesture(e) {
-    if (!dragging) { return; }
-    dragging = false;
-    var upX = (e && e.clientX != null) ? e.clientX : downX;
-    var upY = (e && e.clientY != null) ? e.clientY : downY;
-    if (classifyGesture(upX - downX, upY - downY, 4) === 'click' && moved <= 4) { dropMarkerAtClientX(upX); }
-  }
+  function endGesture() { dragging = false; }
   svg.addEventListener('pointerup', endGesture);
-  svg.addEventListener('pointercancel', function () { dragging = false; });
+  svg.addEventListener('pointercancel', endGesture);
+  svg.addEventListener('lostpointercapture', endGesture);
+  addBtn.addEventListener('click', function () { addAtLine(); });
+  undoBtn.addEventListener('click', function () { undoRemoval(); });
+  window.addEventListener('message', function (e) {
+    var msg = e.data;
+    if (!msg) { return; }
+    if (msg.type === 'frame-marker-removal') { removalAcknowledged(msg); }
+    else if (msg.type === 'frame-marker-restore') { restoreAcknowledged(msg); }
+    else if (msg.type === 'frame-marker-add') { addAcknowledged(msg); }
+  });
+  labelInput.addEventListener('input', updateLabelLeft);
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'ArrowLeft') { setSel(sel - 1); }
+    // while the label field has focus every key edits the field; only Enter adds the marker
+    if (e.target === labelInput) {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addAtLine(); }
+      return;
+    }
+    var plain = !(e.ctrlKey || e.metaKey || e.altKey);
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
+      if (!removals.length) { return; }
+      undoRemoval();
+    }
+    else if (e.key === 'ArrowLeft') { setSel(sel - 1); }
     else if (e.key === 'ArrowRight') { setSel(sel + 1); }
     else if (e.key === 'Home') { setSel(0); }
     else if (e.key === 'End') { setSel(n - 1); }
+    else if (plain && (e.key === 'm' || e.key === 'M')) { addAtLine(); }
+    else if (plain && (e.key === 'Delete' || e.key === 'Backspace')) {
+      if (!selected) { return; }
+      removeMarker(selected);
+    }
+    else if (plain && e.key === '[') { stepMarker(-1); }
+    else if (plain && e.key === ']') { stepMarker(1); }
     else { return; }
     e.preventDefault();
   });
 
-  // pre-seeded markers (deterministic render for tests / persisted markers)
+  // pre-seeded markers, in capture.json order; each keeps the marker as stored, which a removal posts back. An entry
+  // that is not an object is not a marker: it is not shown, so it cannot be posted for removal.
   (model.markers || []).forEach(function (mk) {
+    if (!mk || typeof mk !== 'object') { return; }
     markerSeq += 1;
-    var inst = (mk && mk.instantMs != null) ? mk.instantMs : ((mk && mk.frameIndex != null) ? tMsOf(mk.frameIndex) : 0);
-    var grab = (mk && mk.imageGrab) ? mk.imageGrab : grabNearestImage(inst);
-    var fi = (mk && mk.frameIndex != null) ? mk.frameIndex : (grab.nearestFrameIndex == null ? 0 : grab.nearestFrameIndex);
-    addMarker({ id: (mk && mk.id) || ('m-seed-' + markerSeq), instantMs: inst, frameIndex: fi, kind: (mk && mk.kind) || 'seed', imageGrab: grab }, true);
+    var inst = mk.instantMs != null ? mk.instantMs : (mk.frameIndex != null ? tMsOf(mk.frameIndex) : 0);
+    var grab = mk.imageGrab ? mk.imageGrab : grabNearestImage(inst);
+    var fi = mk.frameIndex != null ? mk.frameIndex : (grab.nearestFrameIndex == null ? 0 : grab.nearestFrameIndex);
+    addMarker({ id: mk.id || ('m-seed-' + markerSeq), instantMs: inst, frameIndex: fi, kind: mk.kind || 'seed', label: typeof mk.label === 'string' ? mk.label : undefined, imageGrab: grab }, mk);
   });
-  if (markers.length) { renderMarkReadout(markers[markers.length - 1]); }
+  renderList();
+  updateLabelLeft();
+  if (markers.length) { renderMarkReadout(markers[markers.length - 1].m); }
 
   render();
 })();
@@ -281,11 +616,30 @@ const SCRIPT = `
 /**
  * Build the frame-correlator document.
  * @param {object} model { title, fps, frames:[{index,tMs,imageSrc, cpuPct?,ramMb?,diskPct?, counters?:{key:number}}],
- *   selectedIndex, counterKeys?:string[], markers?:[{id?,instantMs?,frameIndex?,kind?,imageGrab?}], markerToleranceMs? }
+ *   selectedIndex, counterKeys?:string[], markers?:[{id?,instantMs?,frameIndex?,kind?,label?,imageGrab?}], markerToleranceMs? }
+ *   (frames may carry gpus:[{index,utilizationPct,memoryUsedMb,powerW,temperatureC?,memoryTotalMb?}] -> per-GPU
+ *   indicators; gpuQueryFallback?:{fields,reason} names the fields nvidia-smi rejected; gpuSeries?:[{index,reported,
+ *   memoryTotalMb}] says what each GPU reported over all its samples, which decides "not reported" and the total)
  *   -- frames carrying a v2 `counters` object plot the performance-counter curves (counterKeys selects/orders which,
  *   else a curated default subset); legacy flat {cpuPct,ramMb,diskPct} frames still plot CPU/RAM/disk (back-compat).
- *   A CLICK (vs a scrub drag) drops a marker at that instant (nearest-frame image grabbed only within
- *   markerToleranceMs, 200 default) and posts { type:'frame-marker', marker } to the host; pre-seeded markers render.
+ *   The timeline only scrubs (LBA-REQ-114). "Add marker", Enter in the label field or M adds a `user-marker` at the
+ *   reference line (that frame, its tMs, its image) with the trimmed label (at most maxMarkerLabelLength, 80 default,
+ *   the host's MAX_MARKER_LABEL_LENGTH), shows it at once and posts { type:'frame-marker', marker, add } with a request
+ *   number. The host answers { type:'frame-marker-add', add, failed? }; with failed (capture.json could not be read or
+ *   written, the label was refused, or capture.json holds an exact twin) the marker leaves the page, its label goes
+ *   back into an empty label field, and the toast says "Could not add marker at frame N (reason); it is not stored."
+ *   The marker list removes a marker at once (x, Delete, Backspace) and posts { type:'frame-marker-removed', marker,
+ *   removal } with a request number; the host answers { type:'frame-marker-removal', removal, index, failed? } with
+ *   the index capture.json had the marker at (null when it held none; with failed the marker comes back, unless its
+ *   add failed). Only then can Undo or Ctrl+Z take the latest removal back: they post { type:'frame-marker-restored',
+ *   marker, index, restore } with that index and a request number and show "Restoring marker at frame N…" with Undo
+ *   disabled. The host answers { type:'frame-marker-restore', restore, index, failed? } (index: where capture.json
+ *   got the marker back, null when it already held it). The marker is shown again only then; with failed it stays
+ *   removed, its removal goes back on top of the Undo history and the toast says "Could not restore marker at frame
+ *   N (reason); it is still removed." with Undo enabled, to try again (LBA-REQ-115). Without the host (no
+ *   acquireVsCodeApi) nothing is posted and Undo restores at once. Ids waiting for an answer or in the Undo history
+ *   are never given to a new marker. Seeded markers without an imageGrab grab the
+ *   nearest frame image only within markerToleranceMs (200 default).
  * @param {string} nonce per-load CSP nonce
  * @param {string} cspSource the webview.cspSource (so the frame <img> can load VM-local webview URIs)
  * @returns {string} self-contained HTML
@@ -299,8 +653,11 @@ export function buildFrameCorrelatorHtml(model, nonce, cspSource) {
     frames: Array.isArray(model && model.frames) ? model.frames : [],
     markers: Array.isArray(model && model.markers) ? model.markers : [],
     markerToleranceMs: model && typeof model.markerToleranceMs === 'number' ? model.markerToleranceMs : 200,
+    maxMarkerLabelLength: model && Number.isInteger(model.maxMarkerLabelLength) && model.maxMarkerLabelLength > 0 ? model.maxMarkerLabelLength : 80,
     counterKeys: Array.isArray(model && model.counterKeys) ? model.counterKeys : [],
     diskNames: Array.isArray(model && model.diskNames) ? model.diskNames : [],
+    ...(model && model.gpuQueryFallback && Array.isArray(model.gpuQueryFallback.fields) ? { gpuQueryFallback: model.gpuQueryFallback } : {}),
+    ...(model && Array.isArray(model.gpuSeries) ? { gpuSeries: model.gpuSeries } : {}),
   };
   const csp =
     "default-src 'none'; " +
@@ -322,8 +679,17 @@ export function buildFrameCorrelatorHtml(model, nonce, cspSource) {
       <div id="fc-graphwrap">
         <div id="fc-legend"></div>
         <div id="fc-readout"></div>
-        <div id="fc-hint">Grab the red line and drag \u2190 \u2192 (or arrow keys) to scrub; CLICK a spot to drop a marker (grabs the nearest frame image within tolerance). The frame below is the captured screenshot at that instant.</div>
+        <div id="fc-hint">Drag the red line or press \u2190 \u2192 Home End to scrub; a click only moves the line. Add marker (or Enter in the label field, or M) marks the frame under the line. [ ] go to the previous or next marker; Delete removes the selected one; Ctrl+Z undoes. The frame below is the captured screenshot at that instant.</div>
         <div id="fc-markreadout"></div>
+      </div>
+      <div id="fc-markerbar">
+        <div id="fc-markerctl">
+          <input id="fc-label" type="text" placeholder="Marker label (optional)" aria-label="Marker label" autocomplete="off" spellcheck="false" />
+          <span id="fc-label-left" aria-live="polite"></span>
+          <button id="fc-add" type="button" title="Add a marker at the red line (Enter in the label field, or M)">Add marker</button>
+          <span id="fc-toast" role="status"><span id="fc-toast-text"></span><button id="fc-undo" type="button" title="Put the last removed marker back (Ctrl+Z)">Undo</button></span>
+        </div>
+        <ul id="fc-markerlist" aria-label="Markers"></ul>
       </div>
       <div id="fc-framewrap"><img id="fc-img" alt="captured screenshot at the scrubbed frame" /></div>
     </div>

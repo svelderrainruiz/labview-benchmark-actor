@@ -85,4 +85,43 @@ ok('validateCaptureStatus admits a good beacon + fails closed on bad ones', () =
   assert.equal(validateCaptureStatus({ schema: CAPTURE_STATUS_SCHEMA, state: 'failed' }).ok, false); // missing error
 });
 
+ok('LBA-REQ-116: each beacon carries a frameSource when given one, and validate checks it', () => {
+  const stalled = {
+    state: 'stalled', frames: 7, lastFrameAt: '2026-08-03T00:00:01.000Z', stallThresholdMs: 5000, stalls: 1,
+    reason: 'no frame for more than 5 s', exitCode: null, signal: null, stderrTail: null, updatedAt: '2026-08-03T00:00:07.000Z',
+  };
+  const capturing = buildCapturingStatus({ runDir: 'C:\\run-1', frameSource: stalled });
+  assert.deepEqual(capturing.frameSource, stalled);
+  assert.equal(validateCaptureStatus(capturing).ok, true);
+  assert.equal('frameSource' in buildCapturingStatus({}), false);
+  const stopped = { ...stalled, state: 'stopped', reason: 'ffmpeg exited with exit code 1 during the capture', exitCode: 1, stderrTail: 'grab failed' };
+  assert.deepEqual(buildCaptureStatus(record, samples, { frameSource: stopped }).frameSource, stopped);
+  assert.deepEqual(buildFailedStatus({ error: 'x', frameSource: stopped }).frameSource, stopped);
+  const wayland = { ...stopped, frames: null, stallThresholdMs: null, lastFrameAt: null, exitCode: null, signal: 'SIGSEGV' };
+  assert.equal(validateCaptureStatus(buildFailedStatus({ error: 'x', frameSource: wayland })).ok, true);
+  const bad = (frameSource) => validateCaptureStatus({ ...buildCapturingStatus({}), frameSource }).ok;
+  assert.equal(bad({ ...stalled, state: 'gone' }), false);
+  assert.equal(bad({ ...stalled, frames: -1 }), false);
+  assert.equal(bad({ ...stalled, frames: 1.5 }), false);
+  assert.equal(bad({ ...stalled, lastFrameAt: 5 }), false);
+  assert.equal(bad({ ...stalled, lastFrameAt: 'not a timestamp' }), false);
+  assert.equal(bad({ ...stalled, lastFrameAt: '' }), false);
+  assert.equal(bad({ ...stalled, reason: null }), false);
+  assert.equal(bad({ ...stalled, state: 'running', reason: null }), true);
+  for (const field of ['frames', 'lastFrameAt', 'stallThresholdMs', 'stalls', 'reason', 'exitCode', 'signal', 'stderrTail', 'updatedAt']) {
+    const incomplete = { ...stalled };
+    delete incomplete[field];
+    assert.equal(bad(incomplete), false, `missing ${field}`);
+  }
+  assert.equal(bad({ ...stalled, stallThresholdMs: -1 }), false);
+  assert.equal(bad({ ...stalled, stalls: -1 }), false);
+  assert.equal(bad({ ...stalled, stalls: 1.5 }), false);
+  assert.equal(bad({ ...stalled, exitCode: '1' }), false);
+  assert.equal(bad({ ...stalled, signal: 1 }), false);
+  assert.equal(bad({ ...stalled, stderrTail: 1 }), false);
+  assert.equal(bad({ ...stalled, updatedAt: 'not a timestamp' }), false);
+  assert.equal(bad({ ...stalled, state: 'running', reason: 'stale reason' }), false);
+  assert.equal(bad(null), false);
+});
+
 console.log(`capture-status self-test: ${pass}/${pass} PASS`);

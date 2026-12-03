@@ -1,7 +1,7 @@
 {
   "schema": "labview-benchmark-actor/release-components@1",
-  "extension": "1.6.7",
-  "agents": "0.3.30",
+  "extension": "2.0.1",
+  "agents": "0.3.35",
   "lbabus": "0.17.1",
   "lbabusRelease": {
     "repository": "https://github.com/svelderrainruiz/lbabus",
@@ -19,8 +19,8 @@
   "experimentGovernance": "1.0.2",
   "reviewerInfrastructure": {
     "schema": "reviewer-infrastructure@1",
-    "baseline": "v0.1.0",
-    "receiptSha256": "afdd81d255407ee89a2b3f03a075fada0f2741155980c30cbfcf361692f78807"
+    "baseline": "v0.1.1",
+    "receiptSha256": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
   },
   "canonicalDistribution": "github-release",
   "marketplaceChannel": "stable",

@@ -1,10 +1,117 @@
+import * as path from 'node:path';
+
 export type CaptureWorkload = 'labview-launch' | 'desktop-capture';
 
 export interface CaptureMetadata {
   workload: CaptureWorkload;
   plane: 'WIN' | 'LINUX';
-  source: 'ffmpeg-gdigrab' | 'ffmpeg-x11grab' | 'gnome-shell-screencast';
+  source: CaptureSource;
   frameIntervalSeconds?: number;
+  /** #134 local-model loop: a desktop capture at a frame rate (frames per second) instead of an interval. */
+  framesPerSecond?: number;
+  /** LBA-REQ-117: what each frame's time is, written at Stop (see CaptureFrameClock). */
+  frameClock?: CaptureFrameClock;
+  /** LBA-REQ-117: why frames are timed by their arrival instead of by when ffmpeg grabbed them. */
+  frameClockReason?: string;
+  /** LBA-REQ-117: the first frame timed by its arrival after ffmpeg's grab times were refused; the frames before it keep their grab times. */
+  frameClockFallbackFrame?: number;
+}
+
+/**
+ * LBA-REQ-117: what a capture's frame times are. `recorder`: the time ffmpeg grabbed each frame from the screen.
+ * `arrival`: the time each frame's PNG reached the extension, some frames after the grab. `recording`: a GNOME
+ * Wayland frame's timestamp in the recording, counted from the capture's start.
+ */
+export type CaptureFrameClock = 'recorder' | 'arrival' | 'recording';
+
+export const CAPTURE_SOURCES = ['ffmpeg-gdigrab', 'ffmpeg-x11grab', 'gnome-shell-screencast', 'ffmpeg-lavfi-testsrc'] as const;
+export type CaptureSource = (typeof CAPTURE_SOURCES)[number];
+/** #134: the local-model loop's desktop frame rate ceiling. A LabVIEW-launch maximum has no upper limit (LBA-REQ-112). */
+export const MAX_CAPTURE_FPS = 30;
+/** LBA-REQ-112: `labviewBenchmarkActor.captureMaxFps` caps a LabVIEW-launch capture; the host's ingest rate sets the rest. */
+export const DEFAULT_CAPTURE_MAX_FPS = 12;
+export const MIN_CAPTURE_MAX_FPS = 1;
+
+/**
+ * LBA-REQ-112: the most frames per second a LabVIEW-launch capture may take: any number of at least 1, with no upper
+ * limit (12.5 and 1.3 are allowed). A maximum above what the host ingests lets the host set the rate.
+ */
+export function captureMaxFps(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < MIN_CAPTURE_MAX_FPS) {
+    throw new Error(`labviewBenchmarkActor.captureMaxFps must be a number of frames per second of at least ${MIN_CAPTURE_MAX_FPS}, such as 12, 12.5 or 1.3`);
+  }
+  return value;
+}
+
+/**
+ * LBA-REQ-112: the ffmpeg output option that writes only the frames the grabber delivered, with no copies added to
+ * hold a constant rate the host cannot reach. `-fps_mode` exists from ffmpeg 5.1; older builds (Ubuntu 22.04 ships
+ * 4.4) and builds whose `-version` line has no release number take `-vsync`, which every ffmpeg through 8.1 accepts.
+ */
+export function ffmpegPassthroughArgs(versionText: string): string[] {
+  const match = /^ffmpeg version n?(\d+)\.(\d+)/m.exec(versionText);
+  const fpsMode = match !== null && (Number(match[1]) > 5 || (Number(match[1]) === 5 && Number(match[2]) >= 1));
+  return fpsMode ? ['-fps_mode', 'passthrough'] : ['-vsync', 'passthrough'];
+}
+
+/** LBA-REQ-112: the file in a Wayland run folder where ffmpeg lists the time of each frame it takes from the GNOME recording. */
+export const WAYLAND_FRAME_TIMES_FILE = 'wayland-frame-times.txt';
+
+/** LBA-REQ-112: the time base, in ticks per second, of the integer `pts` ffmpeg lists in WAYLAND_FRAME_TIMES_FILE. */
+export const WAYLAND_FRAME_TIME_BASE = 1_000_000;
+
+/**
+ * LBA-REQ-112: the ffmpeg arguments that take the frames of a GNOME recording at no more than `maxFps`. The frame kept
+ * is the first in each 1/maximum slot of the recording's own timestamps, so a recording slower than the maximum, or
+ * with gaps (GNOME records only when the screen changes), gives only the frames it has: `passthrough` (from
+ * ffmpegPassthroughArgs) writes them with no copy added. The slots are centred on multiples of 1/maximum, so a
+ * recording at the maximum keeps every frame even when its timestamps jitter. The `metadata` filters list each frame
+ * kept in WAYLAND_FRAME_TIMES_FILE, a name relative to the run folder ffmpeg runs in, with its timestamp as an integer
+ * `pts` in microseconds (`settb`): older ffmpeg prints `pts_time` to six significant digits only, which after about
+ * 10,000 seconds gives neighbouring frames the same time. A maximum past GNOME_RECORDER_MAX_FRAMERATE selects nothing:
+ * the recorder runs no faster than that, so every recorded frame is kept, and `t*maximum` (1e308) cannot overflow.
+ */
+export function waylandFrameExtractionArgs(videoFile: string, framePattern: string, maxFps: number, passthrough: readonly string[]): string[] {
+  const fps = captureMaxFps(maxFps);
+  const select = `select='isnan(prev_selected_t)+gt(round(t*${fps}),round(prev_selected_t*${fps}))'`;
+  const timed = `settb=1/${WAYLAND_FRAME_TIME_BASE},metadata=mode=add:key=lba_frame:value=1,metadata=mode=print:key=lba_frame:file=${WAYLAND_FRAME_TIMES_FILE}`;
+  // Past the recorder's top every recorded frame is kept: GNOME records no faster than that, and t*maximum can overflow to infinity.
+  const filters = fps > GNOME_RECORDER_MAX_FRAMERATE ? timed : `${select},${timed}`;
+  return ['-nostdin', '-hide_banner', '-loglevel', 'error', '-i', videoFile, '-vf', filters, ...passthrough, framePattern];
+}
+
+/**
+ * LBA-REQ-112: the timestamp in seconds of each frame listed in WAYLAND_FRAME_TIMES_FILE, in the order ffmpeg wrote
+ * them, from its integer `pts` in WAYLAND_FRAME_TIME_BASE. A frame with no timestamp (`NOPTS`) cannot be timed and is
+ * refused.
+ */
+export function waylandFrameTimes(text: string): number[] {
+  return [...text.matchAll(/^frame:\s*\d+\s+pts:\s*(\S+)\s+pts_time:\S+/gm)].map((match) => {
+    if (!/^-?\d+$/.test(match[1])) throw new Error(`ffmpeg listed a frame of the GNOME recording with no time (${match[1]})`);
+    return Number(match[1]) / WAYLAND_FRAME_TIME_BASE;
+  });
+}
+
+/** LBA-REQ-117: the file in a run folder where ffmpeg lists the time it grabbed each frame of a piped capture. */
+export const FRAME_GRAB_TIMES_FILE = 'frame-grab-times.txt';
+
+/** LBA-REQ-117: the time base, in ticks per second, of the integer `pts` ffmpeg lists in FRAME_GRAB_TIMES_FILE. */
+export const FRAME_GRAB_TIME_BASE = 1_000_000;
+
+/**
+ * LBA-REQ-117: whether an ffmpeg can list each frame's grab time as the frame passes, from what
+ * `<ffmpeg> -hide_banner -h filter=metadata` prints: its `metadata` filter needs the `direct` option (ffmpeg 4.3 and
+ * later), which writes each line at once instead of when a buffer fills.
+ */
+export function ffmpegFrameGrabTimesSupported(metadataHelp: string): boolean {
+  return /^\s+direct\s+</m.test(metadataHelp);
+}
+
+/** LBA-REQ-112: the rate a capture achieved, from its frames' times (LBA-REQ-117): intervals over elapsed seconds, or null below two frames. */
+export function achievedFramesPerSecond(frameMs: readonly number[]): number | null {
+  if (frameMs.length < 2) return null;
+  const elapsedMs = frameMs[frameMs.length - 1] - frameMs[0];
+  return elapsedMs > 0 ? ((frameMs.length - 1) * 1000) / elapsedMs : null;
 }
 
 export function desktopCaptureInterval(value: unknown): number {
@@ -12,6 +119,22 @@ export function desktopCaptureInterval(value: unknown): number {
     throw new Error('Desktop frame interval must be an integer from 1 through 120 seconds');
   }
   return value;
+}
+
+/** A desktop frame rate in frames per second: a number above 0 and at most 30. */
+export function captureFramesPerSecond(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > MAX_CAPTURE_FPS) {
+    throw new Error(`Capture frame rate must be a number above 0 and at most ${MAX_CAPTURE_FPS} frames per second`);
+  }
+  return value;
+}
+
+/** The frame rate a capture was recorded at, from its capture-meta.json: framesPerSecond (the maximum of a LabVIEW-launch capture, LBA-REQ-112), else 1/interval, else 12. */
+export function captureFpsOf(meta: Pick<CaptureMetadata, 'workload' | 'frameIntervalSeconds' | 'framesPerSecond'>): number {
+  if (meta.framesPerSecond !== undefined) {
+    return meta.workload === 'labview-launch' ? captureMaxFps(meta.framesPerSecond) : captureFramesPerSecond(meta.framesPerSecond);
+  }
+  return meta.workload === 'desktop-capture' ? 1 / desktopCaptureInterval(meta.frameIntervalSeconds) : 12;
 }
 
 export function labviewCandidatesForPlatform(platform: NodeJS.Platform): string[] {
@@ -40,11 +163,20 @@ export function captureMetadataForPlatform(platform: NodeJS.Platform, sessionTyp
   return { workload: 'labview-launch', plane: 'WIN', source: 'ffmpeg-gdigrab' };
 }
 
-export function gnomeScreencastScript(): string {
+/** The GNOME recorder's `framerate` option is a signed 32-bit integer (`GLib.Variant("i")`). */
+export const GNOME_RECORDER_MAX_FRAMERATE = 2147483647;
+
+/**
+ * The GNOME Shell recorder client; the recorder takes a whole frame rate, so a fractional maximum rounds up, and a
+ * maximum past the recorder's integer range asks for that range's top (LBA-REQ-112). Stop's selection and the
+ * capture's metadata keep the configured maximum.
+ */
+export function gnomeScreencastScript(maxFps: number = DEFAULT_CAPTURE_MAX_FPS): string {
+  const framerate = Math.min(GNOME_RECORDER_MAX_FRAMERATE, Math.ceil(captureMaxFps(maxFps)));
   return [
     'const { Gio, GLib, GLibUnix } = imports.gi;',
     'const proxy = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, null, "org.gnome.Shell.Screencast", "/org/gnome/Shell/Screencast", "org.gnome.Shell.Screencast", null);',
-    'const options = { framerate: new GLib.Variant("i", 12), "draw-cursor": new GLib.Variant("b", true) };',
+    `const options = { framerate: new GLib.Variant("i", ${framerate}), "draw-cursor": new GLib.Variant("b", true) };`,
     'const [started, output] = proxy.call_sync("Screencast", new GLib.Variant("(sa{sv})", [ARGV[0], options]), Gio.DBusCallFlags.NONE, -1, null).deep_unpack();',
     'if (!started) throw new Error("GNOME Shell rejected the screencast request");',
     'print(`READY:${output}`);',
@@ -72,8 +204,55 @@ export function ffmpegCaptureArgsForPlatform(
   env: NodeJS.ProcessEnv = process.env,
   x11VideoSize?: string,
   frameIntervalSeconds?: number,
+  maxFps: number = DEFAULT_CAPTURE_MAX_FPS,
 ): string[] {
-  const frameRate = frameIntervalSeconds === undefined ? '12' : `1/${desktopCaptureInterval(frameIntervalSeconds)}`;
+  const frameRate = frameIntervalSeconds === undefined ? String(captureMaxFps(maxFps)) : `1/${desktopCaptureInterval(frameIntervalSeconds)}`;
+  return ffmpegFrameCaptureArgs(platform, framePattern, frameRate, env, x11VideoSize);
+}
+
+/**
+ * LBA-REQ-109: the same capture, streaming PNG frames to stdout so the extension's RAM ring writes the files.
+ * LBA-REQ-112: `passthrough` (from ffmpegPassthroughArgs) makes ffmpeg write only the frames it grabbed, so a host
+ * that cannot reach the maximum gives fewer frames instead of copies.
+ * LBA-REQ-117: with `grabTimes`, ffmpeg also lists each frame's grab time in FRAME_GRAB_TIMES_FILE, a name relative
+ * to the run folder ffmpeg runs in, before it writes the frame's PNG. gdigrab and x11grab stamp each frame with the
+ * wall clock in microseconds as they take it: `-copyts` keeps that stamp, `settb` lists it as an integer `pts` in
+ * microseconds (`pts_time` has too few digits), and `direct` writes each line at once. `-enc_time_base` keeps the
+ * microseconds up to the PNG encoder, so two frames in one 1/maximum slot are not reported as non-monotonic. The list
+ * is made before ffmpeg's rate conversion, which at a constant rate adds and drops frames, so `grabTimes` needs
+ * `passthrough` to keep one listed time per frame written.
+ */
+export function ffmpegPipeCaptureArgsForPlatform(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv = process.env,
+  x11VideoSize?: string,
+  frameIntervalSeconds?: number,
+  maxFps: number = DEFAULT_CAPTURE_MAX_FPS,
+  passthrough: readonly string[] = [],
+  grabTimes = false,
+): string[] {
+  const args = ffmpegCaptureArgsForPlatform(platform, 'pipe:1', env, x11VideoSize, frameIntervalSeconds, maxFps);
+  if (grabTimes && passthrough.length === 0) throw new Error('ffmpeg can list each frame\'s grab time only with its passthrough option, which keeps one listed time per frame written');
+  const timed = grabTimes
+    ? [
+      '-copyts',
+      '-vf',
+      `settb=1/${FRAME_GRAB_TIME_BASE},metadata=mode=add:key=lba_frame:value=1,metadata=mode=print:key=lba_frame:direct=1:file=${FRAME_GRAB_TIMES_FILE}`,
+      '-enc_time_base',
+      `1/${FRAME_GRAB_TIME_BASE}`,
+    ]
+    : [];
+  return [...args.slice(0, -1), ...passthrough, ...timed, '-f', 'image2pipe', '-c:v', 'png', 'pipe:1'];
+}
+
+/** The desktop frame-sequence capture argv (gdigrab on Windows, x11grab on Xorg) at an ffmpeg `-framerate` value. */
+export function ffmpegFrameCaptureArgs(
+  platform: NodeJS.Platform,
+  framePattern: string,
+  frameRate: string,
+  env: NodeJS.ProcessEnv = process.env,
+  x11VideoSize?: string,
+): string[] {
   if (platform === 'win32') {
     return ['-y', '-f', 'gdigrab', '-framerate', frameRate, '-i', 'desktop', framePattern];
   }
@@ -86,6 +265,13 @@ export function ffmpegCaptureArgsForPlatform(
     return ['-y', '-f', 'x11grab', '-framerate', frameRate, '-video_size', videoSize, '-draw_mouse', '0', '-i', display, framePattern];
   }
   throw new Error(`LabVIEW launch capture is unsupported on ${platform}`);
+}
+
+/** A synthetic frame-sequence capture (ffmpeg lavfi testsrc, read at its real rate) for CI and headless checks. */
+export function ffmpegTestSourceArgs(framePattern: string, framesPerSecond: number, size = '640x360'): string[] {
+  const fps = captureFramesPerSecond(framesPerSecond);
+  if (!/^[1-9]\d*x[1-9]\d*$/.test(size)) throw new Error('Test source size must be WIDTHxHEIGHT');
+  return ['-y', '-re', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=${fps}`, framePattern];
 }
 
 export function parseX11DisplaySize(xdpyinfo: string): string {
@@ -158,4 +344,68 @@ export function linuxSamplerScript(outFile: string): string {
     '  prev_ms=$ms',
     'done',
   ].join('\n');
+}
+
+// PowerShell sampler: fast System.Diagnostics.PerformanceCounter reads (NextValue() is sub-ms, unlike the old
+// ~0.8 s CIM loop) frame-locked to ~100 ms. Emits CPU %, used RAM MB, disk % busy (kept for back-compat) AND
+// per-PHYSICAL-DISK write/read THROUGHPUT in MB/s (decimal, bytes/1e6) for every physical disk. A modest
+// sustained write (e.g. ~11 MB/s) registers on the throughput curve even though % Disk Time barely moves.
+export function windowsSamplerScript(outFile: string): string {
+  const out = outFile.replace(/'/g, "''");
+  return [
+    "$ErrorActionPreference='SilentlyContinue'",
+    `$out='${out}'`,
+    'function NewPC($cat,$ctr,$inst){ try { if ($inst) { New-Object System.Diagnostics.PerformanceCounter $cat,$ctr,$inst } else { New-Object System.Diagnostics.PerformanceCounter $cat,$ctr } } catch { $null } }',
+    '$totalMb=[math]::Round((Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize/1024,0)',
+    "$cpu=NewPC 'Processor' '% Processor Time' '_Total'",
+    "$avail=NewPC 'Memory' 'Available MBytes' $null",
+    "$dt=NewPC 'PhysicalDisk' '% Disk Time' '_Total'",
+    "$insts=@()",
+    "try { $insts=@((New-Object System.Diagnostics.PerformanceCounterCategory 'PhysicalDisk').GetInstanceNames() | Where-Object { $_ -ne '_Total' } | Sort-Object) } catch {}",
+    '$wc=@{}; $rc=@{}',
+    "foreach($i in $insts){ $wc[$i]=NewPC 'PhysicalDisk' 'Disk Write Bytes/sec' $i; $rc[$i]=NewPC 'PhysicalDisk' 'Disk Read Bytes/sec' $i }",
+    'foreach($x in @($cpu,$dt)+$wc.Values+$rc.Values){ if($x){ try{ [void]$x.NextValue() }catch{} } }',
+    'while ($true) {',
+    '  $t0=[DateTimeOffset]::UtcNow',
+    '  $c=if($cpu){[math]::Round($cpu.NextValue(),1)}else{0}',
+    '  $am=if($avail){$avail.NextValue()}else{0}',
+    '  $r=[math]::Round($totalMb-$am,1)',
+    '  $d=if($dt){[math]::Round($dt.NextValue(),1)}else{0}',
+    '  $ds=@()',
+    '  foreach($i in $insts){',
+    '    $w=if($wc[$i]){[math]::Round($wc[$i].NextValue()/1000000,3)}else{0}',
+    '    $rd=if($rc[$i]){[math]::Round($rc[$i].NextValue()/1000000,3)}else{0}',
+    '    $nm=$i.Replace(\'"\',\'\')',
+    '    $ds+=("{""name"":"""+$nm+""",""writeMBs"":"+$w+",""readMBs"":"+$rd+"}")',
+    '  }',
+    '  $ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+    '  Add-Content -Path $out -Value ("{""ms"":"+$ms+",""cpuPct"":"+$c+",""ramMb"":"+$r+",""diskPct"":"+$d+",""disks"":["+($ds -join ",")+"]}")',
+    '  $el=([DateTimeOffset]::UtcNow-$t0).TotalMilliseconds',
+    '  $sl=100-$el; if($sl -gt 0){ Start-Sleep -Milliseconds ([int]$sl) }',
+    '}',
+  ].join('\n');
+}
+
+/** The CPU/RAM/disk sampler process for a capture: bash over /proc on Linux, PowerShell counters on Windows. */
+export function resourceSamplerCommand(platform: NodeJS.Platform, outFile: string): { command: string; args: string[]; windowsHide: boolean } {
+  if (platform === 'linux') return { command: 'bash', args: ['-c', linuxSamplerScript(outFile)], windowsHide: false };
+  return { command: 'powershell', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', windowsSamplerScript(outFile)], windowsHide: true };
+}
+
+export const EXTENSION_ID = 'svelderrainruiz.labview-benchmark-actor';
+
+/** The captures root the installed extension uses: VS Code's globalStorage for this extension + `captures`. */
+export function defaultCapturesDir(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string): string {
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  let userDir: string;
+  if (platform === 'win32') {
+    const appData = String(env.APPDATA ?? '').trim();
+    userDir = join(appData || join(home, 'AppData', 'Roaming'), 'Code', 'User');
+  } else if (platform === 'darwin') {
+    userDir = join(home, 'Library', 'Application Support', 'Code', 'User');
+  } else {
+    const config = String(env.XDG_CONFIG_HOME ?? '').trim();
+    userDir = join(config || join(home, '.config'), 'Code', 'User');
+  }
+  return join(userDir, 'globalStorage', EXTENSION_ID, 'captures');
 }

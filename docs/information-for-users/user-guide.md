@@ -85,6 +85,50 @@ release candidate from the Command Palette:
 A release publishes only when a passing, signed reviewer verdict accompanies the
 machine gates and the WIN↔LINUX plane agreement (LBA-REQ-057).
 
+## 3.3 Review TDMS files in Measurement Data Viewer
+
+A person reviews any TDMS file made from this extension's captures in
+[Measurement Data Viewer](https://wovalab.gitlab.io/open-source/docs/measurement-data-viewer/latest/index.html):
+Wovalab's free, read-only VS Code extension `wovalab.tdms-viewer` (BSD-3-Clause,
+VS Code 1.85 or later, no NI software). It is the canonical tool for that review.
+The canonical version is
+[release 0.6.0](https://gitlab.com/wovalab/open-source/vs-code-extension-for-tdms-file/-/releases/v0.6.0):
+tag commit `32b6302c427dbe16dfb54859b26cb963d5d43550`, package
+`tdms-viewer-0.6.0.vsix` of 236,042 bytes with SHA-256
+`A2EF976BB8D86A3E3FDC48D4D0567122020064293197E5CA17B9CAD0543943E0`.
+
+1. Install 0.6.0 from the Marketplace or Open VSX: on 2 Dec 2026 both served this
+   same package. If they offer a newer release, pick 0.6.0 with
+   **Install Another Version…** in the extension's context menu. Without a store,
+   download the `.vsix` from the release page, check its SHA-256, and run
+   **Extensions: Install from VSIX…**
+   ([Installation](https://wovalab.gitlab.io/open-source/docs/measurement-data-viewer/latest/installation.html)).
+2. Right-click the extension in the Extensions view and clear **Auto Update**.
+   VS Code installs extension updates automatically by default, which would
+   silently replace 0.6.0 with a release nobody has checked. Before each review,
+   confirm the Extensions view shows 0.6.0.
+3. Open the `.tdms` file from the Explorer: it opens in the viewer, read-only, so
+   the review never changes the file
+   ([Getting started](https://wovalab.gitlab.io/open-source/docs/measurement-data-viewer/latest/getting-started.html)).
+   **Capture Desktop** and **Capture LabVIEW Launch** write one frame per second per
+   stream (one stream per resolution) as
+   `captures/run-<uuid>/tdms/stream-<n>-<width>x<height>/images-00001.tdms` under the
+   capture storage root, and the Output channel prints each path after **Stop Capture**
+   ([Command Reference](./command-reference.md#tdms-for-measurement-data-viewer)).
+   Group `Images` shows the stream's `Width`, `Height` and pixel format.
+4. To learn the viewer without a capture, open the demo files from the release
+   page ([Demo files](https://wovalab.gitlab.io/open-source/docs/measurement-data-viewer/latest/demo-files.html)).
+
+A newer viewer release becomes canonical only after it is checked the same way and
+this section is updated.
+
+**Not every `.tdms` file here is TDMS.** The mprr transport files keep their own
+binary layout behind the `.tdms` extension: the "TDMS-compatible 1.0" segments
+(`capture-transport/*.tdms`, which start with `VHTRSEG1`) and the dual-packet
+`short.tdms` / `long.tdms` (`DPKT2000` packets). An NI TDMS file starts with
+`TDSm`. The viewer refuses the transport files (`not a TDMS file: the TDSm tag is
+missing (at byte 0)`), so they are not reviewed in it.
+
 ## 4. Run across multiple VMs (optional)
 
 1. Spawn the multi-VM topology (N Vagrant VMs), each with the extension

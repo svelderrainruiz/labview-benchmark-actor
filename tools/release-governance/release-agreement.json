@@ -1241,6 +1241,77 @@
               "signature": "7CQw5g0VlG0Zhjb7KlZD+YnnQItZKOWnh6YWStcN/LIAL4qgj1l7iHuPTSzvyfOftcwemTqItAuppFs9402mDA=="
             }
           }
+        },
+        "2.0.1": {
+          "summary": "extension 2.0.1 release agreement",
+          "signoffs": {
+            "WIN": {
+              "agreed": true,
+              "reviewedCommit": "4812975af7d96a49572f575856e71ba97f6a6eed",
+              "at": "2026-12-03T23:26:17.121Z",
+              "note": "Offline Windows Sandbox staged exact VSIX SHA-256 dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189 and emitted correlated DONE stage-2.0.1-4812975-json over loopback (ADR-0096)"
+            },
+            "LINUX": {
+              "agreed": true,
+              "reviewedCommit": "4812975af7d96a49572f575856e71ba97f6a6eed",
+              "at": "2026-12-03T23:26:17.121Z",
+              "note": "Cross-plane corroboration run 47210449468 and attestation e3102e7deb02c0ef68c507a77e60a755a8f0891742569c87c0d1526d27d92901 passed; repro run 47210455099 reproduced dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189"
+            }
+          },
+          "visualReview": {
+            "verdict": {
+              "schema": "labview-benchmark-actor/reviewer-verdict@1",
+              "target": {
+                "component": "extension",
+                "version": "2.0.1",
+                "commit": "4812975af7d96a49572f575856e71ba97f6a6eed",
+                "vsixSha256": "dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189"
+              },
+              "verdict": "pass",
+              "reviewer": "reviewer@vi-tech.nl",
+              "station": "WINDOWS_VM",
+              "notes": "Offline Windows Sandbox station (ADR-0096), candidate 4812975a, VSIX sha256 dcfdadf8. | Stage 4.1 to 4.3 PASS: exact VSIX staged, DONE stage-2.0.1-4812975-json over loopback. | Stage 4.4 TC run r4: TC-00 to TC-08 and TC-10 PASS; TC-09 BLOCKED (no licensed LabVIEW in the Sandbox); TC-11 BLOCKED (offline, needs a chat model). | Stage 4.5 painted clock PASS: 240 of 240 frames, frame minus painted p50 -5.6 ms, p95 abs 21.9 ms. | Stage 5.1 D: check and the operator stage 6 host verification are deferred until after publication under grant G23 (operator order 2026-12-03T23:17:05Z, discussion 149 comment 20121823). | Rendered by the commander agent at the Sandbox station with the 2.0.1 reviewer key. | route: ui (windows-sandbox sign-release.ps1)",
+              "evidence": [
+                {
+                  "kind": "cross-plane-run",
+                  "ref": "47210449468"
+                },
+                {
+                  "kind": "attestation-sha256",
+                  "ref": "e3102e7deb02c0ef68c507a77e60a755a8f0891742569c87c0d1526d27d92901"
+                },
+                {
+                  "kind": "windows-stage",
+                  "ref": "stage-2.0.1-4812975-json"
+                },
+                {
+                  "kind": "reviewer-infrastructure-receipt-sha256",
+                  "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
+                }
+              ],
+              "renderedAt": "2026-12-03T23:24:51.225Z"
+            },
+            "signOff": {
+              "schema": "labview-benchmark-actor/acg-human-signoff-v1",
+              "subject": {
+                "verdictDigest": "9ee2cd7d30bb51eaa74818de11c31c77e508bb9ff85906d5088340afcbecdd05",
+                "consensusVerdict": "pass",
+                "target": {
+                  "component": "extension",
+                  "version": "2.0.1",
+                  "commit": "4812975af7d96a49572f575856e71ba97f6a6eed",
+                  "vsixSha256": "dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189"
+                }
+              },
+              "reviewer": "reviewer@vi-tech.nl",
+              "decision": "approve",
+              "station": "WINDOWS_VM",
+              "algorithm": "ed25519",
+              "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3jWuYyzkcI58PMSeMNHsAbdT9ju/rsKSPPwkBN0k9WY=\n-----END PUBLIC KEY-----\n",
+              "signedAt": "2026-12-03T23:24:51.227Z",
+              "signature": "W38GVCZoNneAWfn9wsIkDr+3AwhvbdJQe7Ainsg8gdVpE5y0my0tqwmu/fKMzzLBUMIKUsI5f9/adq4njbWuDg=="
+            }
+          }
         }
       }
     }

@@ -76,11 +76,41 @@ function nearestSampleFactory(samples) {
 const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /**
+ * The short packets the dual-packet receipt correlates. Without framesWithoutPayload: one per record frame, keyed by
+ * its index. With them: every short packet in frame-number order, a frame without payload carrying longBytes 0, each
+ * keyed by its position among the short packets. A number that also has an image counts as written.
+ */
+function dualPacketFrames(outFrames, inFrames, framesWithoutPayload) {
+  const missing = Array.isArray(framesWithoutPayload) ? framesWithoutPayload : [];
+  if (missing.length === 0) {
+    return outFrames.map((f) => ({ frameIndex: f.index, shortBytes: SHORT_PACKET_BYTES, longBytes: f.imageBytes }));
+  }
+  const slots = inFrames.map((f, i) => {
+    if (!Number.isSafeInteger(f.frameNumber)) {
+      throw new Error(`buildLaunchCapture: frames[${i}].frameNumber must be an integer when framesWithoutPayload is given`);
+    }
+    return { frameNumber: f.frameNumber, longBytes: outFrames[i].imageBytes };
+  });
+  const written = new Set(slots.map((s) => s.frameNumber));
+  for (const n of new Set(missing)) {
+    if (!Number.isSafeInteger(n)) throw new Error(`buildLaunchCapture: framesWithoutPayload holds ${JSON.stringify(n)}, not a frame number`);
+    if (!written.has(n)) slots.push({ frameNumber: n, longBytes: 0 });
+  }
+  slots.sort((a, b) => a.frameNumber - b.frameNumber);
+  return slots.map((s, position) => ({ frameIndex: position, shortBytes: SHORT_PACKET_BYTES, longBytes: s.longBytes }));
+}
+
+/**
  * Assemble a launch-capture@1 record.
  *
  * @param {object} input
- * @param {Array<{index?:number, ms?:number, imageFile:string, imageBytes?:number, dhashHex?:string}>} input.frames
- *   the captured frames IN ORDER (imageFile = VM-local path/name of the PNG long-packet payload).
+ * @param {Array<{index?:number, ms?:number, imageFile:string, imageBytes?:number, dhashHex?:string, frameNumber?:number}>} input.frames
+ *   the captured frames IN ORDER (imageFile = VM-local path/name of the PNG long-packet payload; frameNumber = the
+ *   producer's number for the frame, e.g. n in frame-<n>.png).
+ * @param {number[]} [input.framesWithoutPayload] producer frame numbers whose short packet has no long payload (the
+ *   capture ring deferred or lost the PNG, LBA-REQ-109). frames[] still holds only the frames with an image, but the
+ *   dual-packet receipt then covers every short packet in frame-number order, so each of these is a
+ *   missing-long-payload and its frameIndex is the position among all short packets. Needs frameNumber on frames.
  * @param {Array<{ms:number, cpuPct?:number, ramMb?:number, diskPct?:number, disks?:Array<{name:string,writeMBs?:number,readMBs?:number}>, counters?:object}>} [input.resourceSamples]
  *   CPU/RAM/disk (and/or a v2 counters{} object, and/or per-physical-disk throughput) samples at any cadence; each frame takes its nearest-in-time sample.
  * @param {number} [input.startMs] epoch ms of frame 0 (defaults to frames[0].ms or 0).
@@ -138,11 +168,7 @@ export function buildLaunchCapture(input) {
   const diskNames = [...new Set(outFrames.flatMap((f) => (Array.isArray(f.disks) ? f.disks.map((d) => d.name) : [])))].sort();
 
   // mprr dual-packet correlation: short (timing+metrics) always present; long (image) admitted while it fits.
-  const dualFrames = outFrames.map((f) => ({
-    frameIndex: f.index,
-    shortBytes: SHORT_PACKET_BYTES,
-    longBytes: f.imageBytes,
-  }));
+  const dualFrames = dualPacketFrames(outFrames, frames, input.framesWithoutPayload);
   const dualPacket = correlateDualStream(dualFrames, {
     capacityBytes: Number.isFinite(input.capacityBytes) ? input.capacityBytes : Infinity,
   });

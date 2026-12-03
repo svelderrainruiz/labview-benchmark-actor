@@ -44,6 +44,14 @@ check('deterministic', JSON.stringify(buildLaunchCapture({ frames, resourceSampl
 // dual-packet degradation: a tiny capacity defers longs (short continuity protected).
 const tight = buildLaunchCapture({ frames, resourceSamples, startMs, fps: 12, capacityBytes: 24 * 6 + 1500 });
 check('tight capacity defers some long payloads (short-protected)', tight.dualPacket.authoritative === false && tight.dualPacket.authoritativeFrames < 6);
+// Ring captures (LBA-REQ-109): frames 2 and 4 of 1..6 have a short packet but no PNG, so the receipt covers six short
+// packets in frame-number order with those two as missing long payloads, exactly as the canonical model correlates them.
+const ringFrames = [1, 3, 5, 6].map((n) => ({ imageFile: 'frame-' + String(n).padStart(5, '0') + '.png', imageBytes: 1000 + n, frameNumber: n }));
+const ringCap = buildLaunchCapture({ frames: ringFrames, framesWithoutPayload: [4, 2], startMs, fps: 12 });
+const ringCanon = canonicalDual([1, 2, 3, 4, 5, 6].map((n, position) => ({ frameIndex: position, shortBytes: 24, longBytes: [2, 4].includes(n) ? 0 : 1000 + n })), {});
+check('ring frames without payload degrade the receipt like canonical mprrDualPacket', JSON.stringify(ringCanon) === JSON.stringify(ringCap.dualPacket)
+  && ringCap.dualPacket.outcome === 'degraded-long-deferred' && ringCap.dualPacket.authoritativeFrames === 4 && ringCap.frameCount === 4,
+  JSON.stringify(ringCap.dualPacket));
 let threw = false;
 try { buildLaunchCapture({ frames: [] }); } catch { threw = true; }
 check('empty frames throws', threw);
