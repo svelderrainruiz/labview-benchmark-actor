@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-03
+
+### Fixed
+
+- Corrected the bundled agent instructions to download and install the matching `lbabus` 0.17.1 package.
+
 ## [2.0.0] - 2026-12-03
 
 ### Added

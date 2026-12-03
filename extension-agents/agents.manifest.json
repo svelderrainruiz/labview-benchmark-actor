@@ -1,5 +1,5 @@
 {
   "schema": "labview-benchmark-actor/extension-agents@v1",
-  "version": "0.3.34",
-  "sha256": "11c4e0ea12e20b727ef74bfa4694cee86a27d55455edca465002166d648a6dff"
+  "version": "0.3.35",
+  "sha256": "9e03f297a790924cbbb0a3d9ecd40edefae6fb8125d803c11ee7c23fe9e459d4"
 }
