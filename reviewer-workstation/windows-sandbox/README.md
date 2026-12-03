@@ -45,7 +45,8 @@ unpack the media into them with Windows' `tar.exe`:
   `tar.exe -xjf Git-<version>-64-bit.tar.bz2 -C <kit>\git --exclude dev/fd --exclude dev/stdin --exclude dev/stdout --exclude dev/stderr --exclude etc/mtab`
 - PowerShell 7 and Python: `tar.exe -xf <zip> -C <kit>\pwsh` and `tar.exe -xf <zip> -C <kit>\python`.
 - The lbabus source, on a networked machine: `git clone --bare https://github.com/svelderrainruiz/lbabus lbabus.git`,
-  then `git -C lbabus.git bundle create lbabus-<version>-src.bundle refs/tags/<lbabusRelease.tag>`. Git object ids are
+  then `git -C lbabus.git bundle create <kit>\lbabus\lbabus-<version>-src.bundle refs/tags/<lbabusRelease.tag>`. The
+  output path is absolute because `-C` would put a relative one inside `lbabus.git`. Git object ids are
   content hashes, so the Sandbox checks the clone against the pinned commit and tag object, not the bundle's bytes.
 
 Add `-WhatIf` (alias of `-DryRun`) to any driver to print the ordered plan, ending in one `LBA_PLAN_JSON=` line,
