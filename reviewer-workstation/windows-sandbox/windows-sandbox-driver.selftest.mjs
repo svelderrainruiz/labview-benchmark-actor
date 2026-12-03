@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix as pathPosix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -532,7 +532,8 @@ test('S18', "win-plane-validate brings the gates' toolchain: Git's bash, PowerSh
   assert.equal(r.status, 0, r.stderr + r.stdout);
   const maps = r.plan.find((s) => s.op === 'wsb-config').detail;
   for (const m of [`C:\\git=${join(work, 'git')} (ro)`, `C:\\Program Files\\PowerShell\\7=${join(work, 'pwsh')} (ro)`, `C:\\python=${join(work, 'python')} (ro)`]) assert.ok(maps.includes(m), `${m} in ${maps}`);
-  assert.ok(step(r.plan, 'copy-in', lbabusSource) >= 0, 'the lbabus source bundle outside a kit is copied in');
+  // The driver names the input by its full path, which expands an 8.3 temp folder (C:\Users\RUNNER~1\...) to its long name.
+  assert.ok(step(r.plan, 'copy-in', realpathSync.native(lbabusSource)) >= 0, 'the lbabus source bundle outside a kit is copied in');
   const [bundle, source, validate] = ['bundle', 'lbabus source', 'validate'].map((n) => step(r.plan, 'sbx-run', n));
   assert.ok(bundle >= 0 && bundle < source && source < validate, `bundle ${bundle}, lbabus source ${source}, validate ${validate}`);
   assert.match(r.plan[bundle].detail, /git bundle verify in an empty bare repository/);
