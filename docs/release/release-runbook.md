@@ -125,7 +125,7 @@ calls `wsb` and copies files through the mapped folders. Print the ordered plan 
 | Sandbox path | Host source | Mode |
 | --- | --- | --- |
 | `C:\src` | the candidate checkout | read-only |
-| `C:\lba-kit` | the kit (node, MinGit, lbabus, VS Code zip) | read-only |
+| `C:\lba-kit` | the kit (node, Git for Windows, PowerShell 7, Python, lbabus and its source bundle, VS Code zip) | read-only |
 | `C:\in` | the explicit inputs (VSIX, attestation, allowlist) | read-only |
 | `C:\keys` | the exact-version key folder | read-write in `generate-keys.ps1` only; read-only in `sign-release.ps1` |
 | `C:\results` | the new results folder (`-Out`) | read-write |

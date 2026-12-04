@@ -23,7 +23,10 @@ the Sandbox from the candidate checkout mapped read-only at `C:\src`.
 | Kit entry | Parameter that overrides it | Check |
 | --- | --- | --- |
 | `node-v<.nvmrc>-win-x64\node.exe` | `-NodeDir` | its version equals the candidate's `.nvmrc` |
-| `mingit\cmd\git.exe` (`win-plane-validate.ps1` only) | `-GitDir` | present |
+| `git\cmd\git.exe` and `git\bin\bash.exe`, Git for Windows (`win-plane-validate.ps1` only) | `-GitDir` | present, with its bash (MinGit has none) |
+| `pwsh\pwsh.exe`, PowerShell 7 from `PowerShell-<version>-win-x64.zip` (`win-plane-validate.ps1`) | `-PwshDir` | present |
+| `python\python.exe`, Python from `python-<version>-amd64.zip` (`win-plane-validate.ps1`) | `-PythonDir` | present |
+| `lbabus\lbabus-<version>-src.bundle`, a git bundle of the pinned lbabus tag (`win-plane-validate.ps1`) | `-LbabusSource` | present; in the Sandbox its clone at `lbabusRelease.tag` must check out `lbabusRelease.commit`, the tag must be `lbabusRelease.tagObject` (the candidate's `release-components.json`) and the checkout must be clean |
 | `lbabus\lbabus-<version>-win-x64.exe` | `-LbabusExe` | sha256 equals the candidate's `release-components.json` pin, on the host and again in the Sandbox |
 | `VSCode-win32-x64-<version>.zip` (one only) | `-VsCodeZip` | present (rehearsed with 1.149.0, sha256 `91bf0866248dbcfef83a948e41e5c35b9e3c22b2b94563ec5af8b8fa6fcb47db`) |
 | `wovalab.tdms-viewer-0.6.0.vsix` (`exercise.ps1 -Suite d-check`) | `-Mdv` | present (sha256 `a2ef976bb8d86a3e3fdc48d4d0567122020064293197e5ca17b9cad0543943e0`) |
@@ -32,6 +35,19 @@ the Sandbox from the candidate checkout mapped read-only at `C:\src`.
 
 The kit folder is mapped read-only at `C:\lba-kit`. A kit file given outside the kit folder is copied into the
 control folder on its own; its folder is never mapped, because it may hold other files.
+
+`win-plane-validate.ps1` needs more than node and git: the candidate's packaging gate runs every local gate, and those
+call Git's bash, `pwsh`, `python` and the lbabus source. Create `<kit>\git`, `<kit>\pwsh` and `<kit>\python`, then
+unpack the media into them with Windows' `tar.exe`:
+
+- Git for Windows from `Git-<version>-64-bit.tar.bz2`, leaving out its five symbolic links, which `tar.exe` cannot
+  create and the MSYS runtime provides at run time:
+  `tar.exe -xjf Git-<version>-64-bit.tar.bz2 -C <kit>\git --exclude dev/fd --exclude dev/stdin --exclude dev/stdout --exclude dev/stderr --exclude etc/mtab`
+- PowerShell 7 and Python: `tar.exe -xf <zip> -C <kit>\pwsh` and `tar.exe -xf <zip> -C <kit>\python`.
+- The lbabus source, on a networked machine: `git clone --bare https://github.com/svelderrainruiz/lbabus lbabus.git`,
+  then `git -C lbabus.git bundle create <kit>\lbabus\lbabus-<version>-src.bundle refs/tags/<lbabusRelease.tag>`. The
+  output path is absolute because `-C` would put a relative one inside `lbabus.git`. Git object ids are
+  content hashes, so the Sandbox checks the clone against the pinned commit and tag object, not the bundle's bytes.
 
 Add `-WhatIf` (alias of `-DryRun`) to any driver to print the ordered plan, ending in one `LBA_PLAN_JSON=` line,
 without calling `wsb`, taking the mutex or writing a file.
@@ -62,7 +78,9 @@ kept as `visual-verdict-<v>.json` in `-Out`, and no quorum is signed. Exit 0 alw
 | `C:\src` | `-CandidateRepo` | read-only |
 | `C:\lba-tooling` | the checkout holding this driver (stage, sign) | read-only |
 | `C:\Program Files\nodejs` | the kit's node (`-NodeDir`) | read-only |
-| `C:\git` | the kit's MinGit (`-GitDir`, validate only) | read-only |
+| `C:\git` | the kit's Git for Windows (`-GitDir`, validate only) | read-only |
+| `C:\Program Files\PowerShell\7` | the kit's PowerShell 7 (`-PwshDir`, validate only) | read-only |
+| `C:\python` | the kit's Python (`-PythonDir`, validate only) | read-only |
 | `C:\lba-kit` | `-Kit` | read-only |
 | `C:\lba-run` | a fresh control folder: the step scripts and `in-sandbox\*` | read-only |
 | `C:\in` | the explicit inputs (VSIX, attestation, allowlist, sign-off, kit files outside the kit) | read-only |
@@ -86,7 +104,7 @@ the results or any other mapped folder, and keys are never overwritten. A key fi
 | Script | Does | Pass |
 | --- | --- | --- |
 | `probe-loopback.ps1 -CandidateRepo [-Kit\|-NodeDir -LbabusExe] [-Version] [-Commit] [-TcpPort 7420] [-TimeoutSec 120]` | the WIN closed loop over 127.0.0.1: the candidate's stage sender (sender WIN) and `await-agent-reply.mjs`, then `record-release-stage.mjs` | `probe-readback.json` is a matched DONE from WIN for the stage task; the recorder exits 0 |
-| `win-plane-validate.ps1 -CandidateRepo -Branch -ExpectCommit [-Bundle] [-NpmCache] [-Kit\|-NodeDir -GitDir] [-TimeoutSec 3600]` | clones `-Bundle` (or a bundle of the candidate's `.git`, made inside the Sandbox), `npm ci` offline (`npm_config_offline=true`) from the cache, runs the candidate's WIN-plane validator | `winPlaneReady` is true and the head equals `-ExpectCommit` |
+| `win-plane-validate.ps1 -CandidateRepo -Branch -ExpectCommit [-Bundle] [-NpmCache] [-Kit\|-NodeDir -GitDir -PwshDir -PythonDir -LbabusSource] [-TimeoutSec 3600]` | verifies `-Bundle` (or a bundle of the candidate's `.git`, made inside the Sandbox) in an empty bare repository, clones the lbabus source bundle at its pin into the offline lbabus cache (`LBABUS_CACHE`), then runs the candidate's WIN-plane validator with Git's bash, PowerShell 7 and Python on `PATH`: clone, `npm ci` offline (`npm_config_offline=true`) from the cache, and the packaging gate, which runs every local gate | `winPlaneReady` is true and the head equals `-ExpectCommit` |
 | `release-stage-win.ps1 -Version -Commit -Vsix -Attestation -CandidateRepo [-Kit\|-NodeDir -LbabusExe -VsCodeZip] [-TcpPort 7420] [-Reviewer] [-TimeoutSec 300]` | the hyperv order over loopback: compare tooling, lbabus pin, VSIX hash, plan, stage, install, awaiter, send, record | `staged-frame-WIN-<version>.json`: a matched `release-stage@1` DONE from WIN bound to the candidate |
 | `generate-keys.ps1 -Version -CandidateRepo -KeyDir [-Kit\|-NodeDir] [-Reviewer]` | enrolls the visual and quorum keys into `C:\keys` | the public entries in the results; no private key in them |
 | `sign-release.ps1 -Version -Commit -Vsix -Attestation -CandidateRepo -KeyDir [-Kit\|...] [-Allowlist] [-Route UI\|Cli\|Manual] [-Verdict pass\|changes\|fail] [-Notes] [-UiAttempts 2] [-UiTimeoutSec 120] [-NoFallback]` | one signed-in lifetime: stage, guard (reviewed == shipped), install, configure, set the review target, render the visual verdict, verify it, sign and verify the quorum | `visual-verdict-<v>.json` (decision `pass`) and `quorum-signoff-<v>.json` verify against `-Allowlist`; a signed `changes` or `fail` exits 5 after the verdict |
@@ -137,5 +155,8 @@ refused, that the painted-clock harness refuses an existing `-Results` folder an
 untouched, that an existing key folder with another user's rule ends with exactly the owner-only ACL and that the ACL
 check refuses any other rule, a deny rule, inheritance or another owner (exit 6), that a fractional `-Fps 12.5` or
 `-MaxFps 12.5` reaches crosscheck and the harness as `12.5` under a de-DE culture while a comma decimal such as `12,5`
-is refused, and that `-WhatIf` calls no `wsb`. The pwsh cases need pwsh on Windows and are reported as skipped elsewhere. Run it inside
+is refused, that `win-plane-validate.ps1` maps Git, PowerShell 7 and Python, refuses (exit 2) a Git without bash, a
+missing `pwsh.exe`, `python.exe` or lbabus source bundle and a candidate that pins no lbabus source, verifies the bundle
+in an empty bare repository and clones the lbabus source at its pin before the validator, and that `-WhatIf` calls no
+`wsb`. The pwsh cases need pwsh on Windows and are reported as skipped elsewhere. Run it inside
 a Sandbox or on the Linux workstation, as all repository code.

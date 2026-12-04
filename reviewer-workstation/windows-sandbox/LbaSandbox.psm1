@@ -115,11 +115,14 @@ function Assert-LbaNoPrivateKey {
   if ($hits.Count -gt 0) { throw "LBA_GATE: private-key material in the results: $(($hits | ForEach-Object { $_.FullName }) -join ', '); delete it and treat the key as exposed" }
 }
 
-# The kit: node (the candidate's .nvmrc version), MinGit, lbabus and the VS Code zip, each overridable.
+# The kit: node (the candidate's .nvmrc version), Git for Windows, lbabus and the VS Code zip, each overridable.
+# -NeedsToolchain adds what the candidate's local gates call: Git's bash, PowerShell 7, Python and the pinned lbabus
+# source as a git bundle.
 function Resolve-LbaKit {
   [CmdletBinding()]
   param([string]$Kit, [Parameter(Mandatory)][string]$CandidateRepo, [string]$NodeDir, [string]$GitDir, [string]$LbabusExe, [string]$VsCodeZip,
-        [switch]$NeedsGit, [switch]$NeedsLbabus, [switch]$NeedsVsCode)
+        [string]$PwshDir, [string]$PythonDir, [string]$LbabusSource,
+        [switch]$NeedsGit, [switch]$NeedsLbabus, [switch]$NeedsVsCode, [switch]$NeedsToolchain)
   if ($Kit) { Assert-LbaArgument (Test-Path -LiteralPath $Kit -PathType Container) "-Kit $Kit is not a folder" }
   $nvmrc = Join-Path $CandidateRepo '.nvmrc'
   Assert-LbaArgument (Test-Path -LiteralPath $nvmrc) "-CandidateRepo $CandidateRepo has no .nvmrc (is it a candidate checkout?)"
@@ -130,11 +133,25 @@ function Resolve-LbaKit {
   $have = [string](Get-Item -LiteralPath $nodeExe).VersionInfo.ProductVersion
   Assert-LbaArgument ([bool]$have -and $have.TrimStart('v') -eq $nodeVersion) "$nodeExe is node '$have' (its ProductVersion), not the candidate's .nvmrc $nodeVersion"
   $script:NodeVersion = $nodeVersion
-  $r = [ordered]@{ Kit = $Kit; NodeDir = $NodeDir; NodeVersion = $nodeVersion; GitDir = $null; LbabusExe = $null; VsCodeZip = $null }
-  if ($NeedsGit) {
-    if (-not $GitDir) { Assert-LbaArgument ([bool]$Kit) 'give -Kit or -GitDir'; $GitDir = Join-Path $Kit 'mingit' }
-    Assert-LbaArgument (Test-Path -LiteralPath (Join-Path $GitDir 'cmd\git.exe')) "$GitDir has no cmd\git.exe (the kit needs MinGit)"
+  $r = [ordered]@{ Kit = $Kit; NodeDir = $NodeDir; NodeVersion = $nodeVersion; GitDir = $null; LbabusExe = $null; VsCodeZip = $null
+    PwshDir = $null; PythonDir = $null; LbabusSource = $null }
+  if ($NeedsGit -or $NeedsToolchain) {
+    if (-not $GitDir) { Assert-LbaArgument ([bool]$Kit) 'give -Kit or -GitDir'; $GitDir = Join-Path $Kit 'git' }
+    Assert-LbaArgument (Test-Path -LiteralPath (Join-Path $GitDir 'cmd\git.exe')) "$GitDir has no cmd\git.exe (the kit needs Git for Windows)"
     $r.GitDir = $GitDir
+  }
+  if ($NeedsToolchain) {
+    Assert-LbaArgument (Test-Path -LiteralPath (Join-Path $GitDir 'bin\bash.exe')) "$GitDir has no bin\bash.exe (the gates need the full Git for Windows with its bash, not MinGit)"
+    if (-not $PwshDir) { Assert-LbaArgument ([bool]$Kit) 'give -Kit or -PwshDir'; $PwshDir = Join-Path $Kit 'pwsh' }
+    Assert-LbaArgument (Test-Path -LiteralPath (Join-Path $PwshDir 'pwsh.exe')) "$PwshDir has no pwsh.exe (the kit needs PowerShell 7)"
+    if (-not $PythonDir) { Assert-LbaArgument ([bool]$Kit) 'give -Kit or -PythonDir'; $PythonDir = Join-Path $Kit 'python' }
+    Assert-LbaArgument (Test-Path -LiteralPath (Join-Path $PythonDir 'python.exe')) "$PythonDir has no python.exe (the kit needs Python)"
+    $pin = Get-LbaLbabusSourcePin -CandidateRepo $CandidateRepo
+    if (-not $LbabusSource) { Assert-LbaArgument ([bool]$Kit) 'give -Kit or -LbabusSource'; $LbabusSource = Join-Path $Kit "lbabus\$($pin.Bundle)" }
+    Assert-LbaArgument (Test-Path -LiteralPath $LbabusSource -PathType Leaf) "$LbabusSource does not exist (the kit needs the pinned lbabus source as a git bundle, lbabus\$($pin.Bundle))"
+    $r.PwshDir = $PwshDir
+    $r.PythonDir = $PythonDir
+    $r.LbabusSource = $LbabusSource
   }
   if ($NeedsLbabus) {
     if (-not $LbabusExe) {
@@ -160,9 +177,10 @@ function Resolve-LbaKit {
 }
 
 # The read-only maps every station gets: the candidate (C:\src), this tooling tree when given (C:\lba-tooling), node
-# (C:\Program Files\nodejs), MinGit (C:\git) and the kit folder (C:\lba-kit). A kit file given outside the kit folder
-# is returned in Inputs (copied to C:\in), never reached by mapping its folder. Returns the maps, the inputs and the
-# Sandbox path of each kit file.
+# (C:\Program Files\nodejs), Git for Windows (C:\git), PowerShell 7 (C:\Program Files\PowerShell\7) and Python
+# (C:\python) when resolved, and the kit folder (C:\lba-kit). A kit file given outside the kit folder is returned in
+# Inputs (copied to C:\in), never reached by mapping its folder. Returns the maps, the inputs and the Sandbox path of
+# each kit file.
 function Get-LbaStationMaps {
   [CmdletBinding()] param([Parameter(Mandatory)][string]$CandidateRepo, [Parameter(Mandatory)]$KitInfo, [string]$ToolingRoot)
   $maps = New-Object System.Collections.ArrayList
@@ -170,11 +188,13 @@ function Get-LbaStationMaps {
   if ($ToolingRoot) { [void]$maps.Add([pscustomobject]@{ Host = (Resolve-Path -LiteralPath $ToolingRoot).Path; Sandbox = 'C:\lba-tooling' }) }
   [void]$maps.Add([pscustomobject]@{ Host = $KitInfo.NodeDir; Sandbox = 'C:\Program Files\nodejs' })
   if ($KitInfo.GitDir) { [void]$maps.Add([pscustomobject]@{ Host = $KitInfo.GitDir; Sandbox = 'C:\git' }) }
+  if ($KitInfo.PwshDir) { [void]$maps.Add([pscustomobject]@{ Host = $KitInfo.PwshDir; Sandbox = 'C:\Program Files\PowerShell\7' }) }
+  if ($KitInfo.PythonDir) { [void]$maps.Add([pscustomobject]@{ Host = $KitInfo.PythonDir; Sandbox = 'C:\python' }) }
   $kitRoot = $null
   if ($KitInfo.Kit) { $kitRoot = ([IO.Path]::GetFullPath($KitInfo.Kit)).TrimEnd('\') + '\'; [void]$maps.Add([pscustomobject]@{ Host = $KitInfo.Kit; Sandbox = 'C:\lba-kit' }) }
   $paths = @{}
   $inputs = New-Object System.Collections.ArrayList
-  foreach ($key in @('LbabusExe', 'VsCodeZip')) {
+  foreach ($key in @('LbabusExe', 'VsCodeZip', 'LbabusSource')) {
     $file = $KitInfo.$key
     if (-not $file) { continue }
     $full = [IO.Path]::GetFullPath($file)
@@ -461,6 +481,23 @@ function Assert-LbaLbabusPin {
     if ($have -ne $pin) { throw "LBA_GATE: $LbabusExe hashes to $have, not the pinned $asset $pin" }
   }
   return [pscustomobject]@{ Asset = $asset; Sha256 = $pin }
+}
+
+# The lbabus source pin: the candidate's release-components.json names the tag, its tag object and its commit, and the
+# kit holds that tag as a git bundle, lbabus\lbabus-<version>-src.bundle. Git object ids are content hashes, so the
+# clone inside the Sandbox is checked against them, not the bundle bytes. Reads JSON; runs no repository code.
+function Get-LbaLbabusSourcePin {
+  [CmdletBinding()] param([Parameter(Mandatory)][string]$CandidateRepo)
+  $components = Get-Content -Raw -LiteralPath (Join-Path $CandidateRepo 'release-components.json') | ConvertFrom-Json
+  $field = { param($o, [string]$n) if ($null -ne $o -and $o.PSObject.Properties[$n]) { return [string]$o.$n }; return '' }
+  $release = $null
+  if ($components.PSObject.Properties['lbabusRelease']) { $release = $components.lbabusRelease }
+  $version = & $field $components 'lbabus'
+  $tag = & $field $release 'tag'
+  $commit = & $field $release 'commit'
+  $tagObject = & $field $release 'tagObject'
+  Assert-LbaArgument ($version -match '^[0-9A-Za-z][0-9A-Za-z.-]*$' -and $tag -match '^[0-9A-Za-z][0-9A-Za-z._-]*$' -and $commit -match '^[0-9a-f]{40}$' -and $tagObject -match '^[0-9a-f]{40}$') "the candidate's release-components.json pins no lbabus source (lbabus, and lbabusRelease tag, commit and tagObject)"
+  return [pscustomobject]@{ Tag = $tag; Commit = $commit; TagObject = $tagObject; Bundle = "lbabus-$version-src.bundle" }
 }
 
 # Station bootstrap (System): node --version must be the candidate's .nvmrc version (Resolve-LbaKit checked the same on
@@ -804,6 +841,6 @@ Export-ModuleMember -Function Start-LbaPlan, Test-LbaDryRun, Add-LbaStep, Get-Lb
   Get-LbaHostSha256, Invoke-LbaHost, Assert-LbaToolingMatchesCandidate, ConvertTo-LbaArgumentString,
   Get-LbaWsbCommand, Assert-LbaNoNetwork, New-LbaWsbConfig, Assert-LbaNotKeyFile, Assert-LbaNoPrivateKey, Resolve-LbaKit, Get-LbaStationMaps,
   Enter-LbaSandboxLock, Exit-LbaSandboxLock, Start-LbaSandbox, Stop-LbaSandbox, Connect-LbaSandbox, Invoke-LbaSandbox, Wait-LbaSandboxStep, Wait-LbaSandboxLog,
-  Use-LbaStation, Invoke-LbaStation, Read-LbaResultJson, Get-LbaStation, Assert-LbaLbabusPin, Invoke-LbaBootstrap, Invoke-LbaStagePlan, Invoke-LbaInstall,
+  Use-LbaStation, Invoke-LbaStation, Read-LbaResultJson, Get-LbaStation, Assert-LbaLbabusPin, Get-LbaLbabusSourcePin, Invoke-LbaBootstrap, Invoke-LbaStagePlan, Invoke-LbaInstall,
   Assert-LbaStagedFrame, Assert-LbaKeyDirOutsideRepos, Get-LbaKeyDirAclProblem, Assert-LbaKeyDirAcl, Protect-LbaKeyDir, Write-LbaControlFile, Invoke-LbaStageVsix, Invoke-LbaGuard, Invoke-LbaConfigureVisual,
   Set-LbaSandboxTarget, Invoke-LbaUiVerdict, Invoke-LbaCliVerdict, Wait-LbaManualVerdict, Save-LbaSandboxVerdict, Assert-LbaVerdictDecision, Stop-LbaUnlessPass, Test-LbaSandboxVerdict, Invoke-LbaQuorumSign, Test-LbaSandboxQuorum

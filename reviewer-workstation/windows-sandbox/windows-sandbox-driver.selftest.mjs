@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix as pathPosix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +51,8 @@ put(join(kit, 'wovalab.tdms-viewer-0.6.0.vsix'), 'fake mdv');
 const inputs = join(work, 'inputs');
 const lbabus = join(inputs, lbabusAsset);
 put(lbabus, 'fake lbabus');
+const lbabusSource = join(inputs, `lbabus-${components.lbabus}-src.bundle`);
+put(lbabusSource, 'fake lbabus source bundle');
 put(join(inputs, 'VSCode-win32-x64-1.0.0.zip'), 'fake zip');
 put(join(inputs, 'candidate.vsix'), 'fake vsix');
 put(join(inputs, 'scratch-allowlist.json'), '{}');
@@ -104,7 +106,8 @@ const common = { CandidateRepo: candidate, NodeDir: node };
 const stage = { Version: version, Commit: commit, Vsix: join(inputs, 'candidate.vsix'), Attestation: attestationPath, LbabusExe: lbabus, VsCodeZip: join(inputs, 'VSCode-win32-x64-1.0.0.zip') };
 const ARGS = {
   'probe-loopback': () => ({ ...common, LbabusExe: lbabus }),
-  'win-plane-validate': () => ({ ...common, Branch: 'release/2.0.0', ExpectCommit: commit, Bundle: join(work, 'run', 'trace.det'), GitDir: join(work, 'git'), NpmCache: join(work, 'npm-cache') }),
+  'win-plane-validate': () => ({ ...common, Branch: 'release/2.0.0', ExpectCommit: commit, Bundle: join(work, 'run', 'trace.det'), GitDir: join(work, 'git'), NpmCache: join(work, 'npm-cache'),
+    PwshDir: join(work, 'pwsh'), PythonDir: join(work, 'python'), LbabusSource: lbabusSource }),
   'release-stage-win': () => ({ ...common, ...stage }),
   'generate-keys': () => ({ ...common, Version: version, KeyDir: join(work, `keys-new-${outNo}`) }),
   'sign-release': () => ({ ...common, ...stage, KeyDir: keys, Allowlist: join(inputs, 'scratch-allowlist.json') }),
@@ -114,6 +117,9 @@ const ARGS = {
   'measure-stage6': () => ({ ...common, RunFolder: join(work, 'run') }),
 };
 put(join(work, 'git', 'cmd', 'git.exe'), '');
+put(join(work, 'git', 'bin', 'bash.exe'), '');
+put(join(work, 'pwsh', 'pwsh.exe'), '');
+put(join(work, 'python', 'python.exe'), '');
 mkdirSync(join(work, 'npm-cache', '_cacache'), { recursive: true });
 
 function ps(script, params, { env = {}, flags = ['-WhatIf'] } = {}) {
@@ -518,6 +524,41 @@ test('S17', 'a fractional fps survives under a de-DE culture: -Fps 12.5 reaches 
   assert.match(commaRun.text, /LBA_USAGE:-MaxFpsmustbeanumberofframespersecondofatleast1withadotasthedecimalseparator/, commaRun.stdout + commaRun.stderr);
   assert.ok(!commaRun.wsbCalled, 'the harness called wsb for -MaxFps 12,5');
   assert.ok(!existsSync(join(work, 'fc-fps-comma')), 'the harness created a results folder for -MaxFps 12,5');
+}, { needsPwsh: true });
+
+test('S18', "win-plane-validate brings the gates' toolchain: Git's bash, PowerShell 7, Python and the pinned lbabus source bundle, each refused with exit 2 when missing; the bundle is verified in a bare repository and the lbabus source cloned at its pin before the validator", () => {
+  const args = ARGS['win-plane-validate']();
+  const r = ps('win-plane-validate', args);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const maps = r.plan.find((s) => s.op === 'wsb-config').detail;
+  for (const m of [`C:\\git=${join(work, 'git')} (ro)`, `C:\\Program Files\\PowerShell\\7=${join(work, 'pwsh')} (ro)`, `C:\\python=${join(work, 'python')} (ro)`]) assert.ok(maps.includes(m), `${m} in ${maps}`);
+  // The driver names the input by its full path, which expands an 8.3 temp folder (C:\Users\RUNNER~1\...) to its long name.
+  assert.ok(step(r.plan, 'copy-in', realpathSync.native(lbabusSource)) >= 0, 'the lbabus source bundle outside a kit is copied in');
+  const [bundle, source, validate] = ['bundle', 'lbabus source', 'validate'].map((n) => step(r.plan, 'sbx-run', n));
+  assert.ok(bundle >= 0 && bundle < source && source < validate, `bundle ${bundle}, lbabus source ${source}, validate ${validate}`);
+  assert.match(r.plan[bundle].detail, /git bundle verify in an empty bare repository/);
+  const pin = components.lbabusRelease;
+  for (const x of [`C:\\in\\lbabus-${components.lbabus}-src.bundle`, ` at ${pin.tag} `, `HEAD must be ${pin.commit}`, `refs/tags/${pin.tag} ${pin.tagObject}`]) assert.ok(r.plan[source].detail.includes(x), `${x} in ${r.plan[source].detail}`);
+  assert.match(r.plan[validate].detail, /LBABUS_CACHE=C:\\lbabus-cache and Git's bash, PowerShell 7 and Python on PATH/);
+  put(join(work, 'git-without-bash', 'cmd', 'git.exe'), '');
+  mkdirSync(join(work, 'empty-tool'), { recursive: true });
+  const missing = [['GitDir', join(work, 'git-without-bash'), /has no bin\\bash\.exe \(the gates need the full Git for Windows with its bash, not MinGit\)/],
+    ['PwshDir', join(work, 'empty-tool'), /has no pwsh\.exe \(the kit needs PowerShell 7\)/],
+    ['PythonDir', join(work, 'empty-tool'), /has no python\.exe \(the kit needs Python\)/],
+    ['LbabusSource', join(inputs, 'missing-src.bundle'), /does not exist \(the kit needs the pinned lbabus source as a git bundle, lbabus\\lbabus-.*-src\.bundle\)/]];
+  for (const [name, value, message] of missing) {
+    const m = ps('win-plane-validate', { ...args, [name]: value });
+    assert.equal(m.status, 2, `${name}: ${m.stdout}${m.stderr}`);
+    assert.match(m.stderr, message, name);
+  }
+  // A candidate whose release-components.json does not pin the lbabus source commit is refused before anything runs.
+  const unpinned = join(work, 'candidate-unpinned');
+  put(join(unpinned, '.nvmrc'), `${process.version}\n`);
+  put(join(unpinned, 'reviewer-workstation', 'win-plane-validate.ps1'), '// fixture stand-in\n');
+  put(join(unpinned, 'release-components.json'), JSON.stringify({ ...components, lbabusRelease: { ...pin, commit: undefined } }));
+  const u = ps('win-plane-validate', { ...args, CandidateRepo: unpinned });
+  assert.equal(u.status, 2, u.stdout + u.stderr);
+  assert.match(u.stderr, /pins no lbabus source \(lbabus, and lbabusRelease tag, commit and tagObject\)/);
 }, { needsPwsh: true });
 
 let passed = 0;
