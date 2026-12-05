@@ -8,6 +8,9 @@ baseline. They do not change requirements or their status.
 | A-LBA-0 | MCP tool registry, `docs/mcp-tools.md` | `node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md`, also in `npm test` |
 | A-LBA-1 | `package.json`'s `contributes` section, `test/approvals/package-contributes.approved.json` | `node test/approvals.mjs`, also in `npm test` |
 
+A-LBA-1 and its harness trace to LBA-REQ-034 / T-034 as contribution-surface regression
+checks. The existing `information-for-users-26514` gate still checks documentation coverage.
+
 Later DIAdem package checks will approve DETECT's result for each stubbed registration state, the arguments
 CAPTURE and REVIEW pass to the station's scripts (with paths as placeholders), and PIN's check report for
 the synthetic archive. These checks are not yet provided here.
