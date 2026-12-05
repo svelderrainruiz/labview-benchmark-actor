@@ -72,6 +72,10 @@
      byte is refused with a one-line cause.
    - The first pin is DRS v0.1.0, released before LBA 3.0.0. To move the pin, release DRS first, then replace the
      archive and `drs-pin.json` together.
+   - The pin verifier uses the ZIP decoder shared with the standalone VSIX checks, after verifying SHA-256.
+     DRS decoding admits only unique regular files, and the stable version must agree with the canonical
+     archive name. The shared CommonJS module has a TypeScript declaration and is staged into `out`, so the
+     standalone package checks remain runnable without compiling the extension.
 7. **Failures.** Each refusal and each station failure gives a one-line cause and a fix hint, in a warning and
    in the Output channel.
 8. **Nothing else changes.** No gate, schema, lbabus or reviewer-station change:

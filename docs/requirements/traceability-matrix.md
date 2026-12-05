@@ -127,6 +127,6 @@
 | LBA-REQ-118 | DIAdem is detected without starting it or reading its license | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-118 | 2 |
 | LBA-REQ-119 | A capture opens in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-119 | 2 |
 | LBA-REQ-120 | The ecosystem's requirements open in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-120 | 2 |
-| LBA-REQ-121 | One pinned DIAdem Reviewer Station release is checked before each run | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-121 | 4 |
+| LBA-REQ-121 | One pinned DIAdem Reviewer Station release is checked before each run | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-121 | 6 |
 
 _Generated for 121 requirements._

@@ -12,7 +12,7 @@ const { verifyDrsInstallation } = createRequire(import.meta.url)('../out/drsPin.
 const dir = await mkdtemp(path.join(os.tmpdir(), 'lba-drs-pin-'));
 try {
   const root = path.join(dir, 'station');
-  const archiveName = 'drs-test-package.zip';
+  const archiveName = 'diadem-reviewer-station-v0.1.0.zip';
   const archivePath = path.join(dir, archiveName);
   const pinPath = path.join(dir, 'drs-pin.json');
   const review = 'tools/open-review.ps1';
@@ -47,6 +47,15 @@ try {
   await writeFile(archivePath, archive);
   await writePin();
   assert.deepEqual(await verify(), { pin, installationRoot: await realpath(root) });
+  assert.deepEqual(await verifyDrsInstallation(pinPath, archivePath, root), { pin, installationRoot: await realpath(root) });
+
+  for (const version of ['v01.1.0', 'v0.00.0', 'v0.0.0']) {
+    await writePin({ ...pin, version });
+    await assert.rejects(verify, /invalid release metadata/);
+  }
+  await writePin({ ...pin, version: 'v0.2.0' });
+  await assert.rejects(verify, /archive name does not match the pinned release version/);
+  await writePin();
 
   const changedArchive = Buffer.from(archive);
   changedArchive[0] ^= 1;
@@ -68,6 +77,14 @@ try {
 
   await rm(path.join(root, review));
   await assert.rejects(verify, /cannot find the installed DRS file tools\/open-review\.ps1/i);
+
+  const linkedArchive = Buffer.from(archive);
+  const central = linkedArchive.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  assert.notEqual(central, -1);
+  linkedArchive.writeUInt32LE(0xa1ff0000, central + 38);
+  await writeFile(archivePath, linkedArchive);
+  await writePin({ ...pin, sha256: createHash('sha256').update(linkedArchive).digest('hex') });
+  await assert.rejects(() => verifyDrsInstallation(pinPath, archivePath, root), /Cannot read the pinned DRS archive/);
 } finally {
   await rm(dir, { recursive: true, force: true });
 }

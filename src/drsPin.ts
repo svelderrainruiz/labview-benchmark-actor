@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
+import { readZipEntries } from './zip.cjs';
 
 const repository = 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station';
 const requiredFiles = ['diadem-support.json', 'tools/open-review.ps1', 'tools/open-requirements.ps1'];
@@ -24,7 +25,8 @@ function portableName(name: string): boolean {
 function isPin(pin: unknown): pin is DrsPin {
   return !!pin && typeof pin === 'object'
     && 'repository' in pin && pin.repository === repository
-    && 'version' in pin && typeof pin.version === 'string' && /^v\d+\.\d+\.\d+$/.test(pin.version)
+    && 'version' in pin && typeof pin.version === 'string' && pin.version !== 'v0.0.0'
+    && /^v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}$/.test(pin.version)
     && 'archive' in pin && typeof pin.archive === 'string' && portableName(pin.archive)
     && 'sha256' in pin && typeof pin.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(pin.sha256);
 }
@@ -48,13 +50,13 @@ async function resolvePackagePath(path: string, label: string): Promise<string> 
   }
 }
 
-// The release-format reader supplies regular file entries relative to the package root.
-// It receives only bytes whose digest has already matched the bundled pin.
+// Decode only after the archive digest matches; the DRS release contract permits regular files only.
 export async function verifyDrsInstallation(
   pinPath: string,
   archivePath: string,
   installationRoot: string,
-  readArchive: (bytes: Buffer) => ReadonlyMap<string, Buffer>,
+  readArchive: (bytes: Buffer) => ReadonlyMap<string, Buffer> =
+    (bytes) => readZipEntries(bytes, { regularFilesOnly: true }),
 ): Promise<{ pin: DrsPin; installationRoot: string }> {
   const pinBytes = await readPackageFile(pinPath, 'DRS pin');
   let pin: unknown;
@@ -66,6 +68,9 @@ export async function verifyDrsInstallation(
   }
   if (!isPin(pin)) throw refuse('The DRS pin has invalid release metadata.');
   if (basename(archivePath) !== pin.archive) throw refuse('The DRS pin names a different archive.');
+  if (pin.archive !== `diadem-reviewer-station-${pin.version}.zip`) {
+    throw refuse('The DRS archive name does not match the pinned release version.');
+  }
 
   const archive = await readPackageFile(archivePath, 'DRS archive');
   if (sha256(archive) !== pin.sha256.toLowerCase()) throw refuse('The DRS archive does not match its SHA-256 pin.');
