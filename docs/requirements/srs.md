@@ -22,7 +22,7 @@ requirements. What the system around the extension shall do (the host's RAM and
 drives, ffmpeg, and the tools that read a capture) is in the
 [System Requirements Specification](./syrs.md). Its `LBA-SYS-REQ` rows name, in
 their CodeRef, the `LBA-REQ` rows that they allocate; LBA-REQ-108 to LBA-REQ-113
-are allocated from it. Older rows that still state system-level obligations move
+and LBA-REQ-118 to LBA-REQ-121 are allocated from it. Older rows that still state system-level obligations move
 there under labview-benchmark-actor-plugins/labview-benchmark-actor#6.
 
 **Absorbed model (self-owned):** captured pictures are stored via the **mprr**
@@ -154,6 +154,10 @@ progressively.
 | LBA-REQ-115 | The extension shall let the user remove any marker of a capture, from the frame correlator with Undo or from a capture on disk, and let an agent remove one marker through MCP. | Nothing removed a marker: a stray click or a 1.6.7 double-click twin stayed in `capture.json` and in every clip, and an agent could not take back its own cue (#10). | The correlator lists every marker in time order (frame, time, kind, label, ×), twins as separate rows; a row or a pin selects its marker; ×, Delete and Backspace remove the selected marker at once and offer Undo; Undo and Ctrl+Z put back the latest removal first, with its id, label and place in `capture.json`, once the host has stored it again; an Undo the host could not store leaves the marker removed, says why and can be tried again; [ and ] go to the previous and next marker; the host removes the first stored marker with the same `id`, `kind`, `instantMs` and `frameIndex`, leaves `capture.json` unchanged when none matches, and names each removal and restore in the Output channel; **Remove Capture Markers…** lists the markers of the latest or a picked capture with exact twins preselected and removes the chosen ones in one write, or nothing when the markers changed while the pick was open; the MCP tool `remove_capture_marker` removes one marker by `id` or `markerIndex` and refuses an id that several markers have. | Test (T-115) |
 | LBA-REQ-116 | The extension shall tell the user and record in `capture-status.json` when a capture's frame source stops or stops delivering frames, with the reason, the time of the last frame and the frame count. | ffmpeg that exited during a capture was only named in the Output channel, so nobody waiting on the capture knew that it had stopped taking frames, and a recorder that stops sending frames without exiting said nothing at all (#17, upstream #146). | A recorder that exits before Stop is named with its exit code or signal and the last lines of its stderr in the Output channel and in one warning, `capture-status.json` gets `frameSource` with state `stopped`, the reason, `lastFrameAt` and `frames`, the recorder is not restarted and Stop assembles the frames it sent; on the ffmpeg ring path no frame for longer than the larger of 5 s and 10 frame periods marks the source `stalled` with one warning and an Output line, and the next frame marks it `running` again; while capturing, `frames` and `lastFrameAt` are rewritten at most once a second and only when they changed, never once per frame; GNOME Wayland reports only an exit. | Test (T-116) |
 | LBA-REQ-117 | The extension shall time each frame that ffmpeg records for a desktop or LabVIEW-launch capture by when ffmpeg grabbed it and, from the first grab time it cannot trust, by each frame's arrival for the rest of the capture, recording which clock it used and why. | A frame was timed when its PNG finished arriving on ffmpeg's stdout, behind ffmpeg's encode pipeline, so every frame, marker and frame-to-resource alignment was late by 0.35 to 0.9 s at a 12 fps maximum (the operator's 1.6.7 capture with a DETT trace: event → redraw p50 566.7 ms, p95 868.2 ms), while gdigrab and x11grab already stamp each frame with the wall clock when they grab it (#19). | When `<ffmpeg> -hide_banner -h filter=metadata` lists `direct`, ffmpeg runs in the run folder with `-copyts`, a metadata filter that lists each frame's grab time in `frame-grab-times.txt` and `-enc_time_base 1/1000000`, and each frame's packet `epochMs`, stream header, mtime, TDMS time and `capture.json` `tMs` follow that grab time; a grab time not listed when its frame arrives, not finite, equal to or earlier than the previous frame's, more than 50 ms after the wall clock or older than 60 s plus two frame periods times that frame and every later one by its arrival, with one Output line; `capture-meta.json` and `capture.json` `meta` record `frameClock` (`recorder`, `arrival`, or `recording` on GNOME Wayland) and, for `arrival`, the reason and the first frame; with a painted clock in the offline Windows Sandbox, frame time − painted time has p50 within ±20 ms and p95 of its absolute value at most 40 ms. | Test (T-117) |
+| LBA-REQ-118 | The extension shall detect whether a 64-bit DIAdem release that the pinned DIAdem Reviewer Station supports is installed and set `labviewBenchmarkActor.diademAvailable`, without starting DIAdem or reading its license. | G25 brings the DIAdem Reviewer Station to DIAdem license holders through LBA 3.0.0, and DIAdem and the NI License Manager enforce the license, so LBA only detects DIAdem and offers the station where it can run (ADR-0097; ecosystem SYS-REQ-071, D13). | On Windows the extension reads only the 64-bit registry view: the registration of the `DIAdem.ToCommand` ProgID and the version of the DIAdem it registers, which it compares with the pinned station's `diadem-support.json`; it creates no `DIAdem.ToCommand` object and reads nothing of the license; the key is false on other platforms, when the registration is absent or unreadable and when the release is not supported; while it is false the two station commands are hidden and nothing prompts or warns. | Test (T-118) |
+| LBA-REQ-119 | The extension shall offer **Open Capture in DIAdem Reviewer Station** for the latest or a picked capture, which converts the capture with the pinned station into `labviewBenchmarkActor.drsStationRoot` and opens it in DIAdem VIEW, writing nothing inside the capture's run folder. | A license holder reviews a capture's frames, curves and traces on one time base in DIAdem, and DRS ADR-0016 lets data flow only from LBA's files to the station's root (ADR-0097; ecosystem SYS-REQ-074, D13). | The command runs the pinned station's entry command with the run folder and the station root and reads back only its exit code and one line of cause; an empty or relative `drsStationRoot`, and one equal to or inside any run folder, is refused before the station runs, as DRS-REQ-014 refuses it; every file of the run folder keeps its name, size and SHA-256 and none is added; a refusal or a station failure gives a one-line cause and a fix hint in a warning and in the Output channel; no capture byte is sent over the network. | Test (T-119) |
+| LBA-REQ-120 | The extension shall offer **Review Ecosystem Requirements in DIAdem**, which opens a requirements snapshot in the station's Ecosystem Review: the file named by `labviewBenchmarkActor.requirementsSnapshot` when it is set, else the latest ecosystem release asset `ecosystem-requirements.json` whose SHA-256 matches that release's `SHA256SUMS`. | G25 asks that a reviewer can see each ecosystem repository's requirements status and API confidence level; the ecosystem's CI builds a snapshot for each release and the concentrator builds a local one on the operator's laptop, and the station only shows it (ADR-0097; ecosystem SYS-REQ-067, SYS-REQ-070; DRS ADR-0018). | A set setting is read as a local file and nothing is downloaded; otherwise the asset of the latest release of github.com/svelderrainruiz/ecosystem is downloaded without credentials into the extension's global storage and used only when its SHA-256 matches its `SHA256SUMS` line; a mismatch, a missing asset, an unreadable file or a `schema` other than `ecosystem-requirements@1` is refused with a one-line cause before the station runs; the snapshot reaches the station unchanged, and every confidence is shown with its label (`heuristic` below L4). | Test (T-120) |
+| LBA-REQ-121 | The extension shall carry one pinned DIAdem Reviewer Station release named by version and SHA-256 in `drs-pin.json` and refuse to run a station whose bytes do not match. | One install gives a license holder the station at a version tested with that LBA, while DRS keeps its own repository and releases (ADR-0097; ecosystem SYS-REQ-073, D14; DRS ADR-0016). | The VSIX holds the pinned DRS release archive, byte for byte as the DRS release published it, and `drs-pin.json` with the DRS repository, version, archive name and SHA-256; before each run the extension checks the archive against the pin and the station files it runs against the archive, and a changed byte is refused with a one-line cause; the VSIX holds no NI binary, help file, manual or licensed example. | Test (T-121) |
 
 ---
 
@@ -4338,6 +4342,109 @@ progressively.
   run outside the run folder, the ring not timed, the age without its frame periods, a silent fallback, no
   start line for either clock, the clock not recorded, the list left open at Stop, Wayland recorded as
   arrival, arrival without its reason, grab times recorded as arrival and a fallback without its frame.
+
+### LBA-REQ-118: DIAdem is detected without starting it or reading its license
+
+- Status: Planned
+- Area: DIAdem Reviewer Station entry (ADR-0097; G25)
+- Statement: The extension shall detect whether a 64-bit DIAdem release that the pinned DIAdem Reviewer Station supports is installed and set `labviewBenchmarkActor.diademAvailable`, without starting DIAdem or reading its license.
+- Rationale: The operator's grant G25 (svelderrainruiz/ecosystem-ops#56) brings the DIAdem Reviewer Station
+  (DRS) to DIAdem license holders through LBA 3.0.0. DIAdem and the NI License Manager enforce the license, so
+  LBA only detects DIAdem and offers the station where it can run (ecosystem SYS-REQ-071; discussion #25, D13;
+  DRS ADR-0017).
+- Acceptance Criteria:
+  - Detection runs on Windows at activation. It reads only the 64-bit registry view: the registration of the
+    `DIAdem.ToCommand` ProgID and the version of the DIAdem it registers.
+  - It compares that version with the releases that the pinned station's `diadem-support.json` names, and sets
+    the context key `labviewBenchmarkActor.diademAvailable` to true only for a named release.
+  - It creates no `DIAdem.ToCommand` object, starts no DIAdem process and reads nothing of the license.
+  - The key is false on Linux, macOS and Codespaces, and when the registration is absent, unreadable or names a
+    release that the station does not support.
+  - While the key is false, both station commands are hidden from the Command Palette and every menu, and
+    nothing prompts or warns.
+- Verification: Planned. `npm test` with the registry read stubbed: no registration, a 32-bit registration only,
+  an unsupported release, a supported release and a platform other than Windows. Each case asserts the key, the
+  commands' visibility, that no process starts and that nothing prompts (T-118). A check by hand on a license
+  holder's machine with a supported DIAdem is recorded without data; no release gate needs DIAdem.
+
+### LBA-REQ-119: A capture opens in the DIAdem Reviewer Station
+
+- Status: Planned
+- Area: DIAdem Reviewer Station entry (ADR-0097; G25)
+- Statement: The extension shall offer **Open Capture in DIAdem Reviewer Station** for the latest or a picked capture, which converts the capture with the pinned station into `labviewBenchmarkActor.drsStationRoot` and opens it in DIAdem VIEW, writing nothing inside the capture's run folder.
+- Rationale: A license holder reviews a capture's frames, curves and traces on one time base in DIAdem VIEW.
+  DRS ADR-0016 lets data flow only one way, from LBA's files to the station, which writes only under
+  `<stationRoot>`. Ecosystem SYS-REQ-074 keeps the captures and the station's output on the holder's machine
+  (discussion #25, D13; DRS ADR-0017).
+- Acceptance Criteria:
+  - The command offers the latest capture and a pick of the captures under the capture storage root.
+  - Before the station runs, the pin is checked (LBA-REQ-121), and `labviewBenchmarkActor.drsStationRoot` must
+    be an absolute folder that is neither equal to nor inside a run folder (a folder holding a run marker such
+    as `capture.json`, wherever it is). Otherwise the command refuses, as DRS-REQ-014 refuses such a root.
+  - The extension runs the pinned station's entry command with the run folder and the station root
+    (DRS ADR-0017). The station converts the capture into the station root and opens it in DIAdem VIEW. The
+    extension reads back only the exit code and its one line of cause.
+  - The extension writes nothing inside the run folder: every file in it keeps its name, size and SHA-256, and
+    no file is added.
+  - A refusal or a station failure, such as a non-zero exit, gives a one-line cause and a fix hint in a warning
+    and in the Output channel.
+  - The command sends no capture byte over the network.
+- Verification: Planned. `npm test` with a fake station: a read-only synthetic run folder listed before and
+  after the run; station roots that are empty, relative, equal to a run folder and inside one; a non-zero exit
+  with its line of cause; and no network call (T-119). The DIAdem VIEW part is checked by hand on a license
+  holder's machine and recorded without data, as DRS checks its layouts; no release gate needs DIAdem.
+
+### LBA-REQ-120: The ecosystem's requirements open in the DIAdem Reviewer Station
+
+- Status: Planned
+- Area: DIAdem Reviewer Station entry (ADR-0097; G25)
+- Statement: The extension shall offer **Review Ecosystem Requirements in DIAdem**, which opens a requirements snapshot in the station's Ecosystem Review: the file named by `labviewBenchmarkActor.requirementsSnapshot` when it is set, else the latest ecosystem release asset `ecosystem-requirements.json` whose SHA-256 matches that release's `SHA256SUMS`.
+- Rationale: G25 asks that a reviewer can see each ecosystem repository's requirements status and API
+  confidence level. One builder computes them. Each ecosystem release carries a public snapshot whose SHA-256 is
+  in `SHA256SUMS` (ecosystem SYS-REQ-067), and the concentrator builds a local one, private repositories
+  included, that stays on the operator's laptop (SYS-REQ-070). The station only shows a snapshot
+  (DRS ADR-0018).
+- Acceptance Criteria:
+  - When `labviewBenchmarkActor.requirementsSnapshot` is set, the extension reads that local file and downloads
+    nothing.
+  - Otherwise it downloads, without credentials, the asset `ecosystem-requirements.json` and `SHA256SUMS` of the
+    latest release of github.com/svelderrainruiz/ecosystem into its global storage. It uses the asset only when
+    its SHA-256 matches its line in `SHA256SUMS`.
+  - A mismatch, a missing asset or line, an unreadable file and a `schema` other than `ecosystem-requirements@1`
+    are each refused with a one-line cause before the station runs. A failed download names the setting as the
+    fix.
+  - The extension passes the snapshot to the station unchanged and computes no status or level. The station
+    shows every confidence with its label: `heuristic` below L4.
+  - Nothing is written into a run folder, and nothing is sent but the download requests.
+- Verification: Planned. `npm test` with a fake release server and a fake station: a set setting with no
+  download, a matching asset, a changed byte, a missing `SHA256SUMS` line, an unknown schema and an offline host
+  (T-120). The Ecosystem Review layout and its labels are checked by hand on a license holder's machine and
+  recorded without data; no release gate needs DIAdem.
+
+### LBA-REQ-121: One pinned DIAdem Reviewer Station release is checked before each run
+
+- Status: Planned
+- Area: DIAdem Reviewer Station entry (ADR-0097; G25)
+- Statement: The extension shall carry one pinned DIAdem Reviewer Station release named by version and SHA-256 in `drs-pin.json` and refuse to run a station whose bytes do not match.
+- Rationale: One install gives a license holder the station at a version tested with that LBA, while DRS keeps
+  its own repository and releases (ecosystem SYS-REQ-073; discussion #25, D14; DRS ADR-0016, ADR-0017).
+  Carrying the release, instead of downloading it at first use, needs no network and keeps one trust path for
+  the bytes.
+- Acceptance Criteria:
+  - The VSIX holds one DRS release archive, byte for byte as the DRS release published it, and `drs-pin.json`,
+    which names the DRS repository, the release version, the archive's file name and its SHA-256. That SHA-256
+    equals the archive's line in the DRS release's `SHA256SUMS`.
+  - Before each run of the station, the extension checks the archive against the pin and every station file it
+    runs against the archive. A changed byte, a missing file or a pin that names another archive is refused with
+    a one-line cause, and the station does not run.
+  - The VSIX holds no NI binary, help file, manual or licensed example, and no code that unlocks, checks or
+    bypasses a license.
+  - The first pin is DRS v0.1.0. The pin moves only after a DRS release, and the archive and `drs-pin.json` are
+    replaced together.
+- Verification: Planned. `npm test` with a synthetic archive and pin: a matching archive, one changed byte in
+  the archive, one changed byte in an unpacked station file, and a pin that names another archive (T-121). At
+  release, the packaged VSIX's file list is inspected for the archive, `drs-pin.json` and the absence of NI
+  content.
 
 ## Traceability (requirement → architecture view / test)
 

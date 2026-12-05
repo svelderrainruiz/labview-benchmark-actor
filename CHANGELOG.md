@@ -6,6 +6,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+### Added
+
+- Design only, nothing built: ADR-0097 (Proposed) plans the 3.0.0 entry to the DIAdem Reviewer Station for
+  DIAdem license holders (grant G25), with LBA-REQ-118 to LBA-REQ-121 (Planned) and LBA-SYS-REQ-011.
+
 ## [2.0.1] - 2026-12-03
 
 ### Fixed
