@@ -8,6 +8,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ### Added
 
+- Added approval checks for the package contributions and documented the MCP registry baseline and review process (#173).
 - Design only, nothing built: ADR-0097 (Proposed) plans the 3.0.0 entry to the DIAdem Reviewer Station for
   DIAdem license holders (grant G25), with LBA-REQ-118 to LBA-REQ-121 (Planned) and LBA-SYS-REQ-011.
 
