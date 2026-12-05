@@ -29,6 +29,37 @@
 | **Open Benchmark Run** | `openBenchmarkRun` | Render one captured LabVIEW-launch run. |
 | **Open Benchmark Trend** | `openBenchmarkTrend` | Render the multi-run launch trend. |
 
+### DIAdem Reviewer Station
+
+| Command | ID | What it does |
+| --- | --- | --- |
+| **Open Capture in DIAdem Reviewer Station** | `openCaptureInDIAdem` | Open the latest completed capture, or choose one when several exist, in the pinned station. A programmatic call may pass `"latest"` or a run ID to open it without the picker. |
+| **Review Ecosystem Requirements in DIAdem** | `reviewEcosystemRequirementsInDIAdem` | Open a local or verified public requirements snapshot in the pinned station. |
+
+These commands are hidden unless activation detects a supported 64-bit Windows DIAdem
+registration. Install Node.js 24 or newer on PATH, then reload the window after changing
+prerequisites. Detection reads metadata only: it starts no DIAdem and checks no license.
+DIAdem and NI License Manager enforce the holder's license.
+
+Set `labviewBenchmarkActor.drsStationRoot` in User Settings to an absolute output folder
+outside every capture. It must not be the captures folder itself: the station's run output
+would collide with a capture. The capture is read-only; all station output stays on this
+machine. Neither command sends capture data over the network.
+
+Set `labviewBenchmarkActor.requirementsSnapshot` to an absolute local file path, or leave
+it empty for `ecosystem-requirements.json` from the latest public ecosystem release. Public
+downloads are anonymous, limited to 16 MiB each, and checked against that release's
+`SHA256SUMS` before being cached. The schema identifier must be `ecosystem-requirements@1`;
+DRS validates the full snapshot. A failed download never falls back silently to stale data.
+The two path settings are machine-scoped and are not workspace overrides.
+
+The published VSIX must carry the immutable DRS archive and its pin. The extension verifies
+the archive before extracting it atomically into its global-storage `drs-packages` cache,
+then verifies the installed files before every invocation. Changed cached files are refused,
+not repaired silently. Remove only the affected content-addressed package from that cache
+and reinstall the published VSIX when instructed; do not remove the station root or captures.
+A development checkout without the published pin does not enable these commands.
+
 ### Where captures are stored
 
 Every capture writes `captures\run-<uuid>\` under `labviewBenchmarkActor.captureStorageRoot`. Leave it

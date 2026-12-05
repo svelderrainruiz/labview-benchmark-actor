@@ -31,6 +31,7 @@ import { CaptureTdmsSink, TDMS_RAM_RESERVE_BYTES, tdmsFailureLines } from './cap
 import { ffmpegMetadataFilterHelpText, ffmpegRunnable, ffmpegVersionText, resolveFfmpegCommand } from './captureHost';
 import { type FrameClockState, frameGrabMaxAgeMs, FrameGrabStamper, FrameGrabTimesReader } from './frameGrabTimes';
 import { registerHumanTasks } from './humanTasks';
+import { detectDrs, drsFailureMessage, runDrs } from './drsRuntime';
 import { resolveLbabusExecutable } from './lbabusPath';
 import { reviewerStationForEnvironment } from './reviewerStation';
 import {
@@ -2521,9 +2522,71 @@ async function runThroughputLadderCommand(context: vscode.ExtensionContext, outp
   terminal.sendText(`node "${script}" --plane "${plane}" --rungs "${rungs}" --out "${outFile}"`);
 }
 
+function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.OutputChannel): void {
+  const paths = {
+    packageDirectory: path.join(context.extensionUri.fsPath, 'drs'),
+    storageDirectory: context.globalStorageUri.fsPath,
+  };
+  const key = 'labviewBenchmarkActor.diademAvailable';
+  const available = Promise.resolve(vscode.commands.executeCommand('setContext', key, false))
+    .then(() => detectDrs(paths))
+    .then(async (value) => {
+      await vscode.commands.executeCommand('setContext', key, value);
+      return value;
+    })
+    .catch((error: unknown) => {
+      output.appendLine(`[DIAdem detection] ${drsFailureMessage(error)}`);
+      return false;
+    });
+
+  async function open(kind: 'capture' | 'requirements', runId?: unknown): Promise<void> {
+    try {
+      if (!await available) throw new Error('A supported 64-bit DIAdem installation was not detected. Reload after installing its prerequisites.');
+      const root = capturesRoot(context);
+      const captures = listCaptureDirs(root);
+      const config = vscode.workspace.getConfiguration('labviewBenchmarkActor');
+      const options = {
+        stationRoot: config.get<unknown>('drsStationRoot', ''),
+        captureDirectories: captures.map((capture) => capture.dir),
+      };
+      let message: string;
+      if (kind === 'capture') {
+        const first = captures[0];
+        if (!first) throw new Error('No completed capture is available. Capture and stop a LabVIEW launch first.');
+        let capture = first;
+        if (runId !== undefined) {
+          if (typeof runId !== 'string') throw new Error('Choose a capture run ID or "latest".');
+          capture = resolveCaptureDir(root, runId);
+        } else if (captures.length > 1) {
+          const picked = await vscode.window.showQuickPick(captures.map((item, index) => ({
+            ...item, label: item.runId, description: index === 0 ? 'Latest capture' : '',
+          })), { placeHolder: 'Capture to open in DIAdem Reviewer Station' });
+          if (!picked) return;
+          capture = picked;
+        }
+        message = await runDrs(paths, { ...options, kind, runFolder: capture.dir });
+      } else {
+        message = await runDrs(paths, { ...options, kind, snapshot: config.get<unknown>('requirementsSnapshot', '') });
+      }
+      output.appendLine(`[DIAdem] ${message}`);
+      output.show(true);
+    } catch (error) {
+      const message = drsFailureMessage(error);
+      output.appendLine(`[DIAdem] ${message}`);
+      void vscode.window.showWarningMessage(message);
+    }
+  }
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('labviewBenchmarkActor.openCaptureInDIAdem', (runId?: unknown) => open('capture', runId)),
+    vscode.commands.registerCommand('labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem', () => open('requirements')),
+  );
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const output = getOutput(context);
   context.subscriptions.push(registerHumanTasks(context));
+  registerDrsCommands(context, output);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('labviewBenchmarkActor.showCapabilities', () =>

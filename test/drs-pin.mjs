@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import yazl from 'yazl';
 import { readZipEntries } from '../scripts/verify-vsix-links.mjs';
 
-const { verifyDrsInstallation } = createRequire(import.meta.url)('../out/drsPin.js');
+const { installPinnedDrs, verifyDrsInstallation } = createRequire(import.meta.url)('../out/drsPin.js');
 const dir = await mkdtemp(path.join(os.tmpdir(), 'lba-drs-pin-'));
 try {
   const root = path.join(dir, 'station');
@@ -48,6 +48,26 @@ try {
   await writePin();
   assert.deepEqual(await verify(), { pin, installationRoot: await realpath(root) });
   assert.deepEqual(await verifyDrsInstallation(pinPath, archivePath, root), { pin, installationRoot: await realpath(root) });
+
+  const cache = path.join(dir, 'cache');
+  const installed = await installPinnedDrs(dir, cache);
+  assert.deepEqual(await readFile(path.join(installed.installationRoot, converter)), files.get(converter));
+  await writeFile(path.join(installed.installationRoot, converter), 'changed');
+  await assert.rejects(() => installPinnedDrs(dir, cache), /does not match the pinned archive/);
+  assert.equal(await readFile(path.join(installed.installationRoot, converter), 'utf8'), 'changed', 'never repair a changed installation silently');
+  await writeFile(path.join(installed.installationRoot, converter), files.get(converter));
+  const concurrentCache = path.join(dir, 'concurrent-cache');
+  const concurrent = await Promise.all([
+    installPinnedDrs(dir, concurrentCache), installPinnedDrs(dir, concurrentCache),
+  ]);
+  assert.deepEqual(concurrent[0], concurrent[1]);
+  assert.deepEqual(await readdir(concurrentCache), [path.basename(concurrent[0].installationRoot)], 'only the complete verified installation remains');
+  for (const name of ['../outside.txt', 'NUL.txt', 'DIAdem-support.json']) {
+    await assert.rejects(
+      () => verifyDrsInstallation(pinPath, archivePath, root, () => new Map([...files, [name, Buffer.from('refuse')]])),
+      /nonportable|case-colliding/,
+    );
+  }
 
   for (const version of ['v01.1.0', 'v0.00.0', 'v0.0.0']) {
     await writePin({ ...pin, version });

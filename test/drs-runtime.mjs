@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import yazl from 'yazl';
+
+const require = createRequire(import.meta.url);
+const { detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
+const { installPinnedDrs } = require('../out/drsPin.js');
+const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-drs-runtime-')));
+try {
+  const packageDirectory = path.join(root, 'package');
+  const storageDirectory = path.join(root, 'global storage');
+  await mkdir(packageDirectory);
+  const zip = new yazl.ZipFile();
+  for (const name of ['diadem-support.json', 'tools/open-review.ps1', 'tools/open-requirements.ps1', 'src/diadem-support.mjs']) {
+    zip.addBuffer(Buffer.from('Package-only fixture; no DIAdem or capture data.'), name);
+  }
+  zip.end();
+  const bytes = await buffer(zip.outputStream);
+  const archive = 'diadem-reviewer-station-v0.1.0.zip';
+  const hash = (value) => createHash('sha256').update(value).digest('hex');
+  await writeFile(path.join(packageDirectory, archive), bytes);
+  await writeFile(path.join(packageDirectory, 'drs-pin.json'), JSON.stringify({
+    repository: 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station',
+    version: 'v0.1.0', archive, sha256: hash(bytes),
+  }));
+  const paths = { packageDirectory, storageDirectory };
+  const noProcess = async () => { throw new Error('No process may run'); };
+
+  // T-118: other platforms neither unpack the station nor start a metadata probe.
+  assert.equal(await detectDrs({ packageDirectory: path.join(root, 'absent'), storageDirectory }, 'linux', noProcess), false);
+  await assert.rejects(stat(storageDirectory), { code: 'ENOENT' });
+  const probes = [];
+  for (const available of [true, false]) {
+    assert.equal(await detectDrs(paths, 'win32', async (command, args) => {
+      probes.push({ command, args });
+      return { stdout: JSON.stringify({ available }), stderr: '' };
+    }), available);
+  }
+  assert.equal(probes.length, 2);
+  assert.ok(probes.every(({ command, args }) => command === 'node' && args.at(-1).startsWith('file:')));
+  await assert.rejects(() => detectDrs(paths, 'win32', async () => ({ stdout: '{"available":"yes"}', stderr: '' })), /invalid result/);
+  await assert.rejects(() => detectDrs(paths, 'win32', async () => { throw new Error('metadata unreadable'); }), /metadata unreadable/);
+
+  // T-119: argument-array launch, every known capture protected, and no reverse writes.
+  const capture = path.join(root, 'run-package-only');
+  const otherCapture = path.join(root, 'run-other-package-only');
+  await mkdir(capture);
+  await mkdir(otherCapture);
+  const captureBytes = Buffer.from('read-only package test fixture');
+  await writeFile(path.join(capture, 'capture.json'), captureBytes);
+  const request = {
+    kind: 'capture', runFolder: capture, stationRoot: path.join(root, 'review output'),
+    captureDirectories: [capture, otherCapture],
+  };
+  for (const stationRoot of ['', 'relative', capture, path.join(otherCapture, 'nested', 'output'), root]) {
+    await assert.rejects(() => runDrs(paths, { ...request, stationRoot }, noProcess), /absolute|overlap/);
+  }
+  assert.equal(await validateDrsStationRoot(`${capture}-separate`, [capture]), `${capture}-separate`);
+  const launches = [];
+  const launch = async (command, args) => {
+    launches.push({ command, args });
+    return { stdout: 'DRS Review opened\n', stderr: '' };
+  };
+  assert.equal(await runDrs(paths, request, launch), 'DRS Review opened');
+  const args = launches[0].args;
+  assert.equal(launches[0].command, 'powershell.exe');
+  assert.equal(args[args.indexOf('-RunFolder') + 1], capture);
+  assert.equal(args[args.indexOf('-StationRoot') + 1], request.stationRoot);
+  assert.deepEqual(await readdir(capture), ['capture.json']);
+  assert.deepEqual(await readFile(path.join(capture, 'capture.json')), captureBytes);
+  const installation = await installPinnedDrs(packageDirectory, path.join(storageDirectory, 'drs-packages'));
+  const entry = path.join(installation.installationRoot, 'tools', 'open-review.ps1');
+  const originalEntry = await readFile(entry);
+  await writeFile(entry, 'changed');
+  await assert.rejects(() => runDrs(paths, request, noProcess), /does not match the pinned archive/);
+  await writeFile(entry, originalEntry);
+  await assert.rejects(() => runDrs(paths, request, async () => ({ stdout: 'DRS Review opened\nunexpected output', stderr: '' })), /open confirmation/);
+  const failure = drsFailureMessage(Object.assign(new Error('process failed'), { stderr: 'Policy refused\nContact the administrator' }));
+  assert.match(failure, /Policy refused Contact the administrator/);
+  assert.doesNotMatch(failure, /[\r\n]/);
+
+  // T-120: LBA checks the schema identifier; the full schema remains DRS's boundary.
+  const snapshot = Buffer.from(JSON.stringify({ schema: 'ecosystem-requirements@1' }));
+  const local = path.join(root, 'local snapshot.json');
+  await writeFile(local, snapshot);
+  const noNetwork = async () => { throw new Error('No network read may occur for a local snapshot'); };
+  assert.equal(await resolveDrsSnapshot(local, storageDirectory, noNetwork), local);
+  assert.equal(await runDrs(paths, { ...request, kind: 'requirements', snapshot: local }, async (command, argv) => {
+    assert.equal(command, 'powershell.exe');
+    assert.equal(argv[argv.indexOf('-Snapshot') + 1], local);
+    return { stdout: 'DRS Requirements opened\n', stderr: '' };
+  }, noNetwork), 'DRS Requirements opened');
+  assert.deepEqual(await readFile(local), snapshot);
+  await writeFile(local, '{"schema":"unsupported"}');
+  await assert.rejects(() => runDrs(paths, { ...request, kind: 'requirements', snapshot: local }, noProcess, noNetwork), /ecosystem-requirements@1/);
+
+  const snapshotHash = hash(snapshot);
+  const release = Buffer.from('{"tag_name":"v1.2.3"}');
+  const sums = Buffer.from(`${snapshotHash}  ecosystem-requirements.json\n`);
+  const publicBytes = (url) => url.endsWith('/latest') ? release : url.endsWith('/SHA256SUMS') ? sums : snapshot;
+  const downloads = [];
+  const savedFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, options) => {
+      downloads.push(url);
+      assert.equal(options.method ?? 'GET', 'GET');
+      assert.equal(new Headers(options.headers).get('Authorization'), null);
+      return new Response(publicBytes(url));
+    };
+    const downloaded = await resolveDrsSnapshot('', storageDirectory);
+    assert.deepEqual(await readFile(downloaded), snapshot);
+    assert.deepEqual(downloads, [
+      'https://api.github.com/repos/svelderrainruiz/ecosystem/releases/latest',
+      'https://github.com/svelderrainruiz/ecosystem/releases/download/v1.2.3/SHA256SUMS',
+      'https://github.com/svelderrainruiz/ecosystem/releases/download/v1.2.3/ecosystem-requirements.json',
+    ]);
+    const concurrentStorage = path.join(root, 'parallel snapshots');
+    const concurrent = await Promise.all([
+      resolveDrsSnapshot('', concurrentStorage), resolveDrsSnapshot('', concurrentStorage),
+    ]);
+    assert.equal(concurrent[0], concurrent[1]);
+    assert.deepEqual(await readFile(concurrent[0]), snapshot);
+    assert.deepEqual(await readdir(path.dirname(concurrent[0])), [`${snapshotHash}.json`]);
+    globalThis.fetch = async () => new Response(Buffer.alloc(16 * 1024 * 1024 + 1));
+    await assert.rejects(() => resolveDrsSnapshot('', storageDirectory), /exceeds 16 MiB/);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+  const badStorage = path.join(root, 'unverified download');
+  await assert.rejects(() => resolveDrsSnapshot('', badStorage, async (url) =>
+    url.endsWith('/ecosystem-requirements.json') ? Buffer.from('changed') : publicBytes(url)), /does not match its release SHA-256/);
+  await assert.rejects(stat(badStorage), { code: 'ENOENT' });
+  await assert.rejects(() => resolveDrsSnapshot('', badStorage, async (url) =>
+    url.endsWith('/SHA256SUMS') ? Buffer.from(`${snapshotHash}  ECOSYSTEM-REQUIREMENTS.JSON\n`) : publicBytes(url)), /no unique snapshot/);
+  await assert.rejects(() => resolveDrsSnapshot('', badStorage, async (url) =>
+    url.endsWith('/SHA256SUMS') ? Buffer.concat([sums, sums]) : publicBytes(url)), /no unique snapshot/);
+  const cached = path.join(storageDirectory, 'requirements-snapshots', `${snapshotHash}.json`);
+  await writeFile(cached, 'changed cache');
+  await assert.rejects(() => resolveDrsSnapshot('', storageDirectory, async (url) => publicBytes(url)), /cached requirements snapshot has changed/);
+  assert.equal(await readFile(cached, 'utf8'), 'changed cache');
+} finally {
+  await rm(root, { recursive: true, force: true });
+}
+console.log('T-118/T-119/T-120 DRS runtime: PASS');

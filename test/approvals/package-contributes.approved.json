@@ -29,6 +29,16 @@
       "title": "LabVIEW Benchmark Actor: Open Benchmark Frame Correlator"
     },
     {
+      "command": "labviewBenchmarkActor.openCaptureInDIAdem",
+      "enablement": "labviewBenchmarkActor.diademAvailable",
+      "title": "LabVIEW Benchmark Actor: Open Capture in DIAdem Reviewer Station"
+    },
+    {
+      "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
+      "enablement": "labviewBenchmarkActor.diademAvailable",
+      "title": "LabVIEW Benchmark Actor: Review Ecosystem Requirements in DIAdem"
+    },
+    {
       "command": "labviewBenchmarkActor.openCrossPlaneTrend",
       "title": "LabVIEW Benchmark Actor: Open Cross-Plane Benchmark Trend"
     },
@@ -165,6 +175,12 @@
         "minimum": 1,
         "type": "integer"
       },
+      "labviewBenchmarkActor.drsStationRoot": {
+        "default": "",
+        "markdownDescription": "Absolute output folder for DIAdem Reviewer Station, outside every capture and separate from the captures folder itself. The station never writes back into a capture. Requires a supported 64-bit Windows DIAdem installation and Node.js 24 or newer on PATH.",
+        "scope": "machine",
+        "type": "string"
+      },
       "labviewBenchmarkActor.ffmpegPath": {
         "default": "",
         "markdownDescription": "Path to `ffmpeg` used to capture the LabVIEW launch at up to `#labviewBenchmarkActor.captureMaxFps#` (Windows `gdigrab`; Ubuntu graphical session `x11grab`; GNOME Wayland frame selection). A path with a folder in it, such as `./tools/ffmpeg`, is taken from the extension host's working directory when the capture starts; a bare name such as `ffmpeg` is found on `PATH`. Leave empty to resolve the Windows installer/WinGet copy or `ffmpeg` from `PATH`.",
@@ -211,6 +227,12 @@
       "labviewBenchmarkActor.mprrVncPort": {
         "default": "5900",
         "markdownDescription": "Host port of the target VM's VBox-VNC (VRDE VNC module) that the mprr ring captures frames from.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.requirementsSnapshot": {
+        "default": "",
+        "markdownDescription": "Absolute path to a local `ecosystem-requirements@1` snapshot. Leave empty to download the latest public ecosystem release's snapshot without credentials, checking it against that release's SHA256SUMS before use. Local snapshots are never uploaded.",
+        "scope": "machine",
         "type": "string"
       },
       "labviewBenchmarkActor.reviewerId": {
@@ -284,6 +306,18 @@
       "label": "LabVIEW Benchmark Actor: MCP tools"
     }
   ],
+  "menus": {
+    "commandPalette": [
+      {
+        "command": "labviewBenchmarkActor.openCaptureInDIAdem",
+        "when": "labviewBenchmarkActor.diademAvailable"
+      },
+      {
+        "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
+        "when": "labviewBenchmarkActor.diademAvailable"
+      }
+    ]
+  },
   "taskDefinitions": [
     {
       "properties": {

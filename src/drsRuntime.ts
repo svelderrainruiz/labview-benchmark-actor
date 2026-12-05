@@ -1,0 +1,214 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { execFileRunner, type ClipRunner } from './captureClip';
+import { installPinnedDrs } from './drsPin';
+
+export interface DrsPaths {
+  packageDirectory: string;
+  storageDirectory: string;
+}
+
+type DrsRequest = {
+  stationRoot: unknown;
+  captureDirectories: readonly string[];
+} & (
+  { kind: 'capture'; runFolder: string }
+  | { kind: 'requirements'; snapshot: unknown }
+);
+
+type PublicReader = (url: string) => Promise<Buffer>;
+const snapshotSchema = 'ecosystem-requirements@1';
+const releaseBase = 'https://github.com/svelderrainruiz/ecosystem/releases/download/';
+const latestRelease = 'https://api.github.com/repos/svelderrainruiz/ecosystem/releases/latest';
+const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
+async function canonicalDirectory(folder: string): Promise<string> {
+  try {
+    const canonical = await realpath(folder);
+    if (!(await stat(canonical)).isDirectory()) throw new Error('The station root must name a directory. Choose another drsStationRoot.');
+    return canonical;
+  } catch (error) {
+    if (!hasCode(error, 'ENOENT') || dirname(folder) === folder) throw error;
+    return join(await canonicalDirectory(dirname(folder)), basename(folder));
+  }
+}
+
+export async function validateDrsStationRoot(value: unknown, captureDirectories: readonly string[]): Promise<string> {
+  if (typeof value !== 'string' || !value.trim() || !isAbsolute(value.trim())
+    || (sep === '\\' && !/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(value.trim()))) {
+    throw new Error('Set labviewBenchmarkActor.drsStationRoot to an absolute folder outside the captures.');
+  }
+  const root = await canonicalDirectory(value.trim());
+  for (const directory of captureDirectories) {
+    const capture = await realpath(directory);
+    const inside = relative(capture, root);
+    if (inside === '' || (!isAbsolute(inside) && inside !== '..' && !inside.startsWith(`..${sep}`))
+      || relative(dirname(capture), root) === '') {
+      throw new Error('The station root or its run output would overlap a capture. Choose a separate drsStationRoot.');
+    }
+  }
+  return root;
+}
+
+async function installed(paths: DrsPaths): Promise<string> {
+  return (await installPinnedDrs(paths.packageDirectory, join(paths.storageDirectory, 'drs-packages'))).installationRoot;
+}
+
+export async function detectDrs(
+  paths: DrsPaths,
+  platform: NodeJS.Platform = process.platform,
+  run: ClipRunner = execFileRunner,
+): Promise<boolean> {
+  if (platform !== 'win32') return false;
+  const root = await installed(paths);
+  const code = 'if (Number(process.versions.node.split(".")[0]) < 24) { '
+    + 'process.stderr.write("DRS requires Node.js 24 or newer on PATH.\\n"); process.exit(1); } '
+    + 'const { detectDIAdem } = await import(process.argv[1]); '
+    + 'console.log(JSON.stringify(await detectDIAdem()));';
+  const result = await run('node', ['--input-type=module', '--eval', code, pathToFileURL(join(root, 'src', 'diadem-support.mjs')).href]);
+  const detection: unknown = JSON.parse(result.stdout);
+  if (result.stderr.trim() || !object(detection) || typeof detection.available !== 'boolean') {
+    throw new Error('The DIAdem metadata probe returned an invalid result. Reinstall the pinned station and check Node.js 24 on PATH.');
+  }
+  return detection.available;
+}
+
+async function readPublicFile(url: string): Promise<Buffer> {
+  const response = await fetch(url, {
+    headers: { 'User-Agent': 'labview-benchmark-actor' },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Public requirements download returned HTTP ${response.status}. Retry or configure a local requirementsSnapshot.`);
+  }
+  if (!response.body) throw new Error('Public requirements download has no body. Retry or configure a local requirementsSnapshot.');
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > 16 * 1024 * 1024) {
+        await reader.cancel();
+        throw new Error('Public requirements download exceeds 16 MiB. Configure a local requirementsSnapshot.');
+      }
+      chunks.push(Buffer.from(next.value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
+function validateSnapshot(bytes: Buffer): void {
+  const snapshot: unknown = JSON.parse(bytes.toString('utf8'));
+  if (!object(snapshot) || snapshot.schema !== snapshotSchema) {
+    throw new Error('The snapshot must use ecosystem-requirements@1. Choose a compatible requirementsSnapshot.');
+  }
+}
+
+async function verifiedSnapshotCache(file: string, hash: string): Promise<boolean> {
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(file);
+  } catch (error) {
+    if (hasCode(error, 'ENOENT')) return false;
+    throw error;
+  }
+  if (digest(bytes) !== hash) {
+    throw new Error('The cached requirements snapshot has changed. Remove that file from the requirements-snapshots cache or configure a local snapshot.');
+  }
+  return true;
+}
+
+export async function resolveDrsSnapshot(
+  configured: unknown,
+  storageDirectory: string,
+  readPublic: PublicReader = readPublicFile,
+): Promise<string> {
+  if (typeof configured !== 'string') {
+    throw new Error('Set requirementsSnapshot to a local file path, or an empty string for the public release.');
+  }
+  const local = configured.trim();
+  if (local) {
+    if (!isAbsolute(local)) throw new Error('Set requirementsSnapshot to an absolute file path, or clear it for the public release.');
+    validateSnapshot(await readFile(local));
+    return local;
+  }
+  const release: unknown = JSON.parse((await readPublic(latestRelease)).toString('utf8'));
+  if (!object(release) || typeof release.tag_name !== 'string' || !release.tag_name) {
+    throw new Error('The public ecosystem release has no valid tag. Retry or configure a local requirementsSnapshot.');
+  }
+  const url = `${releaseBase}${encodeURIComponent(release.tag_name)}/`;
+  const sums = (await readPublic(`${url}SHA256SUMS`)).toString('utf8');
+  const matches = [...sums.matchAll(/^([a-fA-F0-9]{64}) [ *]ecosystem-requirements\.json\r?$/gm)];
+  if (matches.length !== 1) throw new Error('The release has no unique snapshot SHA-256. Retry or configure a local requirementsSnapshot.');
+  const hash = matches[0][1].toLowerCase();
+  const bytes = await readPublic(`${url}ecosystem-requirements.json`);
+  if (digest(bytes) !== hash) throw new Error('The public snapshot does not match its release SHA-256. Retry or configure a local requirementsSnapshot.');
+  validateSnapshot(bytes);
+  const cache = join(storageDirectory, 'requirements-snapshots');
+  await mkdir(cache, { recursive: true });
+  const file = join(cache, `${hash}.json`);
+  if (await verifiedSnapshotCache(file, hash)) return file;
+  const temporary = await mkdtemp(join(cache, '.snapshot-'));
+  try {
+    const download = join(temporary, 'snapshot.json');
+    await writeFile(download, bytes, { flag: 'wx' });
+    try {
+      await rename(download, file);
+    } catch (error) {
+      if (!(hasCode(error, 'EEXIST') || hasCode(error, 'EPERM'))
+        || !await verifiedSnapshotCache(file, hash)) throw error;
+    }
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+  if (!await verifiedSnapshotCache(file, hash)) {
+    throw new Error('The downloaded requirements snapshot disappeared from its cache. Retry or configure a local requirementsSnapshot.');
+  }
+  return file;
+}
+
+export async function runDrs(
+  paths: DrsPaths,
+  request: DrsRequest,
+  run: ClipRunner = execFileRunner,
+  readPublic: PublicReader = readPublicFile,
+): Promise<string> {
+  const captures = request.kind === 'capture'
+    ? [...new Set([...request.captureDirectories, request.runFolder])] : request.captureDirectories;
+  const stationRoot = await validateDrsStationRoot(request.stationRoot, captures);
+  const root = await installed(paths);
+  const capture = request.kind === 'capture';
+  const input = capture ? request.runFolder : await resolveDrsSnapshot(request.snapshot, paths.storageDirectory, readPublic);
+  const script = join(root, 'tools', capture ? 'open-review.ps1' : 'open-requirements.ps1');
+  const result = await run('powershell.exe', [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+    '-File', script, capture ? '-RunFolder' : '-Snapshot', input, '-StationRoot', stationRoot,
+  ]);
+  const expected = capture ? 'DRS Review opened' : 'DRS Requirements opened';
+  if (result.stdout.trim() !== expected || result.stderr.trim()) {
+    throw new Error('The station did not return its one-line open confirmation. Check the DRS entrypoint and its local diagnostics.');
+  }
+  return expected;
+}
+
+export function drsFailureMessage(error: unknown): string {
+  const cause = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' && error.stderr.trim()
+    ? error.stderr : error instanceof Error ? error.message : String(error);
+  return `${cause.replace(/[\r\n]+/g, ' ').trim()} Check the station settings, Node.js 24 on PATH, and the supported DIAdem installation.`;
+}
