@@ -127,8 +127,8 @@ Verification methods: T (test), I (inspection), D (demonstration), A (analysis).
 - External systems:
   - Measurement Data Viewer 0.6.0 (`wovalab.tdms-viewer`), whose `.vsix` SHA-256 User Guide §3.3 pins;
   - wei05 (its TDMS layout and `pull`) and npTDMS;
-  - the ecosystem (`svelderrainruiz/ecosystem`), whose first persona reads TDMS in the wei05 layout, and whose
-    releases carry the public requirements snapshot;
+  - the ecosystem (`svelderrainruiz/ecosystem`), whose first persona reads TDMS in the wei05 layout.
+  - from 3.0.0 (planned), the ecosystem's releases, which carry the public requirements snapshot;
   - the DIAdem Reviewer Station (labview-benchmark-actor-plugins/diadem-reviewer-station), one release of which
     the VSIX carries, pinned by version and SHA-256 in `drs-pin.json`;
   - DIAdem, 64-bit, installed and licensed by its holder. LBA only detects it.
@@ -141,5 +141,6 @@ Verification methods: T (test), I (inspection), D (demonstration), A (analysis).
   (LBA-SYS-REQ-011).
 - Reliability: a drive stall costs ring space, not frames (LBA-SYS-REQ-003), and TDMS gives way to the
   capture (LBA-SYS-REQ-005).
-- Maintainability: every row allocates to software requirements that tests verify (CodeRef, TestID).
+- Maintainability: every row except LBA-SYS-REQ-011, whose software requirements LBA-REQ-118 to LBA-REQ-121 are
+  Planned (ADR-0097), allocates to software requirements that tests verify (CodeRef, TestID).
 - Supportability: the Output channel names each stream's TDMS file and the reason a capture or TDMS stopped.

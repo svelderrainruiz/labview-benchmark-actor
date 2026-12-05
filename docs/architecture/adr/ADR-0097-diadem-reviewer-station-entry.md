@@ -53,8 +53,10 @@
    - An empty or relative setting, and a folder equal to or inside a run folder, is refused before the station
      runs, as DRS-REQ-014 refuses it.
    - LBA writes nothing into a run folder for the station.
-5. **Review the ecosystem's requirements.** The command opens an `ecosystem-requirements@1` snapshot in the
-   station's Ecosystem Review (DRS ADR-0018) (LBA-REQ-120). The snapshot is:
+5. **Review the ecosystem's requirements.** The command runs the pinned station's
+   `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>` (DRS-REQ-022), which opens an
+   `ecosystem-requirements@1` snapshot in the station's Ecosystem Review (DRS ADR-0018) (LBA-REQ-120). The
+   snapshot is:
    - the local file that the setting `labviewBenchmarkActor.requirementsSnapshot` names, when it is set, for
      example the concentrator's snapshot on the operator's laptop;
    - otherwise the asset `ecosystem-requirements.json` of the latest release of
@@ -88,7 +90,8 @@
   over the network. Their only network use is the download of the public snapshot.
 - The VSIX grows by the DRS archive. It carries no NI binary, help file, manual or licensed example.
 - LBA's tests stub the detection and the station, so they run on hosted runners without NI software. The DIAdem
-  parts are proven by hand on a license holder's machine, as DRS proves its VIEW layouts.
+  parts will be checked by hand on a license holder's machine, as DRS plans to check its VIEW layouts (DRS T-015,
+  T-021, T-022).
 - Every confidence shown is heuristic until the ecosystem records audits (phase 2 of the program record).
 - When the commands and settings are built, they enter `package.json` and the command reference (LBA-REQ-034).
   LBA-REQ-118 to LBA-REQ-121 stay Planned until T-118 to T-121 pass.

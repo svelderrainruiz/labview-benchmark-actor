@@ -4413,6 +4413,9 @@ progressively.
   - A mismatch, a missing asset or line, an unreadable file and a `schema` other than `ecosystem-requirements@1`
     are each refused with a one-line cause before the station runs. A failed download names the setting as the
     fix.
+  - The extension runs the pinned station's `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>`
+    (DRS-REQ-022), with `labviewBenchmarkActor.drsStationRoot` as the root, and reads back only its exit code
+    and its one line of cause.
   - The extension passes the snapshot to the station unchanged and computes no status or level. The station
     shows every confidence with its label: `heuristic` below L4.
   - Nothing is written into a run folder, and nothing is sent but the download requests.
