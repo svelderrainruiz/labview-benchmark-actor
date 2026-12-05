@@ -10,17 +10,21 @@
 - System of interest: the LabVIEW Benchmark Actor system. It is made of the VS Code extension, the host it
   captures on (its RAM and its drives), the ffmpeg process it drives, the run folders it writes, and the
   tools that read a capture: Measurement Data Viewer for a person; wei05 and npTDMS for tools and agents.
+  From 3.0.0 it also offers the DIAdem Reviewer Station to a DIAdem license holder (LBA-SYS-REQ-011).
 - Version: draft 1, written on 2026-12-02 for
-  labview-benchmark-actor-plugins/labview-benchmark-actor#3, on top of `develop` at `cfbc761`.
+  labview-benchmark-actor-plugins/labview-benchmark-actor#3, on top of `develop` at `cfbc761`. On 2026-12-05
+  LBA-SYS-REQ-011 was added for the operator's grant G25 (svelderrainruiz/ecosystem-ops#56).
 - Owner: the operator.
-- Status: Draft. Every row is `specified`. Tests prove the software requirements each row allocates. The
-  operator's acceptance run on a release (capture storage on drive D:, review in Measurement Data Viewer
-  0.6.0) has not happened yet.
+- Status: Draft. Every row is `specified`. Tests prove the software requirements that LBA-SYS-REQ-001 to
+  LBA-SYS-REQ-010 allocate. The software requirements of LBA-SYS-REQ-011, LBA-REQ-118 to LBA-REQ-121, are
+  Planned and not built (ADR-0097, Proposed). The operator's acceptance run on a release (capture storage on
+  drive D:, review in Measurement Data Viewer 0.6.0) has not happened yet.
 - Location and publication: this file sits beside the SRS. The wiki generator
   (`.repo-standards-review/wiki_generate.py`) generates only the software and test scopes. Until it
   generates the system scope, the wiki publishes this file as one document page,
   `System-Requirements-Specification`, as `svelderrainruiz/ecosystem` does with its own SyRS.
-- Coverage: this draft covers the chain from capture to review. The SRS still states some system-level
+- Coverage: this draft covers the chain from capture to review, and from 3.0.0 the entry to the DIAdem
+  Reviewer Station for DIAdem license holders (G25). The SRS still states some system-level
   obligations (VMs, hosts, the coordination bus, reviewers, sign-off).
   labview-benchmark-actor-plugins/labview-benchmark-actor#6 moves them here.
 
@@ -30,6 +34,8 @@
   without slowing the host it measures.
 - Let a person review a capture in Measurement Data Viewer, and let tools and agents read the same capture
   from TDMS in the wei05 layout.
+- From 3.0.0, let a DIAdem license holder review a capture, and the ecosystem's requirements snapshot, in the
+  DIAdem Reviewer Station on their own machine (G25).
 
 ## System Scope
 
@@ -39,14 +45,22 @@
   - The capture storage root and its checks; the RAM ring and its admission.
   - The run folder: the PNG frames, `frames.jsonl`, `ring.json`, `tdms/` and `tdms.json`.
   - The review of a capture's TDMS in Measurement Data Viewer 0.6.0, and its reading by wei05 `pull`.
+  - From 3.0.0: the detection of a supported 64-bit DIAdem, the two DIAdem Reviewer Station commands, and the
+    pinned station release and its check (ADR-0097).
 - Out of scope:
   - The TDMS image layout itself. wei05 specifies it (`docs/formats/tdms-layout.md` in wei05); this system
     writes it.
   - Measurement Data Viewer itself, which Wovalab publishes. User Guide §3.3 pins the release that this
     system is checked against.
   - The ecosystem's requirements on TDMS readers, such as its first persona, which the ecosystem SyRS holds.
+  - DIAdem and its license, which NI publishes and enforces, and the DIAdem Reviewer Station itself, which has
+    its own repository, releases and requirements (DRS ADR-0016, ADR-0017).
+  - The building of the ecosystem's requirements snapshot, which the ecosystem SyRS holds (SYS-REQ-067 to
+    SYS-REQ-070).
 - External environment: a Windows or Linux host with ffmpeg and VS Code, and a capture storage root on a
-  local or USB drive. For review, Measurement Data Viewer 0.6.0 with **Auto Update** off.
+  local or USB drive. For review, Measurement Data Viewer 0.6.0 with **Auto Update** off. For the DIAdem
+  Reviewer Station, a Windows host with a 64-bit DIAdem release that the pinned station supports, licensed by
+  its holder.
 
 ## Stakeholders and Operational Context
 
@@ -56,6 +70,7 @@
 | Reviewer (a person) | Open a capture's frames in Measurement Data Viewer and see each frame's resolution | M |
 | Tools and agents (wei05, npTDMS, Copilot reviewers, local personas) | Read the same frames from TDMS without a converter of their own | S |
 | Maintainer | Every system requirement allocated to tested software requirements | M |
+| DIAdem license holder | Open a capture and the ecosystem's requirements in the DIAdem Reviewer Station on their own machine, and see nothing of it without a supported DIAdem | M |
 
 ## Assumptions
 
@@ -68,6 +83,8 @@
 - Captured frames stay on the capturing host. A run result carries frame references, never image bytes
   (LBA-REQ-009).
 - Frames reach RAM before the drive, in the mprr ring model (ADR-0005, `experiments/mprr-ring/`).
+- No release gate needs DIAdem, and a DIAdem license holder's captures and the station's output stay on the
+  holder's machine (ecosystem SYS-REQ-072, SYS-REQ-074).
 
 ## System Requirements
 
@@ -85,6 +102,7 @@ Verification methods: T (test), I (inspection), D (demonstration), A (analysis).
 | LBA-SYS-REQ-008 | The LBA system shall write a capture's TDMS in the layout that wei05 reads. | wei05 specifies the ecosystem's TDMS image layout, which the ecosystem SyRS leaves to wei05. Tools, Copilot reviewers and local personas read captures through that layout. | wei05 `pull` reads 100% of the frames of every stream of a capture from the stream's `index.json`, and the pulled pixels equal the source frames. | T: T-110, T-111 (image segments byte for byte as wei05 `build` wrote them, kept in `test/fixtures/tdms/wei05-golden`). I: wei05 `pull` at `8ed336f` on a synthetic two-stream capture. | labview-benchmark-actor-plugins/labview-benchmark-actor#3; svelderrainruiz/wei05 `docs/formats/tdms-layout.md` (private; `test/fixtures/tdms/wei05-golden/README.md` describes the bytes) | S | T-110; T-111 | `test/capture-tdms.mjs` | [LBA-REQ-110](./srs.md#lba-req-110-captures-write-one-frame-per-second-as-tdms-for-measurement-data-viewer); [LBA-REQ-111](./srs.md#lba-req-111-capture-frames-are-separated-into-streams-each-announced-by-a-short-header) | specified |
 | LBA-SYS-REQ-009 | The LBA system shall take as many frames of a LabVIEW-launch capture as the capturing host ingests, up to a maximum frame rate that the operator configures, and never add copies of a frame to reach that rate. | Operator steer on #8: the capture must not starve the host of the resources the benchmark measures, so its rate is what the host can ingest, capped by a maximum the operator can lower (default 12, at least 1, fractions such as 12.5 or 1.3). A copy of a frame costs the ring, the drive and TDMS and adds no information. | `labviewBenchmarkActor.captureMaxFps` takes any number of at least 1, with no upper limit (default 12), and refuses any other value before a process starts. A capture is never faster than its maximum, and 0 of the frames it writes are copies: in Windows Sandbox at a 30 fps maximum, with passthrough, the host grabbed 160 frames, ffmpeg wrote 159 with 0 copies and the capture achieved 15.85 fps, where the constant-rate default wrote 300 frames from 147 grabbed. `capture-meta.json` records the maximum, and the Output channel reports the achieved rate beside it. | T: T-112. D: Windows Sandbox measurement (`test/fixtures/capture-fps/sandbox-fps-probe.json`); the operator's acceptance run (pending). | labview-benchmark-actor-plugins/labview-benchmark-actor#8 (operator steer: maximum FPS) | M | T-112 | `test/capture-platform.mjs`; `test/extension-activation.mjs` | [LBA-REQ-112](./srs.md#lba-req-112-captures-take-as-many-frames-as-the-host-ingests-up-to-a-maximum-frame-rate) | specified |
 | LBA-SYS-REQ-010 | The LBA system shall record, beside each capture's frames, how much of each NVIDIA GPU's dedicated memory is in use out of the card's total and the card's temperature as the NVIDIA driver reports it, and say which of these a GPU or its driver does not give. | Operator steer on #9: the GPU indicators are the dedicated GPU memory usage and the actual temperature of the card as the NVIDIA driver reports it, not the memory temperature. Memory used without the total cannot show how full the card is. | On a host whose driver reports them, 100% of a capture's GPU samples hold each GPU's temperature in °C and its dedicated memory used and total in MiB. A value the driver gives as `N/A` is recorded as missing, never as 0, and named per GPU in `gpu.json`; a driver that rejects the two fields leaves utilization, memory used and power in 100% of the samples, and `gpu.json` names the two fields and the driver's reason. The operator's laptop reading (NVIDIA RTX PRO 1000 Blackwell Generation Laptop GPU, driver 573.14: 43 °C, 0 of 8151 MiB) parses to exactly those values. | T: T-113. D: the operator's laptop reading (`test/fixtures/gpu-indicators/rtx-pro-1000-laptop.json`); the operator's acceptance run (pending). | labview-benchmark-actor-plugins/labview-benchmark-actor#9 (operator steer: GPU indicators) | M | T-113 | `test/correlated-capture.mjs`; `test/extension-activation.mjs` | [LBA-REQ-113](./srs.md#lba-req-113-captures-record-each-gpus-dedicated-memory-use-and-temperature) | specified |
+| LBA-SYS-REQ-011 | The LBA system shall let a DIAdem license holder open a capture, and the ecosystem's requirements snapshot, in the DIAdem Reviewer Station on their own machine, and show nothing of the station on a machine without a supported 64-bit DIAdem. | G25: the operator's grant brings the DIAdem Reviewer Station (DRS) to DIAdem license holders through LBA 3.0.0, and lets a reviewer see each ecosystem repository's requirements status and API confidence level. DIAdem and the NI License Manager enforce the license, and the holder's data stays on the holder's machine. | On a machine with a 64-bit DIAdem release that the pinned DRS supports, both commands appear: one opens a capture in DIAdem VIEW with 0 bytes of its run folder changed, and the other opens a snapshot whose SHA-256 and schema are checked, with every level below L4 labelled `heuristic`. On a machine without one, 0 station commands appear and nothing prompts. LBA's VSIX carries one DRS release named by version and SHA-256 and no NI binary, help file, manual or licensed example. No capture byte leaves the machine, and no release gate needs DIAdem. | T: T-118, T-119, T-120, T-121 (planned, with DIAdem and the station stubbed). I: the VSIX contents at release. D: a license holder's check by hand, recorded without data (pending). | grant G25 (svelderrainruiz/ecosystem-ops#56); ecosystem SyRS SYS-REQ-071 to SYS-REQ-074; ecosystem discussion #25 D13, D14 | M | T-118; T-119; T-120; T-121 | none yet: the tests are planned (ADR-0097) | [LBA-REQ-118](./srs.md#lba-req-118-diadem-is-detected-without-starting-it-or-reading-its-license); [LBA-REQ-119](./srs.md#lba-req-119-a-capture-opens-in-the-diadem-reviewer-station); [LBA-REQ-120](./srs.md#lba-req-120-the-ecosystems-requirements-open-in-the-diadem-reviewer-station); [LBA-REQ-121](./srs.md#lba-req-121-one-pinned-diadem-reviewer-station-release-is-checked-before-each-run) | specified |
 
 ## External Interfaces
 
@@ -92,25 +110,37 @@ Verification methods: T (test), I (inspection), D (demonstration), A (analysis).
   - ffmpeg's PNG stream on its standard output;
   - the output of one-shot `nvidia-smi --query-gpu` calls (the NVIDIA driver);
   - the settings `labviewBenchmarkActor.captureStorageRoot`, `captureMinFreeGiB`, `captureRingMiB`,
-    `captureTdms` and `captureMaxFps`.
+    `captureTdms` and `captureMaxFps`;
+  - from 3.0.0 (planned): the 64-bit registration of the `DIAdem.ToCommand` ProgID and the DIAdem version it
+    names; the settings `labviewBenchmarkActor.drsStationRoot` and `requirementsSnapshot`; and an
+    `ecosystem-requirements@1` snapshot, either a local file or the `ecosystem-requirements.json` asset of the
+    latest ecosystem release with its `SHA256SUMS`.
 - Outputs:
   - the run folder `captures/run-<uuid>/`: the PNG frames, `frames.jsonl`, `ring.json` and `tdms.json`, and
     one TDMS series per stream in `tdms/stream-<n>-<width>x<height>/` (`images-NNNNN.tdms`, its
     `.tdms_index` and `index.json`);
   - `gpu.json` and `gpu.jsonl` in the run folder: each GPU's utilization, dedicated memory used and total,
     power and temperature, and the fields that a GPU or its driver did not give;
-  - Output-channel lines that name each stream's TDMS file to open.
+  - Output-channel lines that name each stream's TDMS file to open;
+  - from 3.0.0 (planned): the context key `labviewBenchmarkActor.diademAvailable`, and the station's output,
+    only under the station root and outside every run folder.
 - External systems:
   - Measurement Data Viewer 0.6.0 (`wovalab.tdms-viewer`), whose `.vsix` SHA-256 User Guide §3.3 pins;
   - wei05 (its TDMS layout and `pull`) and npTDMS;
   - the ecosystem (`svelderrainruiz/ecosystem`), whose first persona reads TDMS in the wei05 layout.
+  - from 3.0.0 (planned), the ecosystem's releases, which carry the public requirements snapshot;
+  - the DIAdem Reviewer Station (labview-benchmark-actor-plugins/diadem-reviewer-station), one release of which
+    the VSIX carries, pinned by version and SHA-256 in `drs-pin.json`;
+  - DIAdem, 64-bit, installed and licensed by its holder. LBA only detects it.
 
 ## Quality and Life Cycle Requirements
 
 - Safety: no requirement in this draft.
 - Security: captured frames can show anything on the screen, so they stay on the capturing host
-  (LBA-REQ-009).
+  (LBA-REQ-009). The DIAdem Reviewer Station commands send no capture byte over the network
+  (LBA-SYS-REQ-011).
 - Reliability: a drive stall costs ring space, not frames (LBA-SYS-REQ-003), and TDMS gives way to the
   capture (LBA-SYS-REQ-005).
-- Maintainability: every row allocates to software requirements that tests verify (CodeRef, TestID).
+- Maintainability: every row except LBA-SYS-REQ-011, whose software requirements LBA-REQ-118 to LBA-REQ-121 are
+  Planned (ADR-0097), allocates to software requirements that tests verify (CodeRef, TestID).
 - Supportability: the Output channel names each stream's TDMS file and the reason a capture or TDMS stopped.

@@ -342,6 +342,18 @@ MCP orchestration surface (LBA-REQ-029, ADR-0020) complete it. Provenance is pub
 append-only Merkle transparency log (RFC 6962) and the reviewer station verifies a release's corroboration
 chain is attested and logged before installing it (verify-before-install, LBA-REQ-031, ADR-0022).
 
+### 3.10 DIAdem Reviewer Station entry view — addresses LBA-REQ-118, LBA-REQ-119, LBA-REQ-120, LBA-REQ-121
+
+Planned for 3.0.0 under the operator's grant G25 (ADR-0097, Proposed; nothing is built yet). On Windows the
+extension detects an installed 64-bit DIAdem release that the pinned DIAdem Reviewer Station (DRS) supports,
+without starting DIAdem or reading its license, and sets `labviewBenchmarkActor.diademAvailable` (LBA-REQ-118).
+Only then does it show two commands. One opens a capture in the station, which converts it into
+`labviewBenchmarkActor.drsStationRoot` and shows it in DIAdem VIEW; LBA writes nothing into the run folder
+(LBA-REQ-119). The other opens an `ecosystem-requirements@1` snapshot in the station's Ecosystem Review
+(LBA-REQ-120). The VSIX carries one DRS release, pinned by version and SHA-256 in `drs-pin.json` and checked
+before each run (LBA-REQ-121). Data flows one way, from LBA to DRS (DRS ADR-0016). DRS is not one of the §3.9
+reviewer stations, and no gate needs DIAdem.
+
 ## 4. Architecture decisions (42010 §5.7)
 
 | AD | Decision | Rationale | Traces to |
@@ -488,6 +500,7 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0094](adr/ADR-0094-hyperv-reviewer-driver.md) | Drive a Hyper-V reviewer guest from a Windows host with the same protocol | WIN |
 | [ADR-0095](adr/ADR-0095-correlated-capture-local-clips.md) | Correlate GPU samples, agent cues and clips on the capture's time base; clips stay local | LINUX |
 | [ADR-0096](adr/ADR-0096-windows-sandbox-review-station.md) | Offline Windows Sandbox as the release review station | WIN |
+| [ADR-0097](adr/ADR-0097-diadem-reviewer-station-entry.md) | Reach the DIAdem Reviewer Station from LBA 3.0.0 for DIAdem license holders | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |
