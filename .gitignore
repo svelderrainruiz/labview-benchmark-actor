@@ -62,3 +62,5 @@ coverage/coverage-final.json
 # Wiki canonical test-page evidence (scripts/wikiEvidence.mjs)
 wiki-jest-report.json
 wiki-evidence.json
+
+test/approvals/*.received.*
