@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import yazl from 'yazl';
+import { readZipEntries } from '../scripts/verify-vsix-links.mjs';
+
+const { verifyDrsInstallation } = createRequire(import.meta.url)('../out/drsPin.js');
+const dir = await mkdtemp(path.join(os.tmpdir(), 'lba-drs-pin-'));
+try {
+  const root = path.join(dir, 'station');
+  const archiveName = 'drs-test-package.zip';
+  const archivePath = path.join(dir, archiveName);
+  const pinPath = path.join(dir, 'drs-pin.json');
+  const review = 'tools/open-review.ps1';
+  const converter = 'lib/convert.mjs';
+  const files = new Map([
+    ['diadem-support.json', Buffer.from('{}')],
+    [review, Buffer.from('# Package test only')],
+    ['tools/open-requirements.ps1', Buffer.from('# Package test only')],
+    [converter, Buffer.from('export const fixture = true;')],
+  ]);
+  const zip = new yazl.ZipFile();
+  for (const [file, bytes] of files) {
+    zip.addBuffer(bytes, file);
+    const installed = path.join(root, file);
+    await mkdir(path.dirname(installed), { recursive: true });
+    await writeFile(installed, bytes);
+  }
+  zip.end();
+  const archive = await buffer(zip.outputStream);
+  const pin = {
+    repository: 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station',
+    version: 'v0.1.0',
+    archive: archiveName,
+    sha256: createHash('sha256').update(archive).digest('hex'),
+  };
+  const writePin = (value = pin) => writeFile(pinPath, JSON.stringify(value));
+  let reads = 0;
+  const verify = () => verifyDrsInstallation(pinPath, archivePath, root, (bytes) => {
+    reads += 1;
+    return readZipEntries(bytes);
+  });
+  await writeFile(archivePath, archive);
+  await writePin();
+  assert.deepEqual(await verify(), { pin, installationRoot: await realpath(root) });
+
+  const changedArchive = Buffer.from(archive);
+  changedArchive[0] ^= 1;
+  await writeFile(archivePath, changedArchive);
+  await assert.rejects(verify, /archive does not match its SHA-256 pin/);
+  assert.equal(reads, 1, 'refuse unpinned bytes before attempting to read the archive');
+  await writeFile(archivePath, archive);
+
+  await writePin({ ...pin, archive: 'another.zip' });
+  await assert.rejects(verify, /pin names a different archive/);
+  assert.equal(reads, 1, 'refuse the wrong archive name before attempting to read it');
+  await writePin();
+
+  const changedConverter = Buffer.from(files.get(converter));
+  changedConverter[0] ^= 1;
+  await writeFile(path.join(root, converter), changedConverter);
+  await assert.rejects(verify, /installed DRS file lib\/convert\.mjs does not match/i);
+  await writeFile(path.join(root, converter), files.get(converter));
+
+  await rm(path.join(root, review));
+  await assert.rejects(verify, /cannot find the installed DRS file tools\/open-review\.ps1/i);
+} finally {
+  await rm(dir, { recursive: true, force: true });
+}
+console.log('T-121 pin verifier: PASS');
