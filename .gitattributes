@@ -86,3 +86,5 @@ experiments/dett-timing/fixtures/*.det binary
 
 # The Windows Sandbox step launcher is a batch file: cmd.exe mis-reads labels in an LF batch file, so it keeps CRLF.
 reviewer-workstation/windows-sandbox/in-sandbox/*.cmd text eol=crlf
+
+test/approvals/*.approved.* text eol=lf

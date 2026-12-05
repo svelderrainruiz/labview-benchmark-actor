@@ -40,7 +40,7 @@
 | LBA-REQ-031 | Transparency-log inclusion + verify-before-install | Proven | §3.9 Corroboration-grid | ADR-0022 | T-031 | 11 |
 | LBA-REQ-032 | Mesh-stress performance-signature calibration | Proven | §3.6 Analysis | — | T-032 | 28 |
 | LBA-REQ-033 | Personal golden-VM onboarding for the LabVIEW community | Proven | §3.2 Deployment | ADR-0023 | T-033 | 9 |
-| LBA-REQ-034 | Governed 26514 information for users | Proven | §3.8 Configuration-management & assurance | ADR-0024 | T-034 | 12 |
+| LBA-REQ-034 | Governed 26514 information for users | Proven | §3.8 Configuration-management & assurance | ADR-0024 | T-034 | 16 |
 | LBA-REQ-035 | Generated test report and configuration status accounting | Proven | §3.8 Configuration-management & assurance | ADR-0025 | T-035 | 4 |
 | LBA-REQ-036 | Resolvable, invariant-complete release procedure | Proven | §3.8 Configuration-management & assurance | ADR-0026 | T-036 | 4 |
 | LBA-REQ-037 | Continuous five-lens compliance self-audit | Proven | §3.8 Configuration-management & assurance | ADR-0027 | T-037 | 4 |
@@ -127,6 +127,6 @@
 | LBA-REQ-118 | DIAdem is detected without starting it or reading its license | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-118 | 2 |
 | LBA-REQ-119 | A capture opens in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-119 | 2 |
 | LBA-REQ-120 | The ecosystem's requirements open in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-120 | 2 |
-| LBA-REQ-121 | One pinned DIAdem Reviewer Station release is checked before each run | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-121 | 2 |
+| LBA-REQ-121 | One pinned DIAdem Reviewer Station release is checked before each run | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-121 | 4 |
 
 _Generated for 121 requirements._
