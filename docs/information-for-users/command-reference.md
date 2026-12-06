@@ -45,7 +45,7 @@ Set `labviewBenchmarkActor.drsStationRoot` in User Settings to an absolute outpu
 outside every capture. It must not be the captures folder itself, even before the first
 capture completes. A running capture stays protected if the storage setting changes.
 The extension also refuses copied or historical capture folders identified by their capture
-files, including incomplete metadata/status-only and frame-only captures, and when an ancestor
+files, including incomplete metadata/status-only, TDMS-summary-only and frame-only captures, and when an ancestor
 of the proposed output folder holds those files.
 Unresolved directory links are refused even when their targets do not exist yet.
 The capture is read-only; all station output stays on this machine. Neither command sends

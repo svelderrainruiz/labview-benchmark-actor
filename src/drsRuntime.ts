@@ -27,7 +27,7 @@ const latestRelease = 'https://api.github.com/repos/svelderrainruiz/ecosystem/re
 const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const captureMarkerNames = [
   'capture.json', 'capture-meta.json', 'capture-status.json', 'active-capture-session.json',
-  'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'NITraces',
+  'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'tdms.json', 'NITraces',
 ];
 
 function object(value: unknown): value is Record<string, unknown> {

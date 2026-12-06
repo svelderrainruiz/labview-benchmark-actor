@@ -68,7 +68,7 @@ try {
   }
   assert.equal(await validateDrsStationRoot(path.dirname(emptyCaptures), [], [emptyCaptures]), path.dirname(emptyCaptures));
   for (const marker of ['capture.json', 'capture-meta.json', 'capture-status.json', 'active-capture-session.json',
-    'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'NITraces', 'frame-00001.png']) {
+    'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'tdms.json', 'NITraces', 'frame-00001.png']) {
     const historical = path.join(root, `historical-${marker}`);
     await mkdir(historical);
     await writeFile(path.join(historical, marker), '');
@@ -78,6 +78,19 @@ try {
     assert.deepEqual(await readdir(historical), [marker]);
     assert.equal(await readFile(path.join(historical, marker), 'utf8'), '');
   }
+  const tdmsCapture = path.join(root, 'historical-tdms.json');
+  await mkdir(path.join(tdmsCapture, 'tdms'));
+  await writeFile(path.join(tdmsCapture, 'tdms', 'part.tdms'), captureBytes);
+  for (const stationRoot of [tdmsCapture, path.join(tdmsCapture, 'nested', 'review')]) {
+    await assert.rejects(() => runDrs(paths, { ...request, stationRoot, captureDirectories: [] }, noProcess), /overlap/);
+  }
+  assert.deepEqual((await readdir(tdmsCapture)).sort(), ['tdms', 'tdms.json']);
+  assert.deepEqual(await readdir(path.join(tdmsCapture, 'tdms')), ['part.tdms']);
+  assert.deepEqual(await readFile(path.join(tdmsCapture, 'tdms', 'part.tdms')), captureBytes);
+  const existingStation = path.join(root, 'earlier station');
+  await mkdir(existingStation);
+  await writeFile(path.join(existingStation, 'run.tdms'), captureBytes);
+  assert.equal(await validateDrsStationRoot(existingStation, []), existingStation);
   const redirected = path.join(root, 'redirected historical');
   await symlink(path.join(root, 'historical-frames.jsonl'), redirected, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(() => validateDrsStationRoot(path.join(redirected, 'new review'), []), /overlap/);
