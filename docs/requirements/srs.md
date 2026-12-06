@@ -163,7 +163,7 @@ progressively.
 | LBA-REQ-124 | The extension shall refuse DETT tracing unless it can prove that the configured LabVIEW VI Server and DETT processes belong to this run and that the Windows session can be safely driven. | A port probe alone can reach another LabVIEW instance; UI automation of an unknown process or locked desktop is unsafe, and installed NI versions may use different VI Server ports (ADR-0098). | The runner reads the launched LabVIEW version's `LabVIEW.ini` for its VI Server port, requires the port to have been unused before launch and to be owned by the launched LabVIEW PID afterwards, and selects the exact instance in DETT rather than assuming auto-selection. It refuses an already-running DETT, unsupported DETT version, disabled or inaccessible VI Server, missing instance, locked/non-interactive session or unknown dialog with a distinct exit code and one cause line. It uses UI Automation control patterns only; it sends no synthetic keystrokes or mouse input and never stops processes it did not start or saves/discards LabVIEW files. | Test (T-124) |
 | LBA-REQ-125 | The extension shall run an agent-supplied workload command inside a DETT-assisted capture and preserve the DETT pair, and the NI I/O Trace capture and export when enabled, when that command fails or times out. | An agent must receive the workload result separately from trace completeness, while partial trace evidence remains available for diagnosis without exposing run paths or trace contents over MCP (ADR-0098; ADR-0099; LBA-REQ-055). | The command is an argument vector with no shell and a finite timeout; normal exit, timeout and thrown failure all reach DETT Stop, Save and Export and, with I/O Trace enabled, its end marker, Stop Tracing, Close IO Trace and CSV export, followed by cleanup of processes started by the runner. `capture-status.json` records the workload exit/timeout/error separately from each trace's state (`complete`, `overflowed` for DETT, `partial` or `failed` with cause); MCP returns status and counts only, never paths, VI names or trace contents. | Test (T-125) |
 | LBA-REQ-126 | On a supported Windows host with `labviewBenchmarkActor.ioTrace` and `labviewBenchmarkActor.dettTrace` enabled, the extension shall record NI I/O Trace over the same workload interval as DETT and save one `.nitrace` capture and its `.csv` export under the run folder's `NITraces` directory. | DRS ADR-0014 expects the I/O Trace capture beside the DETT pair in the same session. NI documents LabVIEW VIs that launch I/O Trace, log to a file, log a message, stop and close it, and documents export only in its UI; file logging keeps every call, unlike the 1,000-call capture window (ADR-0099). | The runner calls only NI's I/O Trace VIs, from a source-only helper VI that LabVIEW CLI `RunVI` runs in the LabVIEW process proven by LBA-REQ-124. Start Tracing (Capture to File, mode `create`) writes `iotrace.nitrace` and a begin marker before the workload/capture interval starts; an end marker, Stop Tracing and Close IO Trace follow its end. `iotrace.csv` is exported from the reopened `.nitrace` through File » Export (Comma Delimited). `NITraces` then holds exactly `dett.det`, `dett.txt`, `iotrace.nitrace` and `iotrace.csv`. The status is `complete` only when every helper call succeeded and both markers appear in the export. DRS accepts the run folder (DRS-REQ-009). | Test (T-126) |
-| LBA-REQ-127 | The extension shall refuse NI I/O Trace recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read back as required. | NI allows one I/O Trace instance, and Launch IO Trace launches it only when none runs, so a running instance belongs to someone else. I/O Trace records the NI API calls of other applications and slows the whole system; a pause-and-dialog error action would block an unattended run, Large buffer mode records up to 64 KB per buffer, and a split log adds a second `.nitrace` that DRS-REQ-009 refuses (ADR-0099). | Before Start Tracing, the runner reads back, without changing them, Start I/O Trace with capture on = off, Action to Take on API Error = Continue capturing and ignore error, Buffer Limit Per Parameter = Small buffer, Log to File = off and Split Contents Across Multiple Files = off, then cancels the Options dialog. Each refusal (existing I/O Trace, other LabVIEW process, option mismatch, failed or timed-out CLI call) has a distinct exit code and one cause line. It never writes I/O Trace options or stops an I/O Trace or LabVIEW process it did not start. `capture-status.json` marks the run `ioTraceActive`, so its timings are not taken for untraced ones. | Test (T-127) |
+| LBA-REQ-127 | The extension shall refuse any NI I/O Trace launch without a run-scoped safe-start confirmation, and refuse recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read back as required. | NI allows one I/O Trace instance, and Launch IO Trace has no capture-off input: saved startup preferences can record or log before a post-launch check. I/O Trace records the NI API calls of other applications and slows the whole system; a pause-and-dialog error action would block an unattended run, Large buffer mode records up to 64 KB per buffer, and a split log adds a second `.nitrace` that DRS-REQ-009 refuses (ADR-0099). | Before each launch, including export, require confirmation from the operator or separately authorized setup executor that capture on launch and Log to File were verified off for this account/installation, I/O Trace was closed and preferences have not changed; it is valid only for this run. Before Start Tracing, read back without changing all five required options and cancel Options. An unexpected active capture or startup mismatch invalidates confirmation, stops/closes only the owned instance and reports failure with possible launch-time capture, not a prevented-capture claim. Each refusal has a distinct exit code and one cause line. The runner never prepares or writes I/O Trace preferences, deletes a previous destination's files, or stops a foreign process. `capture-status.json` marks the run `ioTraceActive`, so its timings are not taken for untraced ones. | Test (T-127) |
 
 ---
 
@@ -4580,30 +4580,45 @@ progressively.
 
 - Status: Proposed
 - Area: Deployment / safety (ADR-0099; ADR-0098)
-- Statement: The extension shall refuse NI I/O Trace recording unless no NI I/O Trace instance runs before the
-  run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read
-  back as required.
+- Statement: The extension shall refuse any NI I/O Trace launch without a run-scoped safe-start confirmation,
+  and refuse recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the
+  launched one runs, and the documented I/O Trace capture options read back as required.
 - Rationale: NI allows one I/O Trace instance, and Launch IO Trace launches it only when none runs, so a
   running instance belongs to someone else. I/O Trace records the NI API calls of the machine's applications
   and slows the application and the whole system. NI's pause-and-dialog error action would block an unattended
   run, and Large buffer mode records up to 64 KB of each buffer. Capture on at launch would start before the
   interval, and a split log continues in `*.000001.nitrace`, which DRS-REQ-009 refuses as a second `.nitrace`.
   NI documents these options only in Tools » Options, changeable while capture is stopped, and Start Tracing has
-  no input for them.
+  no input for them. Launch IO Trace has no capture-off input, so a post-launch check cannot prevent recording
+  or writing to the previous logging destination during startup.
 - Acceptance Criteria:
   - The runner refuses when an I/O Trace process exists before `launch` or a LabVIEW process other than the one
     it launched is running.
+  - Before every launch, including the export relaunch, require confirmation from the operator or a separately
+    authorized setup executor that capture on launch and Log to File were verified off for the current Windows
+    account and installed I/O Trace, the application was closed, and preferences have not changed since.
+    Confirmation is scoped to this run, expires at its end and is not reusable for another run. Missing,
+    invalid or revoked confirmation refuses before the helper's launch call. A default setting is not evidence.
+    Preparation is separately authorized: opening an unprepared instance may itself capture. The runner never
+    launches to obtain confirmation or writes preferences to prepare the application.
   - After Launch IO Trace and before Start Tracing, the runner reads back, without changing them: Start I/O
     Trace with capture on = off; Action to Take on API Error = Continue capturing and ignore error; Buffer Limit
     Per Parameter = Small buffer; Log to File = off; Split Contents Across Multiple Files = off. It cancels the
     Options dialog. A mismatch refuses the run and names the option.
-  - Each refusal (existing I/O Trace, other LabVIEW process, option mismatch, failed or timed-out CLI call) has a
-    distinct exit code and one cause line. LBA-REQ-124's desktop, dialog and no-synthetic-input rules apply.
+  - If capture is unexpectedly active after launch, do not open Options while it is active. Unexpected capture
+    or a startup-option mismatch invalidates confirmation; stop/close only the owned instance, do not retry
+    automatically, and report failure with possible launch-time capture. Do not claim the refusal prevented
+    recording or remove files from a previous logging destination.
+  - Each refusal (missing/invalid confirmation, existing I/O Trace, other LabVIEW process, unexpected capture,
+    option mismatch, failed or timed-out CLI call) has a distinct exit code and one cause line. LBA-REQ-124's
+    desktop, dialog and no-synthetic-input rules apply.
   - The runner never writes I/O Trace options and never stops an I/O Trace or LabVIEW process it did not start.
   - `capture-status.json` marks the run `ioTraceActive: true`, so its timings are not taken for untraced ones.
-- Verification: Planned (T-127). Stub the process list, CLI results and an Options UIA tree; assert each
-  refusal, no option write, no foreign process stopped and the `ioTraceActive` flag. The live I/O Trace UIA
-  identifiers are not yet verified.
+- Verification: Planned (T-127). Stub run-scoped confirmation, the process list, CLI results and an Options UIA
+  tree, including a launch that would immediately capture/log. Assert missing or stale confirmation prevents
+  both initial and export launches, and unexpected capture is reported truthfully with owned-instance cleanup
+  and no automatic retry. Assert each refusal, no option write, no previous log removal, no foreign process
+  stopped and the `ioTraceActive` flag. The live I/O Trace UIA identifiers are not yet verified.
 
 ## Traceability (requirement → architecture view / test)
 

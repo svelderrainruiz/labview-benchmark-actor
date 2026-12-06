@@ -38,6 +38,9 @@
     and so on. Text and CSV logs contain less information than a trace file
     and are much slower to create. Start Tracing has no input for any of these
     options.
+    Launch IO Trace has no capture-off input: opening an unprepared instance
+    to inspect these preferences may already start capturing and writing to
+    its previously configured log destination.
   - [Actions on API Errors](https://www.ni.com/docs/en-US/bundle/ni-io-trace/page/actions-on-api-errors.html):
     on an API error, I/O Trace can continue, stop capturing, or pause and show
     a dialog.
@@ -81,18 +84,32 @@
 3. **Exclusive instance and verified options.** Before `launch`, the runner
    refuses when I/O Trace is already running. It also refuses when a LabVIEW
    process other than the one it launched is running, because that
-   process's NI API calls would enter the capture. After `launch`
+   process's NI API calls would enter the capture. Every launch, including
+   the export relaunch, additionally requires a confirmation for this run
+   from the operator or a separately authorized setup executor: for the
+   current Windows account and installed I/O Trace, capture on launch and
+   Log to File were verified off, I/O Trace was closed, and no preference
+   change has occurred since. The confirmation covers only this run and
+   cannot be reused for a later run. Missing, invalid or revoked confirmation
+   refuses before any launch call; an unchecked default is not confirmation.
+   Preparation needs its own authorization because opening an unprepared
+   instance may itself capture; the runner must not launch to obtain this
+   confirmation or silently prepare the preferences.
+   After `launch`
    (standard window) and before `start`, it opens Tools » Options through UI
    Automation patterns and reads back, without changing them: Start I/O Trace
    with capture on = off; Action to Take on API Error = Continue capturing and
    ignore error; Buffer Limit Per Parameter = Small buffer; Log to File = off;
    Split Contents Across Multiple Files = off. A split would put more than one
    `.nitrace` in `NITraces`, which DRS-REQ-009 refuses. It then cancels the
-   dialog. A
-   mismatch refuses the run and names the option; the operator's I/O Trace
+   dialog. A mismatch refuses the run and names the option; the operator's I/O Trace
    preferences are never written. The window is then minimized through its
    window pattern. ADR-0098's desktop, dialog and no-synthetic-input rules
-   apply.
+   apply. An unexpected active capture or startup-option mismatch invalidates
+   the confirmation: stop/close only the owned instance and report failure
+   with possible launch-time capture, not a claim that refusal prevented it.
+   Do not open Options while capture is active, retry automatically, or
+   remove files from a previous logging destination.
 4. **Sequence.** `start` uses Start Tracing, Capture to File, mode `create`,
    on `NITraces\iotrace.nitrace`, then logs a begin marker. LBA then starts
    DETT, which is active before the workload interval. After the interval it
@@ -127,6 +144,9 @@
   (Options tabs, File » Open, File » Export) and one laptop check that the CSV
   export carries Log Message entries. If it does not, LBA-REQ-126 is revised
   before implementation is accepted; it is not weakened silently.
+- Safe launch depends on separately authorized preparation and its run-scoped
+  confirmation, not automatic detection of a closed application's preferences.
+  This requirement does not authorize that preparation or broaden a live grant.
 - No NI binary, VI, help file or licensed example is packaged.
 
 ## Alternatives
@@ -136,6 +156,8 @@
   Tracing to file needs no UI at all.
 - **Set I/O Trace's options automatically.** Rejected: they are the
   operator's global preferences, and NI documents no API for them.
+- **Launch first to discover whether startup is safe.** Rejected: the saved
+  capture-on-launch and logging preferences can take effect before UI read-back.
 - **Export XML.** Rejected for now: NI's I/O Trace manual does not document
   it. DRS ADR-0014 accepts the CSV and DRS-REQ-008 times its calls.
 - **Start Tracing directly to `.csv`.** Rejected: DRS-REQ-009 needs the
