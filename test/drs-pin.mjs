@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } f
 import os from 'node:os';
 import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
+import { fileURLToPath } from 'node:url';
 import yazl from 'yazl';
 import { readZipEntries } from '../scripts/verify-vsix-links.mjs';
 
@@ -139,5 +140,18 @@ try {
   await assert.rejects(() => verifyDrsInstallation(pinPath, archivePath, root), /Cannot read the pinned DRS archive/);
 } finally {
   await rm(dir, { recursive: true, force: true });
+}
+
+// The shipped pin: drs/ holds the published DRS release archive and its drs-pin.json.
+const shippedCache = await mkdtemp(path.join(os.tmpdir(), 'lba-drs-shipped-'));
+try {
+  const shipped = fileURLToPath(new URL('../drs/', import.meta.url));
+  const { pin, installationRoot } = await installPinnedDrs(shipped, shippedCache);
+  assert.equal(pin.version, 'v0.1.0');
+  assert.equal(pin.archive, 'diadem-reviewer-station-v0.1.0.zip');
+  await verifyDrsInstallation(path.join(shipped, 'drs-pin.json'), path.join(shipped, pin.archive), installationRoot);
+  assert.deepEqual((await readdir(shipped)).sort(), ['diadem-reviewer-station-v0.1.0.zip', 'drs-pin.json']);
+} finally {
+  await rm(shippedCache, { recursive: true, force: true });
 }
 console.log('T-121 pin verifier: PASS');
