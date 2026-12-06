@@ -222,8 +222,9 @@ export class CaptureTdmsSink {
   private readonly stallMs: number;
   private readonly now: () => number;
   /**
-   * LBA-REQ-128: the capture time of the last frame committed (lastFrameAt), when the first frame TDMS could have taken
-   * since the last commit arrived, and the first such frame that has arrived but not yet been offered, with when.
+   * LBA-REQ-128: the capture time of the last frame committed (lastFrameAt), when TDMS began waiting for a commit (the
+   * arrival of the first frame it could have taken since the last commit, or that commit itself when such a frame was
+   * still pending), and the first such frame that has arrived but not yet been offered, with when.
    */
   private lastFrameMs: number | undefined;
   private waitingSinceMs: number | undefined;
@@ -401,9 +402,14 @@ export class CaptureTdmsSink {
     this.onStateChange?.(this.status());
   }
 
+  /**
+   * LBA-REQ-128: a commit ends the wait only when no frame TDMS could take is still pending. One that arrived but is not
+   * yet offered, or another frame still in flight (receive counts this reply out first), waits on from this commit, so
+   * the stall is measured from the last commit, not from the next frame to arrive.
+   */
   private committed(captureMs: number): void {
     this.lastFrameMs = Math.max(this.lastFrameMs ?? -Infinity, captureMs);
-    this.waitingSinceMs = undefined;
+    this.waitingSinceMs = this.unoffered !== undefined || this.inFlight > 0 ? this.now() : undefined;
     if (!this.stalled) return;
     this.stalled = false;
     if (this.finishing === undefined && this.summary.stopped === null) this.onStateChange?.(this.status());

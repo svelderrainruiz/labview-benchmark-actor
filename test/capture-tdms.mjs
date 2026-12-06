@@ -2991,6 +2991,34 @@ try {
     assert.deepEqual(changes.map((change) => [change.state, change.framesWritten, change.updatedAt]), [['stalled', 2, new Date(47000).toISOString()]],
       'frames the ring keeps deferring while TDMS commits none stall it');
   }
+  for (const pending of ['not offered (its PNG write hangs)', 'in flight (never answered)']) {
+    // LBA-REQ-128: a commit while a later frame TDMS could take is still pending does not end the wait: it waits on from
+    // that commit, so frames that keep arriving stall TDMS once the threshold has passed since the commit, not since the
+    // next frame arrived.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStateChange: (status) => changes.push(status) });
+    const handOver = pending.startsWith('in flight');
+    const arrive = (frameIndex, ms, offered = handOver) => {
+      clock = ms;
+      const frame = { ...packet(ms), frameIndex };
+      sink.arrived(frame);
+      if (offered) sink.offer(frame, Buffer.alloc(1), H0);
+    };
+    arrive(1, 1000, true);
+    arrive(2, 2000);
+    clock = 2500;
+    state.reply({ type: 'frame', captureMs: 1000, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    for (let index = 3, ms = 3000; ms <= 22500; index += 1, ms += 500) arrive(index, ms);
+    assert.deepEqual([changes, sink.status().framesWritten], [[], 1], `with a frame ${pending}, no stall until the threshold has passed since the last commit`);
+    arrive(100, 22600);
+    assert.deepEqual(changes.map((change) => [change.state, change.framesWritten, change.lastFrameAt, change.updatedAt]),
+      [['stalled', 1, new Date(1000).toISOString(), new Date(22600).toISOString()]],
+      `with a frame ${pending}, TDMS stalls once the threshold has passed since the last commit`);
+  }
   for (const [why, bytes, postError] of [
     // A copy that fails: here the bytes cannot be read, as a copy that finds no RAM throws from the same call.
     ['copying the PNG', { byteLength: 3, get length() { throw new RangeError('Array buffer allocation failed'); } }, null],
