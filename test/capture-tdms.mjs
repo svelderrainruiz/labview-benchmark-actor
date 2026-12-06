@@ -2935,6 +2935,12 @@ try {
     ok(2000);
     assert.deepEqual(changes.slice(1).map((change) => [change.state, change.framesWritten, change.lastFrameAt]), [['writing', 2, new Date(2000).toISOString()]],
       'the frame whose write completes is handed over and its commit ends the stall');
+    // The ring writes frames in order: the drain catches up, and each frame that arrived meanwhile is offered and committed.
+    for (let index = 3; index <= 23; index += 1) {
+      offer(index, index * 1000, 24000);
+      ok(index * 1000);
+    }
+    assert.deepEqual([changes.length, sink.status().framesWritten, sink.status().state], [2, 23, 'writing'], 'frames written in turn after a stall are no stall');
     // A slow capture whose frame was skipped for the PNG backlog is not stalled by the next frame, a minute later, being
     // followed by another before its own write completes.
     backlog = 0.5;
@@ -2991,10 +2997,10 @@ try {
     assert.deepEqual(changes.map((change) => [change.state, change.framesWritten, change.updatedAt]), [['stalled', 2, new Date(47000).toISOString()]],
       'frames the ring keeps deferring while TDMS commits none stall it');
   }
-  for (const pending of ['not offered (its PNG write hangs)', 'in flight (never answered)']) {
+  for (const pending of ['not offered (its PNG write hangs)', 'in flight (never answered)', 'not offered, having arrived before the frame committed was offered']) {
     // LBA-REQ-128: a commit while a later frame TDMS could take is still pending does not end the wait: it waits on from
     // that commit, so frames that keep arriving stall TDMS once the threshold has passed since the commit, not since the
-    // next frame arrived.
+    // next frame arrived. A frame that arrived while an earlier one was still to be offered is pending once that one is.
     const { state, factory } = fakeBackend();
     const changes = [];
     let clock = 0;
@@ -3002,14 +3008,19 @@ try {
     mkdirSync(runDir);
     const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStateChange: (status) => changes.push(status) });
     const handOver = pending.startsWith('in flight');
+    const offeredLate = pending.includes('arrived before');
+    const frame = (frameIndex, ms) => ({ ...packet(ms), frameIndex });
     const arrive = (frameIndex, ms, offered = handOver) => {
       clock = ms;
-      const frame = { ...packet(ms), frameIndex };
-      sink.arrived(frame);
-      if (offered) sink.offer(frame, Buffer.alloc(1), H0);
+      sink.arrived(frame(frameIndex, ms));
+      if (offered) sink.offer(frame(frameIndex, ms), Buffer.alloc(1), H0);
     };
-    arrive(1, 1000, true);
+    arrive(1, 1000, !offeredLate);
     arrive(2, 2000);
+    if (offeredLate) {
+      clock = 2100;
+      sink.offer(frame(1, 1000), Buffer.alloc(1), H0);
+    }
     clock = 2500;
     state.reply({ type: 'frame', captureMs: 1000, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
     for (let index = 3, ms = 3000; ms <= 22500; index += 1, ms += 500) arrive(index, ms);

@@ -224,11 +224,13 @@ export class CaptureTdmsSink {
   /**
    * LBA-REQ-128: the capture time of the last frame committed (lastFrameAt), when TDMS began waiting for a commit (the
    * arrival of the first frame it could have taken since the last commit, or that commit itself when such a frame was
-   * still pending), and the first such frame that has arrived but not yet been offered, with when.
+   * still pending), the first such frame that has arrived but not yet been offered, with when (at the latest), and the
+   * last such frame to arrive.
    */
   private lastFrameMs: number | undefined;
   private waitingSinceMs: number | undefined;
   private unoffered: { frameIndex: number; sinceMs: number } | undefined;
+  private lastArrivedIndex = -Infinity;
   private stalled = false;
   private readonly finishTimeoutMs: number;
   private readonly backlog: (() => number) | undefined;
@@ -308,7 +310,12 @@ export class CaptureTdmsSink {
   offer(packet: CaptureShortPacket, bytes: Uint8Array, stream: CaptureStreamHeader): void {
     const backedUp = this.updateBacklog();
     if (this.finishing || this.summary.stopped !== null) return;
-    if (this.unoffered !== undefined && packet.frameIndex >= this.unoffered.frameIndex) this.unoffered = undefined;
+    // LBA-REQ-128: the ring writes frames in order, so once this one is offered the next that arrived (if any) is the
+    // first not yet offered: it has waited at least since now. Frames between (deferred, or of a second TDMS already
+    // took) are passed over by the index test.
+    if (this.unoffered !== undefined && packet.frameIndex >= this.unoffered.frameIndex) {
+      this.unoffered = this.lastArrivedIndex > packet.frameIndex ? { frameIndex: packet.frameIndex + 1, sinceMs: this.now() } : undefined;
+    }
     this.summary.framesOffered += 1;
     const captureMs = Math.floor(packet.epochMs);
     const second = Math.floor(captureMs / 1000);
@@ -378,7 +385,8 @@ export class CaptureTdmsSink {
    * LBA-REQ-128: the ring calls this as each frame arrives, before its file is written
    * (CaptureRingOptions.onFrameArrived), so a PNG write that never completes cannot hide a stall. A frame TDMS could
    * take starts the wait for a commit; while the first such frame has still not been offered after the threshold,
-   * each later frame checks the stall, as one skipped on offer does. A frame the ring deferred (full) is never
+   * each later frame checks the stall, as one skipped on offer does (once it is offered, the next such frame that has
+   * arrived takes its place). A frame the ring deferred (full) is never
    * offered, so it is not awaited as one: it is a frame not handed over, and checks the stall at once.
    */
   arrived(packet: CaptureShortPacket): void {
@@ -386,8 +394,12 @@ export class CaptureTdmsSink {
     if (Math.floor(Math.floor(packet.epochMs) / 1000) <= (this.lastSecond.get(packet.stream) ?? -Infinity)) return;
     const now = this.now();
     this.waitingSinceMs ??= now;
-    if (packet.deferred !== undefined) this.checkStall(now);
-    else if (this.unoffered === undefined) this.unoffered = { frameIndex: packet.frameIndex, sinceMs: now };
+    if (packet.deferred !== undefined) {
+      this.checkStall(now);
+      return;
+    }
+    this.lastArrivedIndex = Math.max(this.lastArrivedIndex, packet.frameIndex);
+    if (this.unoffered === undefined) this.unoffered = { frameIndex: packet.frameIndex, sinceMs: now };
     else if (now - this.unoffered.sinceMs > this.stallMs) this.checkStall(now);
   }
 
