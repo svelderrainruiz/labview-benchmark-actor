@@ -222,15 +222,17 @@ export class CaptureTdmsSink {
   private readonly stallMs: number;
   private readonly now: () => number;
   /**
-   * LBA-REQ-128: the capture time of the last frame committed (lastFrameAt), when TDMS began waiting for a commit (the
+   * LBA-REQ-128: the capture time of the last frame committed (lastFrameAt); when TDMS began waiting for a commit (the
    * arrival of the first frame it could have taken since the last commit, or that commit itself when such a frame was
-   * still pending), the first such frame that has arrived but not yet been offered, with when (at the latest), and the
-   * last such frame to arrive.
+   * still pending); the frames it could take that have arrived but not yet been offered, in frame order, one per second
+   * of each stream (the first to arrive), each with its arrival; and whether a frame it could take was not handed over
+   * (skipped on offer, or deferred by the ring) since the last commit. Only frames the ring holds to write are awaited,
+   * so the ring's capacity bounds them.
    */
   private lastFrameMs: number | undefined;
   private waitingSinceMs: number | undefined;
-  private unoffered: { frameIndex: number; sinceMs: number } | undefined;
-  private lastArrivedIndex = -Infinity;
+  private readonly unoffered: Array<{ frameIndex: number; stream: number; second: number; sinceMs: number }> = [];
+  private missed = false;
   private stalled = false;
   private readonly finishTimeoutMs: number;
   private readonly backlog: (() => number) | undefined;
@@ -310,26 +312,27 @@ export class CaptureTdmsSink {
   offer(packet: CaptureShortPacket, bytes: Uint8Array, stream: CaptureStreamHeader): void {
     const backedUp = this.updateBacklog();
     if (this.finishing || this.summary.stopped !== null) return;
-    // LBA-REQ-128: the ring writes frames in order, so once this one is offered the next that arrived (if any) is the
-    // first not yet offered: it has waited at least since now. Frames between (deferred, or of a second TDMS already
-    // took) are passed over by the index test.
-    if (this.unoffered !== undefined && packet.frameIndex >= this.unoffered.frameIndex) {
-      this.unoffered = this.lastArrivedIndex > packet.frameIndex ? { frameIndex: packet.frameIndex + 1, sinceMs: this.now() } : undefined;
-    }
+    // LBA-REQ-128: the ring writes frames in order, so this frame and those before it are no longer awaited.
+    while (this.unoffered.length > 0 && this.unoffered[0].frameIndex <= packet.frameIndex) this.unoffered.shift();
     this.summary.framesOffered += 1;
     const captureMs = Math.floor(packet.epochMs);
     const second = Math.floor(captureMs / 1000);
-    if (second <= (this.lastSecond.get(stream.stream) ?? -Infinity)) return;
+    if (second <= (this.lastSecond.get(stream.stream) ?? -Infinity)) {
+      if (this.unoffered.length === 0 && this.inFlight === 0 && !this.missed) this.waitingSinceMs = undefined;
+      return;
+    }
     // LBA-REQ-128: a frame TDMS could take; one it then does not hand to the worker counts towards a stall.
     const now = this.now();
     this.waitingSinceMs ??= now;
     if (backedUp) {
       this.summary.framesSkippedBacklog += 1;
+      this.missed = true;
       this.checkStall(now);
       return;
     }
     if (this.inFlight >= TDMS_MAX_IN_FLIGHT) {
       this.summary.framesSkippedBusy += 1;
+      this.missed = true;
       this.checkStall(now);
       return;
     }
@@ -344,6 +347,7 @@ export class CaptureTdmsSink {
     }
     if (this.inFlightRamBytes + ram > TDMS_RAM_RESERVE_BYTES) {
       this.summary.framesSkippedRam += 1;
+      this.missed = true;
       this.checkStall(now);
       return;
     }
@@ -359,6 +363,7 @@ export class CaptureTdmsSink {
     }
     const info: TdmsStreamInfo = { stream: stream.stream, width, height, bitDepth, colourType };
     this.lastSecond.set(stream.stream, second);
+    this.dropUnoffered((entry) => entry.stream === stream.stream && entry.second <= second);
     this.inFlight += 1;
     this.inFlightRam.push(ram);
     this.inFlightRamBytes += ram;
@@ -384,23 +389,39 @@ export class CaptureTdmsSink {
   /**
    * LBA-REQ-128: the ring calls this as each frame arrives, before its file is written
    * (CaptureRingOptions.onFrameArrived), so a PNG write that never completes cannot hide a stall. A frame TDMS could
-   * take starts the wait for a commit; while the first such frame has still not been offered after the threshold,
-   * each later frame checks the stall, as one skipped on offer does (once it is offered, the next such frame that has
-   * arrived takes its place). A frame the ring deferred (full) is never
-   * offered, so it is not awaited as one: it is a frame not handed over, and checks the stall at once.
+   * take starts the wait for a commit and, the first of its second of its stream, is awaited until it (or a later frame
+   * of that second) is offered or its second is taken; while the oldest awaited frame has waited longer than the
+   * threshold, each later frame checks the stall, as one skipped on offer does. A frame the ring deferred (full) is
+   * never offered, so it is not awaited: it is a frame not handed over, and checks the stall at once.
    */
   arrived(packet: CaptureShortPacket): void {
     if (this.finishing || this.summary.stopped !== null) return;
-    if (Math.floor(Math.floor(packet.epochMs) / 1000) <= (this.lastSecond.get(packet.stream) ?? -Infinity)) return;
+    const second = Math.floor(Math.floor(packet.epochMs) / 1000);
+    if (second <= (this.lastSecond.get(packet.stream) ?? -Infinity)) return;
     const now = this.now();
     this.waitingSinceMs ??= now;
     if (packet.deferred !== undefined) {
+      this.missed = true;
       this.checkStall(now);
       return;
     }
-    this.lastArrivedIndex = Math.max(this.lastArrivedIndex, packet.frameIndex);
-    if (this.unoffered === undefined) this.unoffered = { frameIndex: packet.frameIndex, sinceMs: now };
-    else if (now - this.unoffered.sinceMs > this.stallMs) this.checkStall(now);
+    const oldest = this.unoffered[0];
+    if (oldest !== undefined && now - oldest.sinceMs > this.stallMs) this.checkStall(now);
+    if (!this.awaits(packet.stream, second)) this.unoffered.push({ frameIndex: packet.frameIndex, stream: packet.stream, second, sinceMs: now });
+  }
+
+  /** Whether a frame of this second of the stream is already awaited (the stream's latest awaited frame is of it). */
+  private awaits(stream: number, second: number): boolean {
+    for (let index = this.unoffered.length - 1; index >= 0; index -= 1) {
+      if (this.unoffered[index].stream === stream) return this.unoffered[index].second >= second;
+    }
+    return false;
+  }
+
+  private dropUnoffered(done: (entry: { stream: number; second: number }) => boolean): void {
+    let kept = 0;
+    for (const entry of this.unoffered) if (!done(entry)) this.unoffered[kept++] = entry;
+    this.unoffered.length = kept;
   }
 
   /**
@@ -417,11 +438,13 @@ export class CaptureTdmsSink {
   /**
    * LBA-REQ-128: a commit ends the wait only when no frame TDMS could take is still pending. One that arrived but is not
    * yet offered, or another frame still in flight (receive counts this reply out first), waits on from this commit, so
-   * the stall is measured from the last commit, not from the next frame to arrive.
+   * the stall is measured from the last commit (or the oldest awaited frame's arrival, if later), not from the next
+   * frame to arrive. Frames skipped before it no longer count.
    */
   private committed(captureMs: number): void {
     this.lastFrameMs = Math.max(this.lastFrameMs ?? -Infinity, captureMs);
-    this.waitingSinceMs = this.unoffered !== undefined || this.inFlight > 0 ? this.now() : undefined;
+    this.missed = false;
+    this.waitingSinceMs = this.unoffered.length > 0 || this.inFlight > 0 ? this.now() : undefined;
     if (!this.stalled) return;
     this.stalled = false;
     if (this.finishing === undefined && this.summary.stopped === null) this.onStateChange?.(this.status());

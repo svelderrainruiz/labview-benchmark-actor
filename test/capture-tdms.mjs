@@ -3030,6 +3030,78 @@ try {
       [['stalled', 1, new Date(1000).toISOString(), new Date(22600).toISOString()]],
       `with a frame ${pending}, TDMS stalls once the threshold has passed since the last commit`);
   }
+  {
+    // LBA-REQ-128: only the first frame of each second of a stream is awaited, with its own arrival, so a frame of a
+    // second TDMS has already taken keeps no wait alive once the frame before it commits: after a source pause longer
+    // than the threshold, the next frame skipped for the backlog is no stall.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    let backlog = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, backlog: () => backlog, onStateChange: (status) => changes.push(status) });
+    const frame = (frameIndex, ms) => ({ ...packet(ms), frameIndex });
+    const arrive = (frameIndex, ms) => {
+      clock = ms;
+      sink.arrived(frame(frameIndex, ms));
+    };
+    const offer = (frameIndex, ms, at) => {
+      clock = at;
+      sink.offer(frame(frameIndex, ms), Buffer.alloc(1), H0);
+    };
+    arrive(1, 1000);
+    arrive(2, 1100);
+    offer(1, 1000, 1150);
+    clock = 1200;
+    state.reply({ type: 'frame', captureMs: 1000, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    offer(2, 1100, 1250);
+    arrive(3, 30000);
+    backlog = 0.5;
+    offer(3, 30000, 30050);
+    assert.deepEqual([changes, sink.status().state, sink.status().framesWritten], [[], 'writing', 1],
+      'a frame of a second already taken, offered after the commit, leaves no wait: a frame skipped after a pause is no stall');
+  }
+  {
+    // LBA-REQ-128: an awaited frame keeps its own arrival while frames of a second TDMS already took are written slowly
+    // ahead of it: those offers do not restart its wait, so TDMS stalls once it has waited longer than the threshold
+    // with no commit, and stays stalled, told once.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStateChange: (status) => changes.push(status) });
+    const frame = (frameIndex, ms) => ({ ...packet(ms), frameIndex });
+    const arrive = (frameIndex, ms) => {
+      clock = ms;
+      sink.arrived(frame(frameIndex, ms));
+    };
+    const offer = (frameIndex, ms, at) => {
+      clock = at;
+      sink.offer(frame(frameIndex, ms), Buffer.alloc(1), H0);
+    };
+    // Frames 2 to 5 share frame 1's second; frame 6, of the next second, is awaited from 2000.
+    for (let index = 1; index <= 5; index += 1) arrive(index, 900 + index * 100);
+    arrive(6, 2000);
+    offer(1, 1000, 1500);
+    clock = 1600;
+    state.reply({ type: 'frame', captureMs: 1000, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    // Each PNG write takes 10 s: frames 2 to 5 are offered at 11 s, 21 s, 31 s and 41 s, while a frame arrives each second.
+    const drained = new Map([[11000, 2], [21000, 3], [31000, 4], [41000, 5]]);
+    const step = (index, at) => {
+      if (drained.has(at)) offer(drained.get(at), 900 + drained.get(at) * 100, at);
+      arrive(index, at);
+    };
+    for (let index = 7, at = 3000; at <= 22000; index += 1, at += 1000) step(index, at);
+    assert.deepEqual([changes, sink.status().state], [[], 'writing'], 'an awaited frame that has waited no longer than the threshold is no stall');
+    step(27, 23000);
+    for (let index = 28, at = 24000; at <= 45000; index += 1, at += 1000) step(index, at);
+    assert.deepEqual(changes.map((change) => [change.state, change.framesWritten, change.lastFrameAt, change.updatedAt]),
+      [['stalled', 1, new Date(1000).toISOString(), new Date(23000).toISOString()]],
+      'slow writes of frames of a taken second do not restart the wait of the frame awaited behind them');
+    assert.equal(sink.status().state, 'stalled', 'no commit for 43 s while a frame TDMS could take is awaited is a stall');
+  }
   for (const [why, bytes, postError] of [
     // A copy that fails: here the bytes cannot be read, as a copy that finds no RAM throws from the same call.
     ['copying the PNG', { byteLength: 3, get length() { throw new RangeError('Array buffer allocation failed'); } }, null],
@@ -3770,6 +3842,40 @@ try {
     assert.deepEqual(arrived, [[1, 1_700_000_001_000, null], [2, 1_700_000_002_000, null], [3, 1_700_000_003_000, 'ring-full']],
       'each frame is told as it arrives, with its time, while the first write has not completed; a consumer that throws stops nothing');
     assert.deepEqual(written, [], 'no frame was written');
+  }
+  {
+    // LBA-REQ-128: the TDMS sink awaits only frames the ring holds to write, never one it deferred, so the ring's capacity
+    // bounds what the sink keeps while a PNG write never completes and frames keep arriving, one second apart.
+    const png = encodePng(6, 6, 0, (x, y) => [(x * 9 + y * 5) & 0xff]);
+    const { factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStateChange: (status) => changes.push(status.state) });
+    let ticks = 0n;
+    let arrivals = 0;
+    let mostAwaited = 0;
+    let unbounded = false;
+    const ring = new ringMod.CaptureRing(freshDir(), png.length * 2 + Math.floor(png.length / 2), {
+      clock: { now: () => { ticks += 10_000_000n; return { ticks, epochMs: 1_700_000_000_000 + Number(ticks) / 10_000 }; } },
+      writer: { write: () => new Promise(() => {}) },
+      onFrameArrived: (p) => {
+        clock = p.epochMs - 1_700_000_000_000;
+        arrivals += 1;
+        sink.arrived(p);
+        mostAwaited = Math.max(mostAwaited, sink.unoffered.length);
+        if (sink.unoffered.length > ring.stats().framesPending) unbounded = true;
+      },
+    });
+    mkdirSync(ring.dir, { recursive: true });
+    for (let index = 0; index < 40; index += 1) {
+      ring.write(png);
+      await tick();
+    }
+    assert.deepEqual([arrivals, ring.stats().framesPending, mostAwaited, unbounded], [40, 2, 2, false],
+      'the sink awaits no more frames than the ring holds to write, however many arrive');
+    assert.deepEqual(changes, ['stalled'], 'frames the ring defers while no TDMS frame commits still stall TDMS');
   }
   {
     // A frame that wraps the end of the ring is copied whole before it is written; a copy that finds no RAM fails the
