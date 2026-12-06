@@ -736,15 +736,19 @@ function busConfig(): { netHosts: string; netLog: string } {
 }
 
 /** Best-effort write of the handoff capture-status beacon (never throws into the capture flow). Returns the
- *  built beacon so the caller can act on it (e.g. auto-jump the correlator to the peak-write frame). */
+ *  built beacon so the caller can act on it (e.g. auto-jump the correlator to the peak-write frame). A write
+ *  `wanted` no longer gives true for, before the builder loads or just before the file is written, is skipped. */
 async function writeCaptureStatusBeacon(
   extensionUri: vscode.Uri,
   dir: string,
   build: (b: CaptureStatusBuilder) => unknown,
-  output: vscode.OutputChannel
+  output: vscode.OutputChannel,
+  wanted: () => boolean = () => true
 ): Promise<unknown> {
   try {
+    if (!wanted()) return undefined;
     const builder = await loadCaptureStatusBuilder(extensionUri);
+    if (!wanted()) return undefined;
     const status = build(builder);
     writeFileSync(path.join(dir, 'capture-status.json'), `${JSON.stringify(status, null, 2)}\n`);
     return status;
@@ -768,6 +772,8 @@ interface FrameSourceTracker {
   rewrite(): void;
   /** Ends the capturing beacons: Stop, or a failed start, writes the last one. */
   end(): void;
+  /** LBA-REQ-128: whether end has been called (Stop, or a failed start, is under way). */
+  ended(): boolean;
   /** Settles once every status write asked for so far (the capturing beacon first) is done. */
   written(): Promise<unknown>;
 }
@@ -785,10 +791,11 @@ function trackFrameSource(
   let frameSource: FrameSourceStatus | undefined;
   let tdms: (() => CaptureTdmsStatus) | undefined;
   let ended = false;
-  // Each write reads TDMS when it is made, so a beacon never holds an older TDMS status than the one before it.
+  // Each write reads TDMS when it is made, so a beacon never holds an older TDMS status than the one before it. A
+  // write still queued, or waiting for the builder, when end is called is dropped: Stop's beacon is the next one.
   const rewrite = (): void => {
     if (ended) return;
-    writes = writes.then(() => writeCaptureStatusBeacon(extensionUri, dir, (b) => b.buildCapturingStatus({ runDir: dir, startedAt, frameSource, tdms: tdms?.() }), output));
+    writes = writes.then(() => writeCaptureStatusBeacon(extensionUri, dir, (b) => b.buildCapturingStatus({ runDir: dir, startedAt, frameSource, tdms: tdms?.() }), output, () => !ended));
   };
   const watch = new FrameSourceWatch({
     stallMs,
@@ -812,6 +819,7 @@ function trackFrameSource(
     end: () => {
       ended = true;
     },
+    ended: () => ended,
     written: () => writes,
   };
 }
@@ -1579,6 +1587,8 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
               frameSource.rewrite();
             },
             onStateChange: (state) => {
+              // Once Stop has started, the stop beacon tells how TDMS ended; a reply landing before it is not reported.
+              if (frameSource.ended()) return;
               output.appendLine(tdmsStateLine(state));
               frameSource.rewrite();
             },
@@ -1611,7 +1621,11 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
           void vscode.window.showErrorMessage(`Capture frames are not reaching ${dir}: ${error.message}. Stop the capture and check the drive.`);
         },
         ...(tdmsSink
-          ? { onFrameWritten: (packet, bytes, stream) => tdmsSink.offer(packet, bytes, stream), onBacklogChange: () => tdmsSink.updateBacklog() }
+          ? {
+            onFrameWritten: (packet, bytes, stream) => tdmsSink.offer(packet, bytes, stream),
+            onFrameArrived: (packet) => tdmsSink.arrived(packet),
+            onBacklogChange: () => tdmsSink.updateBacklog(),
+          }
           : {}),
         ...(stamper ? { frameTime: (frameIndex, arrivalEpochMs) => stamper.frameTime(frameIndex, arrivalEpochMs) } : {}),
       });

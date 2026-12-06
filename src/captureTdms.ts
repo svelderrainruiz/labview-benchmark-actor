@@ -108,7 +108,11 @@ export interface CaptureTdmsStatus {
   /** Why TDMS stopped or stalled; null while it writes. */
   reason: string | null;
   framesWritten: number;
-  /** When TDMS last committed a frame, or null before its first. */
+  /**
+   * The capture time of the last frame TDMS committed, or null before its first: while capturing, of the last frame
+   * the worker acknowledged; once Stop has finished TDMS, of the last frame its series hold (tdms.json lastCaptureMs),
+   * so a frame recovered from a journal counts.
+   */
   lastFrameAt: string | null;
   stallThresholdMs: number;
   updatedAt: string;
@@ -144,7 +148,8 @@ export interface CaptureTdmsOptions {
   onStop?: (error: Error, code: string) => void;
   /**
    * LBA-REQ-128: called when TDMS stalls (frames keep arriving, none committed for more than `stallMs`) and when it
-   * commits a frame again, while the capture runs; never once Stop has started.
+   * commits a frame again, until finish is called. The extension tells none once Stop has started: the stop beacon
+   * reads the status as TDMS ends.
    */
   onStateChange?: (status: CaptureTdmsStatus) => void;
   /** LBA-REQ-128: defaults to TDMS_STALL_MS. */
@@ -216,9 +221,13 @@ export class CaptureTdmsSink {
   private readonly onStateChange?: (status: CaptureTdmsStatus) => void;
   private readonly stallMs: number;
   private readonly now: () => number;
-  /** LBA-REQ-128: when TDMS last committed a frame, and when the first frame it could have taken since then arrived. */
-  private lastCommitMs: number | undefined;
+  /**
+   * LBA-REQ-128: the capture time of the last frame committed (lastFrameAt), when the first frame TDMS could have taken
+   * since the last commit arrived, and the first such frame that has arrived but not yet been offered, with when.
+   */
+  private lastFrameMs: number | undefined;
   private waitingSinceMs: number | undefined;
+  private unoffered: { frameIndex: number; sinceMs: number } | undefined;
   private stalled = false;
   private readonly finishTimeoutMs: number;
   private readonly backlog: (() => number) | undefined;
@@ -298,6 +307,7 @@ export class CaptureTdmsSink {
   offer(packet: CaptureShortPacket, bytes: Uint8Array, stream: CaptureStreamHeader): void {
     const backedUp = this.updateBacklog();
     if (this.finishing || this.summary.stopped !== null) return;
+    if (this.unoffered !== undefined && packet.frameIndex >= this.unoffered.frameIndex) this.unoffered = undefined;
     this.summary.framesOffered += 1;
     const captureMs = Math.floor(packet.epochMs);
     const second = Math.floor(captureMs / 1000);
@@ -364,9 +374,24 @@ export class CaptureTdmsSink {
   }
 
   /**
+   * LBA-REQ-128: the ring calls this as each frame arrives, before its file is written
+   * (CaptureRingOptions.onFrameArrived), so a PNG write that never completes cannot hide a stall. A frame TDMS could
+   * take starts the wait for a commit; while the first such frame has still not been offered after the threshold,
+   * each later frame checks the stall, as one skipped on offer does.
+   */
+  arrived(packet: CaptureShortPacket): void {
+    if (this.finishing || this.summary.stopped !== null) return;
+    if (Math.floor(Math.floor(packet.epochMs) / 1000) <= (this.lastSecond.get(packet.stream) ?? -Infinity)) return;
+    const now = this.now();
+    this.waitingSinceMs ??= now;
+    if (this.unoffered === undefined) this.unoffered = { frameIndex: packet.frameIndex, sinceMs: now };
+    else if (now - this.unoffered.sinceMs > this.stallMs) this.checkStall(now);
+  }
+
+  /**
    * LBA-REQ-128: TDMS is stalled once a frame it could have taken has waited longer than the threshold for any
-   * commit, and frames still arrive that it does not hand to the worker. The streams share it: a commit on any of them
-   * ends the stall.
+   * commit, and frames still arrive that it does not hand to the worker (skipped on offer, or arriving while an earlier
+   * one it could take is still not offered). The streams share it: a commit on any of them ends the stall.
    */
   private checkStall(now: number): void {
     if (this.stalled || this.waitingSinceMs === undefined || now - this.waitingSinceMs <= this.stallMs) return;
@@ -374,8 +399,8 @@ export class CaptureTdmsSink {
     this.onStateChange?.(this.status());
   }
 
-  private committed(): void {
-    this.lastCommitMs = this.now();
+  private committed(captureMs: number): void {
+    this.lastFrameMs = Math.max(this.lastFrameMs ?? -Infinity, captureMs);
     this.waitingSinceMs = undefined;
     if (!this.stalled) return;
     this.stalled = false;
@@ -394,7 +419,7 @@ export class CaptureTdmsSink {
       code: stopped ? this.summary.stoppedCode : null,
       reason: stopped ? this.summary.stopped : this.stalled ? `no TDMS frame committed for more than ${seconds(this.stallMs)} s while frames arrived` : null,
       framesWritten: this.summary.framesWritten,
-      lastFrameAt: this.lastCommitMs === undefined ? null : new Date(this.lastCommitMs).toISOString(),
+      lastFrameAt: this.lastFrameMs === undefined ? null : new Date(this.lastFrameMs).toISOString(),
       stallThresholdMs: this.stallMs,
       updatedAt: new Date(now).toISOString(),
     };
@@ -473,6 +498,8 @@ export class CaptureTdmsSink {
     const bounded = streams.filter((stream) => stream.firstCaptureMs !== null);
     this.summary.firstCaptureMs = bounded.length > 0 ? Math.min(...bounded.map((stream) => stream.firstCaptureMs as number)) : null;
     this.summary.lastCaptureMs = bounded.length > 0 ? Math.max(...bounded.map((stream) => stream.lastCaptureMs as number)) : null;
+    // LBA-REQ-128: the beacon's last frame is the last one the series hold, a frame recovered from a journal included.
+    this.lastFrameMs = this.summary.lastCaptureMs ?? undefined;
     this.summary.maxDecodeMs = round3(this.summary.maxDecodeMs);
     this.summary.maxWriteMs = round3(this.summary.maxWriteMs);
     await this.writeSummary(deadline);
@@ -515,7 +542,7 @@ export class CaptureTdmsSink {
       this.summary.bytesWritten += message.bytes;
       this.summary.maxDecodeMs = Math.max(this.summary.maxDecodeMs, message.decodeMs);
       this.summary.maxWriteMs = Math.max(this.summary.maxWriteMs, message.writeMs);
-      this.committed();
+      this.committed(message.captureMs);
       return;
     }
     this.summary.framesNotWritten += 1;

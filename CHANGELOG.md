@@ -11,10 +11,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 - Added approval checks for the package contributions and documented the MCP registry baseline and review process (#173).
 - `capture-status.json` says when a capture's TDMS writer stops or stalls, in an optional `tdms` object (state
   `writing`, `stalled` or `stopped`, the stop code such as `TDMS_LOW_SPACE`, or `TDMS_START` when it could not
-  start, the reason, the frames written and the time of the last one). A stop rewrites the capturing beacon at
-  once, and its Output line names the code. Frames that keep arriving while TDMS commits none for more than
-  20 s mark it stalled, with an Output line, until it commits again. The schema id does not change
-  (LBA-REQ-128, #182).
+  start, the reason, the frames written and the capture time of the last one). A stop rewrites the capturing
+  beacon at once, and its Output line names the code. Frames that keep arriving while TDMS commits none for
+  more than 20 s mark it stalled, with an Output line, until it commits again, even while a PNG write hangs.
+  Once Stop starts, no capturing beacon or TDMS stall line is written, and the stop beacon counts frames
+  recovered from a journal. The schema id does not change (LBA-REQ-128, #182).
 - Design only, nothing built: ADR-0097 (Proposed) plans the 3.0.0 entry to the DIAdem Reviewer Station for
   DIAdem license holders (grant G25), with LBA-REQ-118 to LBA-REQ-121 (Planned) and LBA-SYS-REQ-011.
 

@@ -2523,15 +2523,29 @@ try {
         const tdmsMod = require(join(repoRoot, 'out', 'captureTdms.js'));
         const RealSink = tdmsMod.CaptureTdmsSink;
         let held = Infinity;
+        // With `buffering`, the worker's frame replies wait until Stop asks TDMS to finish, as a reply still on its way
+        // when Stop starts does.
+        let buffering = false;
+        const buffered = [];
+        let deliver;
         tdmsMod.CaptureTdmsSink = class extends RealSink {
           constructor(dir, options) {
             let clock = Date.now();
-            super(dir, { ...options, now: () => (clock += 30000), backlog: () => (held > 0 ? 0.5 : 0) });
+            const backend = (data, onMessage, onError) => {
+              deliver = onMessage;
+              return tdmsMod.workerTdmsBackend(data, (message) => (buffering && message.type === 'frame' ? buffered.push(message) : onMessage(message)), onError);
+            };
+            super(dir, { ...options, now: () => (clock += 30000), backlog: () => (held > 0 ? 0.5 : 0), backend });
           }
 
           offer(...args) {
             super.offer(...args);
             held -= 1;
+          }
+
+          finish() {
+            for (const message of buffered.splice(0)) deliver(message);
+            return super.finish();
           }
         };
         const beacon = (dir) => {
@@ -2578,7 +2592,72 @@ try {
           const recoveredStop = beacon(recovered);
           assert(recoveredStop.state === 'stopped' && recoveredStop.tdms?.state === 'writing' && recoveredStop.tdms.framesWritten === 1,
             `TDMS that wrote again ends writing (got ${JSON.stringify(recoveredStop.tdms)})`);
+
+          // A commit that ends a stall once Stop has started, here a reply still on its way, is not told in the Output:
+          // the stop beacon says TDMS ended writing.
+          held = 2;
+          buffering = true;
+          const lateRun = await capture([png(9, 16), png(10, 16), png(11, 16)], { stop: false });
+          sendFrames();
+          await waitFor(() => beacon(lateRun).tdms?.state === 'stalled' && buffered.length === 1);
+          assert(beacon(lateRun).tdms?.state === 'stalled' && buffered.length === 1,
+            `TDMS is stalled with its commit still on its way when Stop starts (got ${JSON.stringify([beacon(lateRun).tdms, buffered.length])})`);
+          const lateLines = outputLines.length;
+          writeFileSync(join(lateRun, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+          await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+          const lateStop = beacon(lateRun);
+          const lateTdmsLines = outputLines.slice(lateLines).filter((line) => line.startsWith('TDMS: stalled') || line.startsWith('TDMS: writing again'));
+          assert(lateTdmsLines.length === 0 && lateStop.state === 'stopped' && lateStop.tdms?.state === 'writing' && lateStop.tdms.framesWritten === 1,
+            `a commit during Stop is not told, and the stop beacon has TDMS as it ended (got ${JSON.stringify([lateTdmsLines, lateStop.tdms])})`);
         } finally {
+          buffering = false;
+          tdmsMod.CaptureTdmsSink = RealSink;
+        }
+      }
+
+      // LBA-REQ-128: a capturing beacon asked for just before Stop (here by TDMS stopping) is not written once Stop has
+      // started, whether it was still queued or already waiting for the beacon builder: Stop's beacon is the only one
+      // written after it.
+      {
+        const tdmsMod = require(join(repoRoot, 'out', 'captureTdms.js'));
+        const RealSink = tdmsMod.CaptureTdmsSink;
+        let sink;
+        tdmsMod.CaptureTdmsSink = class extends RealSink {
+          constructor(dir, options) {
+            super(dir, options);
+            sink = this;
+          }
+        };
+        const fs = require('node:fs');
+        const realWriteFileSync = fs.writeFileSync;
+        try {
+          for (const [when, yieldFirst] of [['still queued', false], ['waiting for the beacon builder', true]]) {
+            const run = await capture([png(9, 16)], { stop: false });
+            spawnCalls.filter((call) => call.args?.includes('image2pipe')).at(-1).proc.sendFrames();
+            for (let waited = 0; !(JSON.parse(readFileSync(join(run, 'capture-status.json'), 'utf8')).frameSource?.frames === 1 && sink.status().framesWritten === 1) && waited < 5000; waited += 10) {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            writeFileSync(join(run, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+            const statusFile = join(run, 'capture-status.json');
+            const written = [];
+            fs.writeFileSync = function recorded(file, data, ...rest) {
+              if (typeof file === 'string' && resolvePath(file) === resolvePath(statusFile)) written.push(JSON.parse(String(data)).state);
+              return realWriteFileSync.call(this, file, data, ...rest);
+            };
+            try {
+              sink.stop('a test stop', 'TDMS_TEST');
+              if (yieldFirst) await Promise.resolve();
+              await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+            } finally {
+              fs.writeFileSync = realWriteFileSync;
+            }
+            const final = JSON.parse(readFileSync(statusFile, 'utf8'));
+            assert(JSON.stringify(written) === JSON.stringify(['stopped']) && final.tdms?.state === 'stopped' && final.tdms.code === 'TDMS_TEST',
+              `a capturing beacon ${when} when Stop starts is not written (got ${JSON.stringify([written, final.tdms])})`);
+          }
+        } finally {
+          fs.writeFileSync = realWriteFileSync;
           tdmsMod.CaptureTdmsSink = RealSink;
         }
       }
