@@ -164,6 +164,7 @@ progressively.
 | LBA-REQ-125 | The extension shall run an agent-supplied workload command inside a DETT-assisted capture and preserve the DETT pair, and the NI I/O Trace capture and export when enabled, when that command fails or times out. | An agent must receive the workload result separately from trace completeness, while partial trace evidence remains available for diagnosis without exposing run paths or trace contents over MCP (ADR-0098; ADR-0099; LBA-REQ-055). | The command is an argument vector with no shell and a finite timeout; normal exit, timeout and thrown failure all reach DETT Stop, Save and Export and, with I/O Trace enabled, its end marker, Stop Tracing, Close IO Trace and CSV export, followed by cleanup of processes started by the runner. `capture-status.json` records the workload exit/timeout/error separately from each trace's state (`complete`, `overflowed` for DETT, `partial` or `failed` with cause); MCP returns status and counts only, never paths, VI names or trace contents. | Test (T-125) |
 | LBA-REQ-126 | On a supported Windows host with `labviewBenchmarkActor.ioTrace` and `labviewBenchmarkActor.dettTrace` enabled, the extension shall record NI I/O Trace over the same workload interval as DETT and save one `.nitrace` capture and its `.csv` export under the run folder's `NITraces` directory. | DRS ADR-0014 expects the I/O Trace capture beside the DETT pair in the same session. NI documents LabVIEW VIs that launch I/O Trace, log to a file, log a message, stop and close it, and documents export only in its UI; file logging keeps every call, unlike the 1,000-call capture window (ADR-0099). | The runner calls only NI's I/O Trace VIs, from a source-only helper VI that LabVIEW CLI `RunVI` runs in the LabVIEW process proven by LBA-REQ-124. Start Tracing (Capture to File, mode `create`) writes `iotrace.nitrace` and a begin marker before the workload/capture interval starts; an end marker, Stop Tracing and Close IO Trace follow its end. `iotrace.csv` is exported from the reopened `.nitrace` through File » Export (Comma Delimited). `NITraces` then holds exactly `dett.det`, `dett.txt`, `iotrace.nitrace` and `iotrace.csv`. The status is `complete` only when every helper call succeeded and both markers appear in the export. DRS accepts the run folder (DRS-REQ-009). | Test (T-126) |
 | LBA-REQ-127 | The extension shall refuse any NI I/O Trace launch without a run-scoped safe-start confirmation, and refuse recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read back as required. | NI allows one I/O Trace instance, and Launch IO Trace has no capture-off input: saved startup preferences can record or log before a post-launch check. I/O Trace records the NI API calls of other applications and slows the whole system; a pause-and-dialog error action would block an unattended run, Large buffer mode records up to 64 KB per buffer, and a split log adds a second `.nitrace` that DRS-REQ-009 refuses (ADR-0099). | Before each launch, including export, require confirmation from the operator or separately authorized setup executor that capture on launch and Log to File were verified off for this account/installation, I/O Trace was closed and preferences have not changed; it is valid only for this run. Before Start Tracing, read back without changing all five required options and cancel Options. An unexpected active capture or startup mismatch invalidates confirmation, stops/closes only the owned instance and reports failure with possible launch-time capture, not a prevented-capture claim. Each refusal has a distinct exit code and one cause line. The runner never prepares or writes I/O Trace preferences, deletes a previous destination's files, or stops a foreign process. `capture-status.json` marks the run `ioTraceActive`, so its timings are not taken for untraced ones. | Test (T-127) |
+| LBA-REQ-128 | The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written. | A TDMS stop was only named in a warning and the Output channel, and its code reached only `tdms.json` at Stop. A live capture showed TDMS commits stalling while frames continued, with no stop event, so `capture-status.json` still read as a healthy capture to an agent polling it (#182). | `capture-status.json` gets an optional `tdms` object in the capturing beacons and the final `stopped` or `failed` beacon, with `state` (`writing`, `stalled` or `stopped`), `code` (the stop code, such as `TDMS_LOW_SPACE`, or `TDMS_START` when the sink could not start; null otherwise), `reason`, `framesWritten`, `lastFrameAt`, `stallThresholdMs` and `updatedAt`; a stop rewrites the capturing beacon at once with its code; frames that TDMS could take but does not hand over, while no TDMS frame has been committed for longer than `stallThresholdMs` (20 s, `TDMS_STALL_MS`), mark it `stalled` once, with an Output line and a rewrite, and its next commit marks it `writing` again; frames are seen as they arrive, so a PNG write that never completes does not hide a stall, and a frame the ring defers is not awaited as an offer; the first frame of each second of a stream to arrive is awaited with its arrival until it or a later frame of that second is offered or its second is taken, and a frame of a second already taken is not; the stall is measured from the oldest awaited frame's arrival or the last commit, whichever is later, and the wait ends only when none is awaited or in flight and none was skipped or deferred since the last commit; the ring's capacity bounds the frames awaited; every capturing rewrite reads TDMS as it is then, none is written once Stop starts and no stall or writing-again line is told then; the stop beacon's `framesWritten` and `lastFrameAt` (the capture time of the last frame) match `tdms.json`, recovered frames included; the schema id does not change and a capture without TDMS has no `tdms`. | Test (T-128) |
 
 ---
 
@@ -4620,6 +4621,73 @@ progressively.
   and no automatic retry. Assert each refusal, no option write, no previous log removal, no foreign process
   stopped and the `ioTraceActive` flag. The live I/O Trace UIA identifiers are not yet verified.
 
+### LBA-REQ-128: A capture's TDMS writer that stops or stalls is in capture-status.json
+
+- Status: Proven
+- Area: Capture / agentic infrastructure (capture lifecycle, `capture-status.json`)
+- Statement: The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written.
+- Rationale: TDMS is a copy for review and gives way to the PNG capture (LBA-REQ-110), so a TDMS stop
+  never stops the capture: it was named in one warning and an Output line, and its code reached only
+  `tdms.json` at Stop. An agent polling `capture-status.json` saw a healthy capture. A live capture showed
+  TDMS commits stalling while frames continued, with no stop event, so nothing at all said that TDMS had
+  stopped writing (svelderrainruiz/labview-benchmark-actor#182).
+- Acceptance Criteria:
+  - `capture-status.json` gets an optional `tdms` object, in the capturing beacons and in the final
+    `stopped` or `failed` beacon; the schema id (`capture-status@1`) and the top-level states do not
+    change. Its fields are `state` (`writing`, `stalled` or `stopped`), `code` (the code TDMS stopped
+    with, as in `tdms.json`, such as `TDMS_LOW_SPACE`, `TDMS_WRITE` or `TDMS_WORKER`; null unless
+    stopped), `reason` (why it stopped or stalled; null while writing), `framesWritten` (TDMS frames
+    committed), `lastFrameAt` (ISO capture time of the last frame committed, or null), `stallThresholdMs`
+    and `updatedAt` (when the status was read). A capture with TDMS off, or on Wayland, has no `tdms`.
+  - The capturing beacon gets `tdms` (`writing`, 0 frames) as soon as the TDMS sink is created. A sink
+    that cannot start is `stopped` with code `TDMS_START` and its error as the reason; its `updatedAt`, as
+    a running sink's, is when each beacon read it.
+  - When TDMS stops during the capture, the sink passes its code to the extension, the Output line reads
+    `TDMS: stopped (<code>): <reason>`, the warning is unchanged and the capturing beacon is rewritten
+    with `tdms` `stopped`, the code and the reason.
+  - TDMS is `stalled` when a frame it could take (the first of a new second of its stream) has waited for
+    a commit for longer than `stallThresholdMs`, and a later such frame is not handed to its worker (PNG
+    backlog, a busy worker or its RAM). Frames are seen as they arrive, before their PNG file is written,
+    so a PNG write that never completes does not hide a stall. The first frame of each second of a stream
+    to arrive is awaited, with its arrival time, until it or a later frame of that second is offered, or a
+    frame of that second is handed over; while the oldest awaited frame has waited for longer than the
+    threshold, each later frame that arrives counts as not handed over. A frame of a second TDMS has already
+    taken is not awaited: after a pause, the next such frame skipped for the backlog is no stall, and slow
+    PNG writes of such frames do not restart the wait of a frame awaited behind them. A frame the ring
+    defers because it is full is never offered, so it is not awaited: it counts as not handed over when it
+    arrives, and the frame handed over after a pause that follows it is no stall. Only frames the ring holds
+    to write are awaited, so the ring's capacity bounds them. A commit while a frame TDMS could take is
+    still awaited, or handed over and not answered, does not end the wait: the stall is measured from the
+    oldest awaited frame's arrival or from the last commit, whichever is later, not from the next frame to
+    arrive. The wait ends only when no frame is awaited or in flight and none was skipped or deferred since
+    the last commit. The
+    threshold is 20 s (`TDMS_STALL_MS`): 20 periods of TDMS's one
+    frame a second, twice the ten a frame source gets (LBA-REQ-116), since TDMS gives way on purpose and a
+    large frame takes a while to decode and write. A stall is told once, with the Output line `TDMS:
+    stalled: <reason>, after N frame(s)[, the last at <ISO time>]; the PNG capture goes on` and a rewrite
+    of the capturing beacon; the next commit marks it `writing` again with the Output line `TDMS: writing
+    again: N frame(s), the last at <ISO time>` and a rewrite. Frames that stop arriving are the frame
+    source's stall (LBA-REQ-116), not TDMS's. The streams share one status: a commit on any stream ends a
+    stall. Once Stop has started, neither is told: a commit then (a reply still on its way) still updates
+    the status the stop beacon reads.
+  - Every capturing beacon, including the frame-source rewrites of LBA-REQ-116, reads `tdms` when it is
+    written, through the one ordered write chain, so a beacon never holds an older TDMS status than the one
+    before it. No capturing beacon is written once Stop has started, or after a failed start: a rewrite
+    still queued, or waiting for the beacon builder, when Stop starts is dropped.
+  - The `stopped` or `failed` beacon reads `tdms` after the sink has finished, so it holds what
+    `tdms.json` holds: a stop at Stop (`TDMS_FINISH`, `TDMS_VERIFY`, `TDMS_SUMMARY`) is `stopped` with
+    its code, and a stall that lasted until Stop stays `stalled`. Its `framesWritten` and `lastFrameAt`
+    describe the series as Stop left them (`lastFrameAt` is `tdms.json` `lastCaptureMs`), so a frame
+    recovered from a journal after the worker died counts. The beacon of a start that failed has no
+    `tdms`, as it has no `frameSource`.
+  - The capture-status self-test validates `tdms`: a wrong state, count or time, a stop without a code or
+    reason, a stall with a code, or a code or reason while writing is refused.
+- Verification: `node test/capture-tdms.mjs` (the sink on a fake worker and clock, and the ring telling
+  frames as they arrive), `node test/extension-activation.mjs` (captures whose TDMS stops on a palette
+  frame, cannot start, stalls until Stop, stalls then writes again, commits during Stop, and stops just
+  before Stop), `node test/branch-coverage.mjs` and the capture-status self-test in the gate
+  `handoff-capture-status` (T-128).
+
 ## Traceability (requirement → architecture view / test)
 
 | Requirement | Architecture view | Test items |
@@ -4751,3 +4819,4 @@ progressively.
 | LBA-REQ-125 | Actor / run-result (workload failure and trace preservation) | T-125 |
 | LBA-REQ-126 | Actor / run-result (NI I/O Trace beside DETT) | T-126 |
 | LBA-REQ-127 | Actor / run-result (NI I/O Trace instance, process and options) | T-127 |
+| LBA-REQ-128 | Actor / run-result (TDMS stop/stall status) | T-128 |

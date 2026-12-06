@@ -133,7 +133,7 @@ multi-VM / Codespace topology.
   bridge is secret-safe (ADR-0032); proven live — the agent detected a real
   `password:` prompt (exit 42) and handed off without answering.
 
-### 3.3 Actor / run-result view — addresses LBA-REQ-003, LBA-REQ-009, LBA-REQ-107, LBA-REQ-108, LBA-REQ-109, LBA-REQ-110, LBA-REQ-111, LBA-REQ-112, LBA-REQ-116, LBA-REQ-117, LBA-REQ-122, LBA-REQ-123, LBA-REQ-124, LBA-REQ-125, LBA-REQ-126, LBA-REQ-127
+### 3.3 Actor / run-result view — addresses LBA-REQ-003, LBA-REQ-009, LBA-REQ-107, LBA-REQ-108, LBA-REQ-109, LBA-REQ-110, LBA-REQ-111, LBA-REQ-112, LBA-REQ-116, LBA-REQ-117, LBA-REQ-122, LBA-REQ-123, LBA-REQ-124, LBA-REQ-125, LBA-REQ-126, LBA-REQ-127, LBA-REQ-128
 - The agentic actor drives a run and emits a **schema-versioned run result**:
   an ordered metric time-series and an ordered set of captured pictures, all on
   one run clock. This schema is the contract between actor and viewer.
@@ -181,6 +181,17 @@ multi-VM / Codespace topology.
   frames, `lastFrameAt`, reason, exit), rewritten at a tick only when it changed, never once per frame. The
   recorder is not restarted; Stop assembles the frames it sent. The GNOME Shell recorder's frames are only
   seen at Stop, so on Wayland only its exit is reported (LBA-REQ-116).
+- TDMS that stops or stalls is in `capture-status.json` too, as an optional `tdms` object (state `writing`,
+  `stalled` or `stopped`, the stop code, the reason, the frames written and the capture time of the last one).
+  The sink passes the code it stopped with to the extension, which rewrites the capturing beacon at once.
+  Frames TDMS could take but does not hand over while none has been committed for more than 20 s
+  (`TDMS_STALL_MS`) mark it stalled, with an Output line, and its next commit marks it writing again. The
+  ring tells the sink of each frame as it arrives, before its PNG is written, so a PNG write that never
+  completes cannot hide a stall. Every capturing beacon, the frame-source rewrites included, reads TDMS as it
+  is when written, in the same ordered write chain; a rewrite still queued or loading the builder when Stop
+  starts is dropped, and no stall or writing-again line is told once Stop starts. The stop beacon reads TDMS
+  after it finished, with the counts and last capture time reconciled with any recovered series, so it
+  matches `tdms.json` (LBA-REQ-128).
 - Each frame is timed when ffmpeg grabbed it from the screen, not when its PNG reached the extension, which
   is 0.35 to 0.9 s later at a 12 fps maximum. When its metadata filter has the `direct` option (ffmpeg 4.3 and
   later), ffmpeg runs in the run folder and lists each frame's wall-clock grab time in
