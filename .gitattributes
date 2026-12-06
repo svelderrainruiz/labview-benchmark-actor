@@ -63,6 +63,8 @@ extension-agents/agents.manifest.json text eol=lf
 /.nvmrc text eol=lf
 media/*.json text eol=lf
 media/icon.png binary
+drs/*.json text eol=lf
+drs/*.zip binary
 
 # Retained Windows-container feasibility evidence is hashed byte-for-byte by a
 # committed verifier. Preserve the original Windows bytes (including CRLF JSON
