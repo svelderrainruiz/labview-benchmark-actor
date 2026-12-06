@@ -193,15 +193,18 @@ multi-VM / Codespace topology.
 - The optional DETT-assisted mode is a separate, Windows-only workload capture. LabVIEW must first be ready so
   DETT can connect to its exact VI Server instance; DETT then starts before the workload/capture interval and
   stops after it. The trace therefore does not measure cold LabVIEW startup. The mode reads the VI Server port
-  from the launched version's `LabVIEW.ini`, proves process ownership, reads back the profile before Start,
-  and saves one fixed-name `.det`/`.txt` pair under `NITraces` without overwrite. Its profile and process
+  from the target installation's `LabVIEW.ini` before launch, proves process ownership afterwards, reads back
+  the profile before Start, and saves one fixed-name `.det`/`.txt` pair under `NITraces` without overwrite. Its profile and process
   safeguards are Proposed in ADR-0098; the live DETT 26.3 UIA identifiers still need read-only inspection.
 - With `labviewBenchmarkActor.ioTrace` also on, NI I/O Trace records the same workload interval (ADR-0099). A
   source-only helper VI calls only NI's I/O Trace VIs; the LabVIEW CLI `RunVI` operation runs it in the
   proven LabVIEW. Start Tracing logs to `iotrace.nitrace` with a begin marker before the interval, and an end
   marker, Stop Tracing and Close IO Trace follow it. `iotrace.csv` is exported from the reopened capture through
   UI Automation. The runner refuses an existing I/O Trace instance, another LabVIEW process or unexpected
-  capture options, which it reads but never writes.
+  capture options, which it reads but never writes. Before either launch, including export, it also requires
+  this run's explicit safe-start confirmation from the operator or separately authorized setup executor
+  (LBA-REQ-127, ADR-0099); it never launches to discover whether startup preferences are safe. Unexpected
+  launch-time capture is reported as a failure, not as recording prevented by a later refusal.
 
 ### 3.4 Viewer view — addresses LBA-REQ-004, LBA-REQ-005
 - A single **selected-time** value is the source of truth. The draggable
