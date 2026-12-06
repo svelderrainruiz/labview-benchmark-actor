@@ -33,9 +33,13 @@
   trace therefore covers an opted-in workload after LabVIEW is ready; it
   cannot claim to include cold LabVIEW process startup. A cold-start trace
   would require a separately verified NI-supported mechanism.
-- On the inspected laptop, 64-bit LabVIEW 2026 uses TCP port 3364, while 3363
-  is only the default when no port is configured. The port is configuration,
-  not a DETT constant. A listening port alone does not establish process
+- The VI Server port is per-installation configuration, and 3363 is only the
+  default when no port is configured. On the inspected laptop the first check
+  found `server.tcp.port=3364` in 64-bit LabVIEW 2026's `LabVIEW.ini`, with no
+  port line in the 32-bit one. A later check (09:44 Amsterdam, 6 December)
+  found the reverse: the 32-bit `LabVIEW.ini` set 3364 and the running 32-bit
+  LabVIEW listened there, while the 64-bit one had no port line. The port is
+  not a DETT constant, and a listening port alone does not establish process
   ownership.
 - LBA's packaged runner uses VS Code's Node runtime (LBA-REQ-094). Adding
   Python and pywinauto would add a runtime and third-party dependency.
