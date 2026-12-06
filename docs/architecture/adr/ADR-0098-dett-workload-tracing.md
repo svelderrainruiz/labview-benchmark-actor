@@ -7,10 +7,12 @@
 
 ## Context
 
-- The DETT Programming Reference documents the toolkit's UI and the LabVIEW
-  `Generate User-Defined Trace Event` function. It does not document a DETT
-  command-line, COM, .NET or other automation API. LBA must not depend on
-  undocumented installed DLLs.
+- NI's [DETT Programming Reference](https://www.ni.com/docs/en-US/bundle/lvdett-api-ref/page/dett_intro.html)
+  documents the toolkit's UI and the LabVIEW `Generate User-Defined Trace Event`
+  function. Its [trace workflow](https://www.ni.com/docs/en-US/bundle/lvdett-api-ref/page/functions/using-the-desktop-execution-trace-toolkit.html)
+  describes connecting to an application instance, configuring a session, starting/stopping, and saving `.det`
+  or exporting `.txt` files. NI does not document a DETT command-line, COM, .NET or other automation API. LBA
+  must not depend on undocumented installed DLLs.
 - NI documents the exact event names as Errors, Event Structures, Memory
   Allocations, Queues and Notifiers, Reference Leaks, User Events,
   User-Defined Trace Events, VI Execution and VIs. The VIs page is a filter;
