@@ -34,6 +34,8 @@ const ALLOW_SET = [
   /^standards-score-baseline\.json$/,
   /^out\//,
   /^media\//,
+  /^drs\/drs-pin\.json$/,
+  /^drs\/diadem-reviewer-station-v\d+\.\d+\.\d+\.zip$/,
 ];
 
 const checks = [];
@@ -82,7 +84,7 @@ if (skipTests) {
   const ls = runShell('npx vsce ls');
   const files = String(ls.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const strays = files.filter((f) => !ALLOW_SET.some((rx) => rx.test(f)));
-  const missingRuntimeFiles = ['media/AGENTS.md', 'media/agents.manifest.json'].filter((file) => !files.includes(file));
+  const missingRuntimeFiles = ['media/AGENTS.md', 'media/agents.manifest.json', 'drs/drs-pin.json'].filter((file) => !files.includes(file));
   const ok = ls.status === 0 && files.length > 0 && strays.length === 0 && missingRuntimeFiles.length === 0;
   record('vsix-allow-set', ok,
     ok ? `${files.length} files, all within the runtime allow-set; embedded AGENTS contract present`

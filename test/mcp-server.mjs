@@ -264,8 +264,9 @@ ext.activate({
   extension: { packageJSON: { version: '0.1.1' } },
 });
 ext.activate({
-  subscriptions: [],
+  subscriptions,
   extensionUri: { path: '/uri-only', fsPath: '/uri-only' },
+  globalStorageUri: { fsPath: activationStorage },
   extension: { packageJSON: {} },
 });
 Module._load = originalLoad;

@@ -17,6 +17,8 @@
   Exit codes: 0 PASS, 5 a measured FAIL (crosscheck exit 1), 4 refused or unmeasurable (crosscheck exit 2; the verdict
   file then holds { error }), 2 usage (also when the candidate predates #20), 3 timeout, 6 host error. -WhatIf prints
   the plan only.
+  Without -Det the run folder must hold exactly one .det; -Det names one relative to the run folder, also in a
+  subfolder (NITraces\Main Application Instance.det), never rooted or with empty, . or .. segments.
 .EXAMPLE
   .\measure-stage6.ps1 -CandidateRepo D:\lba-release\2.0.0\cand -RunFolder D:\lba-release\2.0.0\stage6\run-20261204 -Kit D:\lba-sandbox\kit -Out D:\lba-release\2.0.0\results\stage6
 #>
@@ -48,7 +50,9 @@ Invoke-LbaMain {
     Assert-LbaArgument ($found.Count -eq 1) "-RunFolder holds $($found.Count) .det traces; name the one DETT saved for this capture with -Det"
     $Det = $found[0].Name
   }
-  Assert-LbaArgument ($Det -notmatch '[\\/]' -and (Test-Path -LiteralPath (Join-Path $RunFolder $Det) -PathType Leaf)) "-Det must name a .det file in -RunFolder: $Det"
+  $Det = $Det -replace '/', '\'
+  $detParts = @($Det -split '\\')
+  Assert-LbaArgument (-not [IO.Path]::IsPathRooted($Det) -and @($detParts | Where-Object { $_ -in @('', '.', '..') }).Count -eq 0 -and (Test-Path -LiteralPath (Join-Path $RunFolder $Det) -PathType Leaf)) "-Det must name a .det file in -RunFolder or one of its subfolders, relative to it: $Det"
   foreach ($t in @($ClockTile) + @($IndicatorTile | Where-Object { $_ })) { Assert-LbaArgument ($t -match '^\d+,\d+$') "a tile is r,c: $t" }
   if ($WindowMs) { Assert-LbaArgument ($WindowMs -match '^\d+,\d+$') "-WindowMs is from,to: $WindowMs" }
   $fpsValue = 0.0

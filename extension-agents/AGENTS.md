@@ -17,7 +17,7 @@ Treat this as an executable agent preflight, not optional human setup prose. Run
 | --- | --- | --- |
 | VS Code | `>=1.101.0` | Required for the extension and contributed MCP server. |
 | `lbabus` | **exactly `0.17.1` for this extension build** | Run `lbabus version`. Windows reviewer staging installs this version at `C:\lba-tools\lbabus\lbabus.exe`; Ubuntu reviewers use `/usr/local/bin/lbabus`. Extension commands, MCP, and human tasks require the exact binary. Else download `LabViewBenchmarkActor.CollabBus.0.17.1.nupkg` from the [lbabus v0.17.1 release](https://github.com/svelderrainruiz/lbabus/releases/tag/v0.17.1) into a folder and install with `dotnet tool install --global LabViewBenchmarkActor.CollabBus --version 0.17.1 --add-source <folder>`. |
-| Node.js | **exactly `24.19.0` for source-checkout repository/release work** | Match the repository `.nvmrc`; packaging is Node-version-bound. Evidence-only reviewer workspaces use VS Code's bundled runtime and do not require a separate Node installation. |
+| Node.js | **exactly `24.19.0` for source-checkout repository/release work** | Match the repository `.nvmrc`; packaging is Node-version-bound. DIAdem commands additionally need Node.js 24 or newer on PATH. Other evidence-only reviewer workspaces use VS Code's bundled runtime. |
 | `ffmpeg` | distribution package on Ubuntu; Gyan/WinGet or configured path on Windows | Required by **Capture LabVIEW Launch**. Ubuntu uses native `x11grab` on the active graphical seat; Windows uses `gdigrab`. |
 | .NET runtime | `>=8.0` | Required to execute the framework-dependent `lbabus` payload. |
 | .NET SDK | `>=8.0` when building/staging `lbabus` | Required for `dotnet build/publish`; runtime-only hosts can consume but not rebuild it. |
@@ -61,12 +61,15 @@ artifact for that static rule; it does **not** mean the exact release candidate 
 The governed release-evidence overlay in `release-risk-baseline.json` currently proves **12/28 (42.9%)** items and is
 **BLOCKED**:
 
+The static results are retained baseline input, not a new 3.0.0 workbench run. The 12 present entries record
+repository artifacts; final-candidate CI, signed acceptance and publication proofs remain missing.
+
 | Gate | Static workbench | Release proof | Missing proof/risk | Detailed next action |
 | --- | --- | --- | --- | --- |
 | coverage | PASS / High | 2/4 AT_RISK | hosted CI and cross-plane final-candidate proof | Run hosted CI plus Linux/Windows reproducibility and corroboration for the final commit. |
 | cm | PASS / High | 1/5 AT_RISK | immutable candidate receipt, remote reviewed head, canonical GitHub Release, shared main/develop lineage | Seal the final local commit/package, then after signed PASS publish and review the head, merge with ancestry, release to `main`, and back-merge. |
 | req | PASS / High | 2/3 AT_RISK | signed human acceptance | Have the reviewer explicitly accept or reject this scorecard/AGENTS behavior in the signed verdict. |
-| arch | PASS / High | 2/3 AT_RISK | signed acceptance of ADR-0078 through ADR-0080 | Review the release decisions in the exact candidate and bind the result to the signed verdict. |
+| arch | PASS / High | 2/3 AT_RISK | signed acceptance of the release decisions, including ADR-0097 | Review the release decisions in the exact candidate and bind the result to the signed verdict. |
 | doc | PASS / High | 2/4 AT_RISK | hosted link check and human AGENTS usability | Run hosted links and have the reviewer execute these forward actions without hidden setup. |
 | dod | PASS / High | 3/9 BLOCKED | reproducible candidate receipt, full local-CI KPI receipt, signed PASS, cross-plane composite, canonical release, Marketplace prerelease closeout | Do not publish; seal the package and full KPI, then complete the human, machine, canonical-release, and secondary-distribution gates in order. |
 
@@ -151,6 +154,8 @@ Code:
 | `LabVIEW Benchmark Actor: Open Benchmark Run` | Inspect the bundled launch-capture run. |
 | `LabVIEW Benchmark Actor: Open Benchmark Trend` | Compare the bundled launch trend across iterations. |
 | `LabVIEW Benchmark Actor: Open Benchmark Frame Correlator` | Correlate visual frames with timing and milestone data. |
+| `LabVIEW Benchmark Actor: Open Capture in DIAdem Reviewer Station` | Open a finished local capture in the pinned station on a supported, licensed Windows DIAdem host. |
+| `LabVIEW Benchmark Actor: Review Ecosystem Requirements in DIAdem` | Review a local snapshot or the checksum-verified latest public ecosystem release in the pinned station. |
 | `LabVIEW Benchmark Actor: Open Cross-Plane Benchmark Trend` | Inspect Linux/Windows benchmark agreement. |
 | `LabVIEW Benchmark Actor: Open Benchmark Resource Profile` | Inspect CPU, RAM, and disk correlation for a run. |
 | `LabVIEW Benchmark Actor: Open Cross-Plane Resource Agreement` | Inspect resource-metric agreement across planes. |
@@ -173,6 +178,23 @@ Code:
 | `LabVIEW Benchmark Actor: Run Corroboration Grid` | Run the multi-plane corroboration grid for the current candidate. |
 | `LabVIEW Benchmark Actor: Verify Release Provenance` | Verify release inclusion, signatures, and candidate provenance before use. |
 | `LabVIEW Benchmark Actor: Run Throughput-to-Disk Ladder` | Measure sustained throughput-to-disk across the governed ladder. |
+
+### DIAdem Reviewer Station
+
+These commands are hidden and disabled unless the bundled station pin verifies and the metadata-only probe
+finds a supported 64-bit Windows DIAdem installation. The probe never starts DIAdem or reads license files.
+An installed Node.js 24 or newer must be on PATH; VS Code's embedded runtime is not a substitute.
+
+Set the machine-scoped `labviewBenchmarkActor.drsStationRoot` to an absolute output folder outside every
+capture and separate from the captures folder itself. The capture command accepts a run ID or `latest`;
+without an argument it lets you choose when several captures exist. Source captures are never modified.
+
+Set the machine-scoped `labviewBenchmarkActor.requirementsSnapshot` to an absolute local
+`ecosystem-requirements@1` file, or leave it empty for the latest public ecosystem release. Public downloads
+are anonymous and checked against that release's SHA256SUMS before use. Local snapshots are never uploaded.
+An invalid pin, changed cache, failed download, or missing prerequisite stops the command with local
+diagnostics rather than substituting stale or synthetic data. A published DRS asset and published-build
+laptop acceptance are still required before the 3.0.0 release can be declared ready.
 
 ## How to work with the extension
 

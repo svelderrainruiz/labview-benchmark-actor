@@ -532,8 +532,10 @@ test('S18', "win-plane-validate brings the gates' toolchain: Git's bash, PowerSh
   assert.equal(r.status, 0, r.stderr + r.stdout);
   const maps = r.plan.find((s) => s.op === 'wsb-config').detail;
   for (const m of [`C:\\git=${join(work, 'git')} (ro)`, `C:\\Program Files\\PowerShell\\7=${join(work, 'pwsh')} (ro)`, `C:\\python=${join(work, 'python')} (ro)`]) assert.ok(maps.includes(m), `${m} in ${maps}`);
-  // The driver names the input by its full path, which expands an 8.3 temp folder (C:\Users\RUNNER~1\...) to its long name.
-  assert.ok(step(r.plan, 'copy-in', realpathSync.native(lbabusSource)) >= 0, 'the lbabus source bundle outside a kit is copied in');
+  // The driver names the input by its full path, which may spell the temp folder differently from os.tmpdir() (an 8.3
+  // name such as C:\Users\RUNNER~1, or another case as SYSTEM), so compare the resolved files, case-insensitively.
+  const sameFile = (a, b) => existsSync(a) && realpathSync.native(a).toLowerCase() === realpathSync.native(b).toLowerCase();
+  assert.ok(r.plan.some((s) => s.op === 'copy-in' && sameFile(s.target, lbabusSource)), 'the lbabus source bundle outside a kit is copied in');
   const [bundle, source, validate] = ['bundle', 'lbabus source', 'validate'].map((n) => step(r.plan, 'sbx-run', n));
   assert.ok(bundle >= 0 && bundle < source && source < validate, `bundle ${bundle}, lbabus source ${source}, validate ${validate}`);
   assert.match(r.plan[bundle].detail, /git bundle verify in an empty bare repository/);
@@ -559,6 +561,24 @@ test('S18', "win-plane-validate brings the gates' toolchain: Git's bash, PowerSh
   const u = ps('win-plane-validate', { ...args, CandidateRepo: unpinned });
   assert.equal(u.status, 2, u.stdout + u.stderr);
   assert.match(u.stderr, /pins no lbabus source \(lbabus, and lbabusRelease tag, commit and tagObject\)/);
+}, { needsPwsh: true });
+
+test('S19', 'measure-stage6 -Det takes a trace in a subfolder of the run folder (DETT saved into NITraces) and passes it under C:\\capture; a rooted path, an empty, . or .. segment and a missing file are refused with exit 2', () => {
+  const run = join(work, 'run-nitraces');
+  put(join(run, 'capture.json'), '{}');
+  put(join(run, 'NITraces', 'Main Application Instance.det'), 'x');
+  const args = { ...common, RunFolder: run };
+  assert.equal(ps('measure-stage6', args).status, 2, 'without -Det a run folder with no .det at its top is still refused');
+  for (const det of ['NITraces\\Main Application Instance.det', 'NITraces/Main Application Instance.det']) {
+    const r = ps('measure-stage6', { ...args, Det: det });
+    assert.equal(r.status, 0, `${det}: ${r.stdout}${r.stderr}`);
+    assert.ok(r.plan[step(r.plan, 'sbx-run', 'crosscheck')].detail.includes(' --det C:\\capture\\NITraces\\Main Application Instance.det '), r.plan[step(r.plan, 'sbx-run', 'crosscheck')].detail);
+  }
+  for (const det of [join(run, 'NITraces', 'Main Application Instance.det'), '..\\run\\trace.det', '.\\NITraces\\Main Application Instance.det', 'NITraces//Main Application Instance.det', 'NITraces\\\\Main Application Instance.det', 'NITraces\\missing.det']) {
+    const r = ps('measure-stage6', { ...args, Det: det });
+    assert.equal(r.status, 2, `${det}: ${r.stdout}${r.stderr}`);
+    assert.match((r.stdout + r.stderr).replace(/\s+/g, ' '), /-Det must name a \.det file in -RunFolder or one of its subfolders, relative to it/, det);
+  }
 }, { needsPwsh: true });
 
 let passed = 0;

@@ -6,6 +6,24 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-06
+
+### Added
+
+- Added approval checks for the package contributions and documented the MCP registry baseline and review process (#173).
+- `capture-status.json` says when a capture's TDMS writer stops or stalls, in an optional `tdms` object (state
+  `writing`, `stalled` or `stopped`, the stop code such as `TDMS_LOW_SPACE`, or `TDMS_START` when it could not
+  start, the reason, the frames written and the capture time of the last one). A stop rewrites the capturing
+  beacon at once, and its Output line names the code. Frames that keep arriving while TDMS commits none for
+  more than 20 s mark it stalled, with an Output line, until it commits again, even while a PNG write hangs.
+  Once Stop starts, no capturing beacon or TDMS stall line is written, and the stop beacon counts frames
+  recovered from a journal. The schema id does not change (LBA-REQ-128, #182).
+- Added the verified DRS pin installer, gated DIAdem capture and requirements commands, machine-scoped
+  station settings, and anonymous checksum-verified public snapshot downloads (#176, #177). Missing
+  prerequisites, changed caches, and failed launches are reported rather than silently replaced.
+- ADR-0097 (Proposed) defines the 3.0.0 DIAdem entry for license holders (G25). LBA-REQ-118 to LBA-REQ-121
+  remain Planned until the published DRS pin and published-build laptop acceptance are evidenced.
+
 ## [2.0.1] - 2026-12-03
 
 ### Fixed

@@ -26,11 +26,12 @@ import { GpuSampler, gpuSeriesReport, nvidiaSmiRunner, startGpuSampler } from '.
 import { assembleCaptureFromDir, CaptureBuilder, frameFilesInSequence, LaunchCaptureRecord, readResourceSamples } from './captureAssemble';
 import { CaptureStorage, captureMinFreeBytes, DEFAULT_CAPTURE_MIN_FREE_GIB, preflightCaptureStorage, resolveCaptureStorage } from './captureStorage';
 import { admitCaptureRing, CaptureRing, captureRingBytes, DEFAULT_CAPTURE_RING_MIB, type RecorderExit, recorderExitFailure, stopRecorder } from './captureRing';
-import { frameSourceReport, frameSourceStallMs, FrameSourceWatch } from './frameSourceWatch';
-import { CaptureTdmsSink, TDMS_RAM_RESERVE_BYTES, tdmsFailureLines } from './captureTdms';
+import { frameSourceReport, frameSourceStallMs, FrameSourceWatch, type FrameSourceStatus } from './frameSourceWatch';
+import { CaptureTdmsSink, TDMS_RAM_RESERVE_BYTES, tdmsFailureLines, tdmsStartFailureStatus, tdmsStateLine, type CaptureTdmsStatus } from './captureTdms';
 import { ffmpegMetadataFilterHelpText, ffmpegRunnable, ffmpegVersionText, resolveFfmpegCommand } from './captureHost';
 import { type FrameClockState, frameGrabMaxAgeMs, FrameGrabStamper, FrameGrabTimesReader } from './frameGrabTimes';
 import { registerHumanTasks } from './humanTasks';
+import { detectDrs, drsFailureMessage, runDrs } from './drsRuntime';
 import { resolveLbabusExecutable } from './lbabusPath';
 import { reviewerStationForEnvironment } from './reviewerStation';
 import {
@@ -536,7 +537,8 @@ function loadCorrelatorBuilder(extensionUri: vscode.Uri): Promise<CorrelatorBuil
   return correlatorBuilderPromise;
 }
 
-// Handoff Beacon (LBA-REQ-055): the capture-status payload builder, staged into media/ + loaded like the others.
+// Handoff Beacon (LBA-REQ-055): the capture-status payload builder, staged into media/ + loaded like the others. Each
+// builder's opts may hold a frameSource (LBA-REQ-116) and a tdms (LBA-REQ-128) object to carry.
 interface CaptureStatusBuilder {
   buildCapturingStatus(opts: unknown): unknown;
   buildCaptureStatus(record: unknown, samples: unknown, opts: unknown): unknown;
@@ -735,15 +737,19 @@ function busConfig(): { netHosts: string; netLog: string } {
 }
 
 /** Best-effort write of the handoff capture-status beacon (never throws into the capture flow). Returns the
- *  built beacon so the caller can act on it (e.g. auto-jump the correlator to the peak-write frame). */
+ *  built beacon so the caller can act on it (e.g. auto-jump the correlator to the peak-write frame). A write
+ *  `wanted` no longer gives true for, before the builder loads or just before the file is written, is skipped. */
 async function writeCaptureStatusBeacon(
   extensionUri: vscode.Uri,
   dir: string,
   build: (b: CaptureStatusBuilder) => unknown,
-  output: vscode.OutputChannel
+  output: vscode.OutputChannel,
+  wanted: () => boolean = () => true
 ): Promise<unknown> {
   try {
+    if (!wanted()) return undefined;
     const builder = await loadCaptureStatusBuilder(extensionUri);
+    if (!wanted()) return undefined;
     const status = build(builder);
     writeFileSync(path.join(dir, 'capture-status.json'), `${JSON.stringify(status, null, 2)}\n`);
     return status;
@@ -753,9 +759,22 @@ async function writeCaptureStatusBeacon(
   }
 }
 
-/** LBA-REQ-116: a capture's frame source watch, and the capture-status.json writes its changes make, in order. */
+/**
+ * LBA-REQ-116/128: a capture's frame source watch and TDMS status, and the capture-status.json writes their changes
+ * make, in order.
+ */
 interface FrameSourceTracker {
   watch: FrameSourceWatch;
+  /** LBA-REQ-128: where the capturing beacons read TDMS from from now on; rewrites the capturing beacon with it. */
+  setTdms(status: () => CaptureTdmsStatus): void;
+  /** LBA-REQ-128: the capture's TDMS as it is now, or undefined for a capture without TDMS. */
+  tdmsStatus(): CaptureTdmsStatus | undefined;
+  /** LBA-REQ-128: rewrites the capturing beacon after TDMS changed, with the frame source as last reported. */
+  rewrite(): void;
+  /** Ends the capturing beacons: Stop, or a failed start, writes the last one. */
+  end(): void;
+  /** LBA-REQ-128: whether end has been called (Stop, or a failed start, is under way). */
+  ended(): boolean;
   /** Settles once every status write asked for so far (the capturing beacon first) is done. */
   written(): Promise<unknown>;
 }
@@ -770,6 +789,15 @@ function trackFrameSource(
   output: vscode.OutputChannel
 ): FrameSourceTracker {
   let writes = capturingBeacon;
+  let frameSource: FrameSourceStatus | undefined;
+  let tdms: (() => CaptureTdmsStatus) | undefined;
+  let ended = false;
+  // Each write reads TDMS when it is made, so a beacon never holds an older TDMS status than the one before it. A
+  // write still queued, or waiting for the builder, when end is called is dropped: Stop's beacon is the next one.
+  const rewrite = (): void => {
+    if (ended) return;
+    writes = writes.then(() => writeCaptureStatusBeacon(extensionUri, dir, (b) => b.buildCapturingStatus({ runDir: dir, startedAt, frameSource, tdms: tdms?.() }), output, () => !ended));
+  };
   const watch = new FrameSourceWatch({
     stallMs,
     recorder,
@@ -777,10 +805,24 @@ function trackFrameSource(
       const report = frameSourceReport(status, event);
       if (report.line) output.appendLine(report.line);
       if (report.warning) void vscode.window.showWarningMessage(report.warning);
-      writes = writes.then(() => writeCaptureStatusBeacon(extensionUri, dir, (b) => b.buildCapturingStatus({ runDir: dir, startedAt, frameSource: status }), output));
+      frameSource = status;
+      rewrite();
     },
   });
-  return { watch, written: () => writes };
+  return {
+    watch,
+    setTdms: (status) => {
+      tdms = status;
+      rewrite();
+    },
+    tdmsStatus: () => tdms?.(),
+    rewrite,
+    end: () => {
+      ended = true;
+    },
+    ended: () => ended,
+    written: () => writes,
+  };
 }
 
 // --- Handoff Beacon agent->human request barrier (LBA-REQ-056, ADR-0036) -------------------------------------
@@ -1516,8 +1558,9 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
   let tdms: CaptureTdmsSink | undefined;
   let frameStamper: FrameGrabStamper | undefined;
   // A capture that fails to start finishes its TDMS worker and replaces its capturing beacon with a failed one: the
-  // agent's poll must not wait on a capture that never started.
+  // agent's poll must not wait on a capture that never started. That beacon, like its frame source, has no TDMS.
   const failStart = async (step: string, err: unknown): Promise<void> => {
+    frameSource.end();
     frameStamper?.close();
     if (tdms) await finishCaptureTdms(tdms, output);
     const message = err instanceof Error ? err.message : String(err);
@@ -1535,20 +1578,32 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
       output.appendLine(`Wayland session detected; recording the operator-visible desktop through GNOME Shell -> ${videoFile}`);
     } else {
       if (tdmsOn) {
+        // LBA-REQ-128: a stop, a stall and a return to writing each rewrite the capturing beacon with TDMS as it is.
         try {
-          tdms = new CaptureTdmsSink(dir, {
+          const sink = new CaptureTdmsSink(dir, {
             minFreeBytes: captureMinFreeBytes(captureCfg<unknown>('captureMinFreeGiB', DEFAULT_CAPTURE_MIN_FREE_GIB)),
-            onStop: (error) => {
-              output.appendLine(`TDMS: stopped: ${error.message}`);
+            onStop: (error, code) => {
+              output.appendLine(`TDMS: stopped (${code}): ${error.message}`);
               void vscode.window.showWarningMessage(`TDMS stopped: ${error.message}. The PNG capture goes on.`);
+              frameSource.rewrite();
+            },
+            onStateChange: (state) => {
+              // Once Stop has started, the stop beacon tells how TDMS ended; a reply landing before it is not reported.
+              if (frameSource.ended()) return;
+              output.appendLine(tdmsStateLine(state));
+              frameSource.rewrite();
             },
             backlog: () => ring?.backlogFraction() ?? 0,
           });
+          tdms = sink;
+          frameSource.setTdms(() => sink.status());
         } catch (error) {
           // TDMS is a copy for review: a worker that cannot start leaves the PNG capture as it is.
           const message = error instanceof Error ? error.message : String(error);
           output.appendLine(`TDMS: could not start: ${message}`);
           void vscode.window.showWarningMessage(`TDMS could not start: ${message}. The PNG capture goes on.`);
+          // Built at each read, so its updatedAt is when the beacon read it, as the sink's status is.
+          frameSource.setTdms(() => tdmsStartFailureStatus(message));
         }
       }
       const tdmsSink = tdms;
@@ -1567,7 +1622,11 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
           void vscode.window.showErrorMessage(`Capture frames are not reaching ${dir}: ${error.message}. Stop the capture and check the drive.`);
         },
         ...(tdmsSink
-          ? { onFrameWritten: (packet, bytes, stream) => tdmsSink.offer(packet, bytes, stream), onBacklogChange: () => tdmsSink.updateBacklog() }
+          ? {
+            onFrameWritten: (packet, bytes, stream) => tdmsSink.offer(packet, bytes, stream),
+            onFrameArrived: (packet) => tdmsSink.arrived(packet),
+            onBacklogChange: () => tdmsSink.updateBacklog(),
+          }
           : {}),
         ...(stamper ? { frameTime: (frameIndex, arrivalEpochMs) => stamper.frameTime(frameIndex, arrivalEpochMs) } : {}),
       });
@@ -1757,6 +1816,9 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
   // keeps the frames it sent instead of failing for that exit.
   const exitedBeforeStop = cap.frameSource.watch.state === 'stopped';
   cap.frameSource.watch.stop();
+  // LBA-REQ-128: TDMS may still stop while it finishes; the stop or failed beacon holds that, and no capturing beacon
+  // is written after it.
+  cap.frameSource.end();
   writeCaptureSessionState(cap, 'finalizing', undefined, output);
   cap.status.dispose();
   try {
@@ -1825,7 +1887,7 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
       const stoppedAt = new Date().toISOString();
       const message = error instanceof Error ? error.message : String(error);
       writeCaptureSessionState(cap, 'failed', stoppedAt, output);
-      await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message, frameSource: cap.frameSource.watch.status() }), output);
+      await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message, frameSource: cap.frameSource.watch.status(), tdms: cap.frameSource.tdmsStatus() }), output);
       reportUiError(output, 'Finalize visible Wayland capture', error);
       return;
     }
@@ -1856,7 +1918,7 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
     // Handoff beacon FIRST: the rich stop status (which resolves the agent's await poll) also tells us the
     // peak-write frame, so the correlator opens THERE -- the human + agent land on the evidence, not frame 0.
     const samples = readResourceSamples(cap.dir);
-    const status = await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildCaptureStatus(record, samples, { runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, frameSource: cap.frameSource.watch.status() }), output);
+    const status = await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildCaptureStatus(record, samples, { runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, frameSource: cap.frameSource.watch.status(), tdms: cap.frameSource.tdmsStatus() }), output);
     writeCaptureSessionState(cap, 'stopped', stoppedAt, output);
     const peakIndex = peakFrameIndexOf(status);
     await openCorrelatorForCapture(context, output, cap.dir, record, peakIndex);
@@ -1866,7 +1928,7 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     writeCaptureSessionState(cap, 'failed', stoppedAt, output);
-    await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message, frameSource: cap.frameSource.watch.status() }), output);
+    await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message, frameSource: cap.frameSource.watch.status(), tdms: cap.frameSource.tdmsStatus() }), output);
     reportUiError(output, 'Assemble LabVIEW capture', err);
   }
 }
@@ -2521,9 +2583,75 @@ async function runThroughputLadderCommand(context: vscode.ExtensionContext, outp
   terminal.sendText(`node "${script}" --plane "${plane}" --rungs "${rungs}" --out "${outFile}"`);
 }
 
+function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.OutputChannel): void {
+  const paths = {
+    packageDirectory: path.join(context.extensionUri.fsPath, 'drs'),
+    storageDirectory: context.globalStorageUri.fsPath,
+  };
+  const key = 'labviewBenchmarkActor.diademAvailable';
+  const available = Promise.resolve(vscode.commands.executeCommand('setContext', key, false))
+    .then(() => detectDrs(paths))
+    .then(async (value) => {
+      await vscode.commands.executeCommand('setContext', key, value);
+      return value;
+    })
+    .catch((error: unknown) => {
+      output.appendLine(`[DIAdem detection] ${drsFailureMessage(error)}`);
+      return false;
+    });
+
+  async function open(kind: 'capture' | 'requirements', runId?: unknown): Promise<void> {
+    try {
+      if (!await available) throw new Error('A supported 64-bit DIAdem installation was not detected. Reload after installing its prerequisites.');
+      const root = capturesRoot(context);
+      const captures = listCaptureDirs(root);
+      const config = vscode.workspace.getConfiguration('labviewBenchmarkActor');
+      const options = {
+        stationRoot: config.get<unknown>('drsStationRoot', ''),
+        captureDirectories: activeCapture ? [activeCapture.dir] : [],
+        captureRoots: [...new Set([
+          root, path.join(context.globalStorageUri.fsPath, 'captures'),
+          ...(activeCapture ? [path.dirname(activeCapture.dir)] : []),
+        ])],
+      };
+      let message: string;
+      if (kind === 'capture') {
+        const first = captures[0];
+        if (!first) throw new Error('No completed capture is available. Capture and stop a LabVIEW launch first.');
+        let capture = first;
+        if (runId !== undefined) {
+          if (typeof runId !== 'string') throw new Error('Choose a capture run ID or "latest".');
+          capture = resolveCaptureDir(root, runId);
+        } else if (captures.length > 1) {
+          const picked = await vscode.window.showQuickPick(captures.map((item, index) => ({
+            ...item, label: item.runId, description: index === 0 ? 'Latest capture' : '',
+          })), { placeHolder: 'Capture to open in DIAdem Reviewer Station' });
+          if (!picked) return;
+          capture = picked;
+        }
+        message = await runDrs(paths, { ...options, kind, runFolder: capture.dir });
+      } else {
+        message = await runDrs(paths, { ...options, kind, snapshot: config.get<unknown>('requirementsSnapshot', '') });
+      }
+      output.appendLine(`[DIAdem] ${message}`);
+      output.show(true);
+    } catch (error) {
+      const message = drsFailureMessage(error);
+      output.appendLine(`[DIAdem] ${message}`);
+      void vscode.window.showWarningMessage(message);
+    }
+  }
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('labviewBenchmarkActor.openCaptureInDIAdem', (runId?: unknown) => open('capture', runId)),
+    vscode.commands.registerCommand('labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem', () => open('requirements')),
+  );
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const output = getOutput(context);
   context.subscriptions.push(registerHumanTasks(context));
+  registerDrsCommands(context, output);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('labviewBenchmarkActor.showCapabilities', () =>

@@ -40,7 +40,7 @@
 | LBA-REQ-031 | Transparency-log inclusion + verify-before-install | Proven | §3.9 Corroboration-grid | ADR-0022 | T-031 | 11 |
 | LBA-REQ-032 | Mesh-stress performance-signature calibration | Proven | §3.6 Analysis | — | T-032 | 28 |
 | LBA-REQ-033 | Personal golden-VM onboarding for the LabVIEW community | Proven | §3.2 Deployment | ADR-0023 | T-033 | 9 |
-| LBA-REQ-034 | Governed 26514 information for users | Proven | §3.8 Configuration-management & assurance | ADR-0024 | T-034 | 12 |
+| LBA-REQ-034 | Governed 26514 information for users | Proven | §3.8 Configuration-management & assurance | ADR-0024 | T-034 | 16 |
 | LBA-REQ-035 | Generated test report and configuration status accounting | Proven | §3.8 Configuration-management & assurance | ADR-0025 | T-035 | 4 |
 | LBA-REQ-036 | Resolvable, invariant-complete release procedure | Proven | §3.8 Configuration-management & assurance | ADR-0026 | T-036 | 4 |
 | LBA-REQ-037 | Continuous five-lens compliance self-audit | Proven | §3.8 Configuration-management & assurance | ADR-0027 | T-037 | 4 |
@@ -124,5 +124,16 @@
 | LBA-REQ-115 | Correlator markers can be listed, removed and restored | Proven | §3.7 Agentic-infrastructure | — | T-115 | 11 |
 | LBA-REQ-116 | A capture's frame source that stops or stalls is reported | Proven | §3.3 Actor / run-result | — | T-116 | 8 |
 | LBA-REQ-117 | Each frame is timed when ffmpeg grabbed it | Proven | §3.3 Actor / run-result | — | T-117 | 15 |
+| LBA-REQ-118 | DIAdem is detected without starting it or reading its license | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-118 | 6 |
+| LBA-REQ-119 | A capture opens in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-119 | 6 |
+| LBA-REQ-120 | The ecosystem's requirements open in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-120 | 6 |
+| LBA-REQ-121 | One pinned DIAdem Reviewer Station release is checked before each run | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-121 | 7 |
+| LBA-REQ-122 | DETT records the workload interval of an opted-in LabVIEW run | Planned | §3.3 Actor / run-result | ADR-0098 | T-122 | 4 |
+| LBA-REQ-123 | DETT starts only with the approved profile | Planned | §3.3 Actor / run-result | ADR-0098 | T-123 | 3 |
+| LBA-REQ-124 | DETT automation proves process and desktop ownership | Planned | §3.3 Actor / run-result | ADR-0098 | T-124 | 3 |
+| LBA-REQ-125 | Workload failures retain trace evidence and status | Planned | §3.3 Actor / run-result | ADR-0098, ADR-0099 | T-125 | 4 |
+| LBA-REQ-126 | NI I/O Trace records the same workload interval beside DETT | Planned | §3.3 Actor / run-result | ADR-0099 | T-126 | 4 |
+| LBA-REQ-127 | NI I/O Trace runs only on an exclusive instance with verified options | Planned | §3.3 Actor / run-result | ADR-0099 | T-127 | 3 |
+| LBA-REQ-128 | A capture's TDMS writer that stops or stalls is in capture-status.json | Proven | §3.3 Actor / run-result | — | T-128 | 8 |
 
-_Generated for 117 requirements._
+_Generated for 128 requirements._

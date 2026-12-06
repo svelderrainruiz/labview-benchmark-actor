@@ -63,6 +63,8 @@ extension-agents/agents.manifest.json text eol=lf
 /.nvmrc text eol=lf
 media/*.json text eol=lf
 media/icon.png binary
+drs/*.json text eol=lf
+drs/*.zip binary
 
 # Retained Windows-container feasibility evidence is hashed byte-for-byte by a
 # committed verifier. Preserve the original Windows bytes (including CRLF JSON
@@ -86,3 +88,5 @@ experiments/dett-timing/fixtures/*.det binary
 
 # The Windows Sandbox step launcher is a batch file: cmd.exe mis-reads labels in an LF batch file, so it keeps CRLF.
 reviewer-workstation/windows-sandbox/in-sandbox/*.cmd text eol=crlf
+
+test/approvals/*.approved.* text eol=lf

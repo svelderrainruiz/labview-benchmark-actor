@@ -1,0 +1,381 @@
+{
+  "commands": [
+    {
+      "command": "labviewBenchmarkActor.showCapabilities",
+      "title": "LabVIEW Benchmark Actor: Show Host Capabilities"
+    },
+    {
+      "command": "labviewBenchmarkActor.pollBus",
+      "title": "LabVIEW Benchmark Actor: Poll Coordination Bus"
+    },
+    {
+      "command": "labviewBenchmarkActor.postNote",
+      "title": "LabVIEW Benchmark Actor: Post Coordination Note"
+    },
+    {
+      "command": "labviewBenchmarkActor.openViewer",
+      "title": "LabVIEW Benchmark Actor: Open Benchmark Viewer"
+    },
+    {
+      "command": "labviewBenchmarkActor.openBenchmarkRun",
+      "title": "LabVIEW Benchmark Actor: Open Benchmark Run"
+    },
+    {
+      "command": "labviewBenchmarkActor.openBenchmarkTrend",
+      "title": "LabVIEW Benchmark Actor: Open Benchmark Trend"
+    },
+    {
+      "command": "labviewBenchmarkActor.openFrameCorrelator",
+      "title": "LabVIEW Benchmark Actor: Open Benchmark Frame Correlator"
+    },
+    {
+      "command": "labviewBenchmarkActor.openCaptureInDIAdem",
+      "enablement": "labviewBenchmarkActor.diademAvailable",
+      "title": "LabVIEW Benchmark Actor: Open Capture in DIAdem Reviewer Station"
+    },
+    {
+      "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
+      "enablement": "labviewBenchmarkActor.diademAvailable",
+      "title": "LabVIEW Benchmark Actor: Review Ecosystem Requirements in DIAdem"
+    },
+    {
+      "command": "labviewBenchmarkActor.openCrossPlaneTrend",
+      "title": "LabVIEW Benchmark Actor: Open Cross-Plane Benchmark Trend"
+    },
+    {
+      "command": "labviewBenchmarkActor.openResourceProfile",
+      "title": "LabVIEW Benchmark Actor: Open Benchmark Resource Profile"
+    },
+    {
+      "command": "labviewBenchmarkActor.openCrossPlaneResource",
+      "title": "LabVIEW Benchmark Actor: Open Cross-Plane Resource Agreement"
+    },
+    {
+      "command": "labviewBenchmarkActor.openMeshCalibration",
+      "title": "LabVIEW Benchmark Actor: Open Mesh-Stress Calibration"
+    },
+    {
+      "command": "labviewBenchmarkActor.openMeshBoard",
+      "title": "LabVIEW Benchmark Actor: Open Concurrent Mesh Board"
+    },
+    {
+      "command": "labviewBenchmarkActor.captureLaunch",
+      "title": "LabVIEW Benchmark Actor: Capture LabVIEW Launch"
+    },
+    {
+      "command": "labviewBenchmarkActor.captureDesktop",
+      "title": "LabVIEW Benchmark Actor: Capture Desktop"
+    },
+    {
+      "command": "labviewBenchmarkActor.captureLaunchMprr",
+      "title": "LabVIEW Benchmark Actor: Capture LabVIEW Launch (mprr, cross-platform VM)"
+    },
+    {
+      "command": "labviewBenchmarkActor.stopCapture",
+      "title": "LabVIEW Benchmark Actor: Stop LabVIEW Capture"
+    },
+    {
+      "command": "labviewBenchmarkActor.exportClip",
+      "title": "LabVIEW Benchmark Actor: Export Clip Between Markers"
+    },
+    {
+      "command": "labviewBenchmarkActor.removeCaptureMarkers",
+      "title": "LabVIEW Benchmark Actor: Remove Capture Markers…"
+    },
+    {
+      "command": "labviewBenchmarkActor.markStepDone",
+      "title": "LabVIEW Benchmark Actor: Mark Handoff Step Done"
+    },
+    {
+      "command": "labviewBenchmarkActor.skipStep",
+      "title": "LabVIEW Benchmark Actor: Skip Handoff Step"
+    },
+    {
+      "command": "labviewBenchmarkActor.renderReviewerVerdict",
+      "title": "LabVIEW Benchmark Actor: Render Reviewer Verdict"
+    },
+    {
+      "command": "labviewBenchmarkActor.writeAgents",
+      "title": "LabVIEW Benchmark Actor: Write Agent Instructions"
+    },
+    {
+      "command": "labviewBenchmarkActor.showAgents",
+      "title": "LabVIEW Benchmark Actor: Show Agent Instructions"
+    },
+    {
+      "command": "labviewBenchmarkActor.checkAgents",
+      "title": "LabVIEW Benchmark Actor: Check Agent Instructions"
+    },
+    {
+      "command": "labviewBenchmarkActor.createCleanroom",
+      "title": "LabVIEW Benchmark Actor: Create Cleanroom Worker VM"
+    },
+    {
+      "command": "labviewBenchmarkActor.bootstrapAuthoringLane",
+      "title": "LabVIEW Benchmark Actor: Bootstrap LabVIEW Authoring Lane (Windows)"
+    },
+    {
+      "command": "labviewBenchmarkActor.runCorroborationGrid",
+      "title": "LabVIEW Benchmark Actor: Run Corroboration Grid"
+    },
+    {
+      "command": "labviewBenchmarkActor.verifyReleaseProvenance",
+      "title": "LabVIEW Benchmark Actor: Verify Release Provenance"
+    },
+    {
+      "command": "labviewBenchmarkActor.runThroughputLadder",
+      "title": "LabVIEW Benchmark Actor: Run Throughput-to-Disk Ladder"
+    }
+  ],
+  "configuration": {
+    "properties": {
+      "labviewBenchmarkActor.busNetHosts": {
+        "default": "",
+        "markdownDescription": "Peer host(s) (comma-separated) that the `lbabus net` coordination bus `net send`s to (e.g. `10.0.2.2` for the VM->host bridge). Empty = a graceful no-op (nothing is announced). **Post Note** + verdict announcements use this.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.busNetLog": {
+        "default": "",
+        "markdownDescription": "Path to this actor's local `lbabus net` receive-log (written by `net listen --log`) that **Poll Bus** reads. Empty = the CLI default.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.captureMaxFps": {
+        "default": 12,
+        "markdownDescription": "The most frames per second that Capture LabVIEW Launch takes: at least 1, with no upper limit; fractions such as `12.5` or `1.3` are allowed. The capture takes as many frames as this computer can grab and encode, up to this rate, and never adds copies of a frame to make up the rate; a maximum above what this computer takes in lets the computer set the rate. Lower it so the capture leaves more CPU, RAM and drive to the workload it measures. The Output channel reports the rate each capture achieved. On Ubuntu Wayland, GNOME records at this rate rounded up, and the frames are taken from its video at this rate.",
+        "minimum": 1,
+        "type": "number"
+      },
+      "labviewBenchmarkActor.captureMinFreeGiB": {
+        "default": 50,
+        "markdownDescription": "Free space (GiB) the capture storage (`#labviewBenchmarkActor.captureStorageRoot#`, or the extension's global storage) must have before a capture starts. `0` turns the free-space check off; the folder must still exist and be writable.",
+        "minimum": 0,
+        "type": "number"
+      },
+      "labviewBenchmarkActor.captureRingMiB": {
+        "default": 256,
+        "markdownDescription": "RAM (MiB) that holds captured frames before they are written to the capture storage. ffmpeg streams each PNG frame into this ring and the extension writes it to `frame-NNNNN.png`, so a slow or briefly stalled drive uses ring space instead of losing frames. A capture refuses to start unless free RAM is at least twice this size. When the ring is full, a new frame is deferred: its time is kept in `frames.jsonl` but its PNG is not written; `ring.json` reports the counts and the drive's write speed.",
+        "maximum": 8192,
+        "minimum": 16,
+        "type": "integer"
+      },
+      "labviewBenchmarkActor.captureStorageRoot": {
+        "default": "",
+        "markdownDescription": "Folder (absolute path, for example `D:\\lba-captures` or `D:`) whose `captures\\run-<uuid>` subfolders hold every capture. Leave empty to keep captures in the extension's global storage. A capture refuses to start when this folder is missing (it is never created, so an unplugged drive is reported), is not writable, or has less free space than `#labviewBenchmarkActor.captureMinFreeGiB#`. The correlator and clip export read the same folder; reload the window after changing it so the MCP capture tools follow.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.captureTdms": {
+        "default": true,
+        "markdownDescription": "Also write the first frame of each second as TDMS in the run's `tdms` folder (`images-00001.tdms`, its `.tdms_index` and `index.json`, in the wei05 layout), for review in Measurement Data Viewer (`wovalab.tdms-viewer`). The frames come from the RAM ring, and a background thread converts and writes them. Each frame is stored uncompressed at 4 bytes per pixel (about 50 MB at 5760x2160), so TDMS stops, without stopping the capture, before the drive would go below `#labviewBenchmarkActor.captureMinFreeGiB#`. When it is on, a capture also needs 256 MiB of free RAM for the converter. Not available for Wayland recordings.",
+        "type": "boolean"
+      },
+      "labviewBenchmarkActor.desktopCaptureIntervalSeconds": {
+        "default": 60,
+        "description": "Frame interval for standalone Windows desktop capture.",
+        "maximum": 120,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "labviewBenchmarkActor.drsStationRoot": {
+        "default": "",
+        "markdownDescription": "Absolute output folder for DIAdem Reviewer Station, outside every capture and separate from the captures folder itself. The station never writes back into a capture. Requires a supported 64-bit Windows DIAdem installation and Node.js 24 or newer on PATH.",
+        "scope": "machine",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.ffmpegPath": {
+        "default": "",
+        "markdownDescription": "Path to `ffmpeg` used to capture the LabVIEW launch at up to `#labviewBenchmarkActor.captureMaxFps#` (Windows `gdigrab`; Ubuntu graphical session `x11grab`; GNOME Wayland frame selection). A path with a folder in it, such as `./tools/ffmpeg`, is taken from the extension host's working directory when the capture starts; a bare name such as `ffmpeg` is found on `PATH`. Leave empty to resolve the Windows installer/WinGet copy or `ffmpeg` from `PATH`.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.gpuCueMemoryRiseMb": {
+        "default": 100,
+        "markdownDescription": "Automatic agent cue: add one `agent-cue` marker when a GPU's `memory.used` rises more than this many MiB above the capture's first GPU sample (\"model load\", which leads the utilization edge).",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "labviewBenchmarkActor.gpuCueThresholdPct": {
+        "default": 10,
+        "markdownDescription": "Automatic agent cue: add one `agent-cue` marker when a GPU's `utilization.gpu` (nvidia-smi) rises through this percentage during a capture (\"compute\"). nvidia-smi reports utilization late (measured ~0.45 s on Windows, 0.18-0.38 s on Linux; the lag is recorded on each cue), so the `memory.used` rise is the primary \"model load\" edge. Debounced: it re-arms only after staying below for 1 s.",
+        "maximum": 100,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "labviewBenchmarkActor.labviewPath": {
+        "default": "",
+        "markdownDescription": "Path to the LabVIEW executable to launch for a capture. Leave empty to auto-detect LabVIEW 2026 on Windows or `/usr/local/natinst/LabVIEW-2026-64/labview` on Ubuntu.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.mprrIterations": {
+        "default": 5,
+        "markdownDescription": "How many LabVIEW launches the mprr capture measures to build the launchMs trend.",
+        "type": "number"
+      },
+      "labviewBenchmarkActor.mprrSshPort": {
+        "default": "2223",
+        "markdownDescription": "Host port forwarded to the target VM's SSH (guest 22). The mprr capture SSHes in as the `actor` user (key `~/.ssh/lba_scratch`) to trigger `xinit labview64`.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.mprrTargetVm": {
+        "default": "",
+        "markdownDescription": "Descriptive name of the target VirtualBox VM the **Capture LabVIEW Launch (mprr)** command benchmarks over VBox-VNC. Use this separate VM-oriented path when the target desktop is not the current Windows or Ubuntu graphical session.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.mprrVncPassword": {
+        "default": "",
+        "markdownDescription": "The VBox-VNC password of the target VM (`VBoxManage ... vrdeproperty VNCPassword=...`).",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.mprrVncPort": {
+        "default": "5900",
+        "markdownDescription": "Host port of the target VM's VBox-VNC (VRDE VNC module) that the mprr ring captures frames from.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.requirementsSnapshot": {
+        "default": "",
+        "markdownDescription": "Absolute path to a local `ecosystem-requirements@1` snapshot. Leave empty to download the latest public ecosystem release's snapshot without credentials, checking it against that release's SHA256SUMS before use. Local snapshots are never uploaded.",
+        "scope": "machine",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.reviewerId": {
+        "default": "",
+        "markdownDescription": "The enrolled reviewer identity (e.g. an email) recorded + signed into a reviewer visual verdict. Its Ed25519 public key must be enrolled in the release reviewer allowlist. Required by **Render Reviewer Verdict**.",
+        "type": "string"
+      },
+      "labviewBenchmarkActor.reviewerKeyPath": {
+        "default": "",
+        "markdownDescription": "Path to the enrolled reviewer's Ed25519 **private** key (PKCS#8 PEM) used to sign a reviewer visual verdict IN the VM. Keep this file local to the reviewer station; never commit it. Required by **Render Reviewer Verdict**.",
+        "type": "string"
+      }
+    },
+    "title": "LabVIEW Benchmark Actor"
+  },
+  "languageModelTools": [
+    {
+      "canBeReferencedInPrompt": true,
+      "displayName": "Open LabVIEW Benchmark Panel",
+      "icon": "$(graph)",
+      "inputSchema": {
+        "properties": {
+          "panel": {
+            "description": "Which benchmark panel to open.",
+            "enum": [
+              "run",
+              "trend",
+              "frameCorrelator",
+              "crossPlaneTrend",
+              "resourceProfile",
+              "crossPlaneResource"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "panel"
+        ],
+        "type": "object"
+      },
+      "modelDescription": "Open one of the LabVIEW Benchmark Actor webview panels in the editor so the user can SEE the captured LabVIEW IDE-launch benchmark evidence. Choose the panel via the 'panel' input: 'run' (a single launch: launchMs + the UI-READY settle frame), 'trend' (launchMs across N runs + baseline + PASS/REGRESSION verdict), 'frameCorrelator' (scrub the frames of one LabVIEW launch over time with a grab-and-drag red line -- CPU/RAM/disk curves on top, the real captured screenshot at that frame below), 'crossPlaneTrend' (Windows vs Linux launchMs trends overlaid), 'resourceProfile' (CPU/RAM/disk sampled during the launch, split at the UI-READY trigger), or 'crossPlaneResource' (Windows vs Linux resource deltas + agreement). Use lba-benchmark-summary first if you want the numbers to explain.",
+      "name": "lba-open-benchmark-panel",
+      "tags": [
+        "labview",
+        "benchmark"
+      ],
+      "toolReferenceName": "lbaBenchmarkPanel",
+      "userDescription": "Open a LabVIEW Benchmark Actor panel"
+    },
+    {
+      "canBeReferencedInPrompt": true,
+      "displayName": "LabVIEW Benchmark Summary",
+      "icon": "$(list-flat)",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "modelDescription": "Return a plain-text summary of the LabVIEW Benchmark Actor's captured LabVIEW IDE-launch evidence: the single-run launchMs, the launchMs trend (mean + PASS/REGRESSION verdict), the cross-plane launchMs delta (Windows vs Linux), and the live resource correlation (RAM/CPU/disk pre->post deltas) plus the cross-plane resource agreement. Use this to EXPLAIN the numbers behind the panels. Read-only; takes no input.",
+      "name": "lba-benchmark-summary",
+      "tags": [
+        "labview",
+        "benchmark"
+      ],
+      "toolReferenceName": "lbaBenchmarkSummary",
+      "userDescription": "Summarize the captured LabVIEW benchmark numbers"
+    }
+  ],
+  "mcpServerDefinitionProviders": [
+    {
+      "id": "labviewBenchmarkActor",
+      "label": "LabVIEW Benchmark Actor: MCP tools"
+    }
+  ],
+  "menus": {
+    "commandPalette": [
+      {
+        "command": "labviewBenchmarkActor.openCaptureInDIAdem",
+        "when": "labviewBenchmarkActor.diademAvailable"
+      },
+      {
+        "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
+        "when": "labviewBenchmarkActor.diademAvailable"
+      }
+    ]
+  },
+  "taskDefinitions": [
+    {
+      "properties": {
+        "task": {
+          "enum": [
+            "agent-preflight",
+            "governance-review",
+            "reviewer-readiness",
+            "release-candidate"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "type": "labviewBenchmarkActor"
+    }
+  ],
+  "walkthroughs": [
+    {
+      "description": "See the real captured LabVIEW IDE-launch benchmark evidence, and drive it from Copilot agent mode.",
+      "id": "lbaGettingStarted",
+      "steps": [
+        {
+          "description": "The extension ships real captured LabVIEW launch evidence.\n[Open Benchmark Trend](command:labviewBenchmarkActor.openBenchmarkTrend)",
+          "id": "overview",
+          "media": {
+            "markdown": "media/walkthrough/overview.md"
+          },
+          "title": "See a real LabVIEW launch benchmark"
+        },
+        {
+          "description": "Record a real LabVIEW launch at 12 fps, then grab the red line to scrub CPU/RAM/disk against the captured screenshot at each frame.\n[Capture LabVIEW Launch](command:labviewBenchmarkActor.captureLaunch)\n[Open Benchmark Run](command:labviewBenchmarkActor.openBenchmarkRun)\n[Open Frame Correlator](command:labviewBenchmarkActor.openFrameCorrelator)",
+          "id": "run",
+          "media": {
+            "markdown": "media/walkthrough/run.md"
+          },
+          "title": "Capture a LabVIEW launch + scrub its frames"
+        },
+        {
+          "description": "CPU / RAM / disk during the launch, and how the two hypervisor planes agree.\n[Open Resource Profile](command:labviewBenchmarkActor.openResourceProfile)\n[Open Cross-Plane Resource Agreement](command:labviewBenchmarkActor.openCrossPlaneResource)",
+          "id": "resources",
+          "media": {
+            "markdown": "media/walkthrough/resources.md"
+          },
+          "title": "The resource cost of a launch"
+        },
+        {
+          "description": "A Copilot agent can open these panels and summarize the numbers from a prompt.\n[Open Benchmark Viewer](command:labviewBenchmarkActor.openViewer)",
+          "id": "agent",
+          "media": {
+            "markdown": "media/walkthrough/agent.md"
+          },
+          "title": "Drive it from Copilot agent mode"
+        }
+      ],
+      "title": "Get started with LabVIEW Benchmark Actor"
+    }
+  ]
+}

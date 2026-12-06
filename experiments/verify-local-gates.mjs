@@ -2588,6 +2588,9 @@ check('mcp-server-surface-contract', () => {
   for (const embeddedAgentsFile of ['media/AGENTS.md', 'media/agents.manifest.json']) {
     assert(lastGate.includes(embeddedAgentsFile), `agent-last-gate must require ${embeddedAgentsFile}`);
   }
+  // The shipped DRS pin (src/extension.ts loads <extension>/drs) is runtime content the allow-set must admit and require.
+  assert(lastGate.includes("/^drs\\/drs-pin\\.json$/") && lastGate.includes("'drs/drs-pin.json'"), 'agent-last-gate must allow and require the packaged drs/drs-pin.json');
+  assert(lastGate.includes('/^drs\\/diadem-reviewer-station-v'), 'agent-last-gate must allow the pinned DRS archive');
   // The dynamic protocol round-trip is wired into npm test.
   assert(/test\/mcp-server\.mjs/.test(pkg.scripts?.test ?? ''), 'npm test must run test/mcp-server.mjs');
   return { providerId: manifestId, tools: 4, protocol: '2025-06-18' };
@@ -3242,7 +3245,7 @@ check('handoff-capture-status', () => {
   assert(status.state === 'stopped' && status.peak.writeMBs === 11.4 && status.peak.disk === '0 C:', 'the beacon captures the peak write throughput + disk');
   assert(status.peak.frameIndex === 3, `the beacon points at the peak-write frame (got ${status.peak.frameIndex})`);
   assert(status.wroteToDisk === false, 'wroteToDisk stays false below the >=3-sample threshold (only one write sample)');
-  return { schema: status.schema, peakWriteMBs: status.peak.writeMBs, peakFrameIndex: status.peak.frameIndex, selftest: 'capture-status 7/7' };
+  return { schema: status.schema, peakWriteMBs: status.peak.writeMBs, peakFrameIndex: status.peak.frameIndex, selftest: 'capture-status 8/8' };
 });
 
 // LBA-REQ-056 / ADR-0036: the agent->human REQUEST beacon -- the OTHER direction of the Handoff Beacon Protocol.
