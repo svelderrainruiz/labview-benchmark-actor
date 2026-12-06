@@ -134,5 +134,6 @@
 | LBA-REQ-125 | Workload failures retain trace evidence and status | Planned | §3.3 Actor / run-result | ADR-0098, ADR-0099 | T-125 | 4 |
 | LBA-REQ-126 | NI I/O Trace records the same workload interval beside DETT | Planned | §3.3 Actor / run-result | ADR-0099 | T-126 | 4 |
 | LBA-REQ-127 | NI I/O Trace runs only on an exclusive instance with verified options | Planned | §3.3 Actor / run-result | ADR-0099 | T-127 | 3 |
+| LBA-REQ-128 | A capture's TDMS writer that stops or stalls is in capture-status.json | Proven | §3.3 Actor / run-result | — | T-128 | 7 |
 
-_Generated for 127 requirements._
+_Generated for 128 requirements._

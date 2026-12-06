@@ -141,8 +141,11 @@ to start without it. If the background thread falls behind, it skips frames, and
 frames and holds back its own writes until they catch up. Each TDMS frame is read back from the drive before
 it counts. If the drive would go below
 `labviewBenchmarkActor.captureMinFreeGiB`, or a frame cannot be converted, TDMS stops with a warning and the
-PNG capture goes on. Each frame's journal line is checked against that minimum again just before it is
-written. If the background thread dies, Stop rebuilds each stream's `index.json` from its
+PNG capture goes on; the Output line names the code it stopped with. `capture-status.json` holds TDMS in a
+`tdms` object: `writing`, `stopped` with its code (`TDMS_START` when it could not start) and reason, or `stalled`
+when frames keep arriving but none has been written for more than 20 s, until one is (LBA-REQ-128).
+Each frame's journal line is checked against that minimum again just before it is written. If the
+background thread dies, Stop rebuilds each stream's `index.json` from its
 `index.journal.jsonl`, keeping every frame that was read back and cutting off a frame it was still writing.
 If the drive fails a read or a change during that rebuild, it stops and keeps every file for a later one. If
 Stop cannot write a stream's `index.json`, the Output channel names the folder and keeps its journal there.

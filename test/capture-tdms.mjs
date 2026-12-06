@@ -2715,13 +2715,15 @@ try {
     mkdirSync(runDir);
     const { state, factory } = fakeBackend();
     const stops = [];
-    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, onStop: (error) => stops.push(error.message) });
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, onStop: (error, code) => stops.push(error.message, code) });
     sink.offer(packet(1000), Buffer.alloc(1), H0);
     sink.offer(packet(2000), Buffer.alloc(1), H0);
     state.crash(new Error('the TDMS worker exited (code 1)'));
     state.crash(new Error('second report'));
+    assert.deepEqual([sink.status().state, sink.status().code, sink.status().reason], ['stopped', 'TDMS_WORKER', 'the TDMS worker exited (code 1)'],
+      'LBA-REQ-128: a worker that dies is a stop, with its code, in the status');
     const summary = await sink.finish();
-    assert.deepEqual([summary.stoppedCode, summary.framesNotWritten, stops], ['TDMS_WORKER', 2, ['the TDMS worker exited (code 1)']],
+    assert.deepEqual([summary.stoppedCode, summary.framesNotWritten, stops], ['TDMS_WORKER', 2, ['the TDMS worker exited (code 1)', 'TDMS_WORKER']],
       'a worker that dies stops TDMS once and counts its queued frames as not written');
     assert.ok(!state.posts.some((p) => p.message.type === 'finish'), 'a dead worker is not asked to finish');
   }
@@ -2796,6 +2798,108 @@ try {
     state.reply({ type: 'finished', splits: 0 });
     const summary = await finishing;
     assert.deepEqual([summary.framesSkippedRam, summary.framesSelected, summary.stoppedCode], [2, 3, 'TDMS_RAM']);
+  }
+  {
+    // LBA-REQ-128: onStop is told the code TDMS stopped with, and status() says TDMS stopped with it, at Stop too.
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const { state, factory } = fakeBackend();
+    const stops = [];
+    let clock = Date.parse('2026-08-03T00:00:00.000Z');
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStop: (error, code) => stops.push([error.message, code]) });
+    assert.deepEqual(sink.status(), {
+      state: 'writing', code: null, reason: null, framesWritten: 0, lastFrameAt: null, stallThresholdMs: 20000, updatedAt: '2026-08-03T00:00:00.000Z',
+    }, 'TDMS writes before its first frame');
+    sink.offer(packet(1000), Buffer.alloc(1), H0);
+    clock += 500;
+    state.reply({ type: 'frame', captureMs: 1000, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    sink.offer(packet(2000), Buffer.alloc(1), H0);
+    clock += 500;
+    state.reply({ type: 'frame', captureMs: 2000, ok: false, error: 'the drive has less free space than TDMS keeps free', code: 'TDMS_LOW_SPACE' });
+    assert.deepEqual(stops, [['the drive has less free space than TDMS keeps free', 'TDMS_LOW_SPACE']], 'onStop gets the code the worker stopped with');
+    assert.deepEqual(sink.status(), {
+      state: 'stopped', code: 'TDMS_LOW_SPACE', reason: 'the drive has less free space than TDMS keeps free', framesWritten: 1,
+      lastFrameAt: '2026-08-03T00:00:00.500Z', stallThresholdMs: 20000, updatedAt: '2026-08-03T00:00:01.000Z',
+    }, 'the status names the stop, its code and the last frame TDMS committed');
+    const finishing = sink.finish();
+    state.reply({ type: 'finished', splits: 0, error: 'later error' });
+    await finishing;
+    assert.deepEqual([sink.status().state, sink.status().code], ['stopped', 'TDMS_LOW_SPACE'], 'Stop reads the first reason TDMS stopped');
+  }
+  {
+    // LBA-REQ-128: frames that keep coming while TDMS commits none for longer than TDMS_STALL_MS stall it, once however
+    // long it lasts; its next commit makes it write again.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    let backlog = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, backlog: () => backlog, onStateChange: (status) => changes.push(status) });
+    const at = (ms) => {
+      clock = ms;
+      sink.offer(packet(ms), Buffer.alloc(1), H0);
+    };
+    const ok = (captureMs) => state.reply({ type: 'frame', captureMs, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    at(1000);
+    ok(1000);
+    // The worker takes two frames and hangs: every later second is skipped while it is busy.
+    for (let ms = 2000; ms <= 22000; ms += 1000) at(ms);
+    assert.deepEqual([changes, sink.status().state], [[], 'writing'], 'frames waiting no longer than the threshold are no stall');
+    at(23000);
+    const stalled = {
+      state: 'stalled', code: null, reason: 'no TDMS frame committed for more than 20 s while frames arrived', framesWritten: 1,
+      lastFrameAt: new Date(1000).toISOString(), stallThresholdMs: 20000, updatedAt: new Date(23000).toISOString(),
+    };
+    assert.deepEqual(changes, [stalled], 'a frame that has waited longer than the threshold stalls TDMS');
+    assert.equal(sinkMod.tdmsStateLine(stalled),
+      'TDMS: stalled: no TDMS frame committed for more than 20 s while frames arrived, after 1 frame(s), the last at 1970-01-01T00:00:01.000Z; the PNG capture goes on',
+      'the Output line of a stall names the frames written and when the last was');
+    at(24000);
+    at(40000);
+    assert.equal(changes.length, 1, 'a stall is told once, however long it lasts');
+    assert.deepEqual(sink.status(), { ...stalled, updatedAt: new Date(40000).toISOString() }, 'the status says TDMS is stalled');
+    clock = 40500;
+    ok(2000);
+    assert.deepEqual(changes[1], {
+      state: 'writing', code: null, reason: null, framesWritten: 2, lastFrameAt: new Date(40500).toISOString(), stallThresholdMs: 20000, updatedAt: new Date(40500).toISOString(),
+    }, 'a commit after a stall makes TDMS write again');
+    assert.equal(sinkMod.tdmsStateLine(changes[1]), 'TDMS: writing again: 2 frame(s), the last at 1970-01-01T00:00:40.500Z');
+    ok(3000);
+    // Frames that stop coming (the frame source's own stall) do not stall TDMS, and a slow capture whose one frame was
+    // skipped for the PNG backlog is not stalled when its next frame is handed over.
+    clock = 100000;
+    assert.equal(sink.status().state, 'writing');
+    backlog = 0.5;
+    at(100000);
+    backlog = 0;
+    at(160000);
+    assert.deepEqual([changes.length, framePosts(state).at(-1), sink.status().state], [2, 160000, 'writing'], 'a frame handed over is not a stall');
+    // TDMS that stalls again and commits once Stop has started ends the stall without telling it.
+    for (let ms = 161000; ms <= 200000; ms += 1000) at(ms);
+    assert.equal(changes.length, 3);
+    const finishing = sink.finish();
+    ok(160000);
+    state.reply({ type: 'finished', splits: 0 });
+    await finishing;
+    assert.deepEqual([changes.length, sink.status().state], [3, 'writing'], 'a commit while finishing is not told as a change');
+  }
+  {
+    // LBA-REQ-128: a stall that is not over at Stop stays in the status Stop reads.
+    const { state, factory } = fakeBackend();
+    let clock = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, stallMs: 5000 });
+    for (let ms = 1000; ms <= 8000; ms += 1000) {
+      clock = ms;
+      sink.offer(packet(ms), Buffer.alloc(1), H0);
+    }
+    const finishing = sink.finish();
+    state.reply({ type: 'finished', splits: 0 });
+    await finishing;
+    assert.deepEqual([sink.status().state, sink.status().reason, sink.status().stallThresholdMs], ['stalled', 'no TDMS frame committed for more than 5 s while frames arrived', 5000],
+      'TDMS that ends stalled is stalled at Stop');
   }
   for (const [why, bytes, postError] of [
     // A copy that fails: here the bytes cannot be read, as a copy that finds no RAM throws from the same call.
