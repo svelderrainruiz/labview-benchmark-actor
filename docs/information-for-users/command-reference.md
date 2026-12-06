@@ -42,9 +42,13 @@ prerequisites. Detection reads metadata only: it starts no DIAdem and checks no 
 DIAdem and NI License Manager enforce the holder's license.
 
 Set `labviewBenchmarkActor.drsStationRoot` in User Settings to an absolute output folder
-outside every capture. It must not be the captures folder itself: the station's run output
-would collide with a capture. The capture is read-only; all station output stays on this
-machine. Neither command sends capture data over the network.
+outside every capture. It must not be the captures folder itself, even before the first
+capture completes. A running capture stays protected if the storage setting changes.
+The extension also refuses copied or historical capture folders identified by their capture
+files, including when an ancestor of the proposed output folder holds those files.
+The capture is read-only; all station output stays on this machine. Neither command sends
+capture data over the network. An open succeeds only on the station's exact one-line
+confirmation; extra whitespace or output is refused.
 
 Set `labviewBenchmarkActor.requirementsSnapshot` to an absolute local file path, or leave
 it empty for `ecosystem-requirements.json` from the latest public ecosystem release. Public

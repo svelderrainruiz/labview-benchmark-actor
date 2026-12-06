@@ -2547,7 +2547,11 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
       const config = vscode.workspace.getConfiguration('labviewBenchmarkActor');
       const options = {
         stationRoot: config.get<unknown>('drsStationRoot', ''),
-        captureDirectories: captures.map((capture) => capture.dir),
+        captureDirectories: activeCapture ? [activeCapture.dir] : [],
+        captureRoots: [...new Set([
+          root, path.join(context.globalStorageUri.fsPath, 'captures'),
+          ...(activeCapture ? [path.dirname(activeCapture.dir)] : []),
+        ])],
       };
       let message: string;
       if (kind === 'capture') {

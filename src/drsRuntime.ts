@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileRunner, type ClipRunner } from './captureClip';
@@ -13,6 +13,7 @@ export interface DrsPaths {
 type DrsRequest = {
   stationRoot: unknown;
   captureDirectories: readonly string[];
+  captureRoots: readonly string[];
 } & (
   { kind: 'capture'; runFolder: string }
   | { kind: 'requirements'; snapshot: unknown }
@@ -23,6 +24,7 @@ const snapshotSchema = 'ecosystem-requirements@1';
 const releaseBase = 'https://github.com/svelderrainruiz/ecosystem/releases/download/';
 const latestRelease = 'https://api.github.com/repos/svelderrainruiz/ecosystem/releases/latest';
 const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+const captureMarkerNames = ['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'NITraces'];
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -43,19 +45,43 @@ async function canonicalDirectory(folder: string): Promise<string> {
   }
 }
 
-export async function validateDrsStationRoot(value: unknown, captureDirectories: readonly string[]): Promise<string> {
+function contains(parent: string, child: string): boolean {
+  const within = relative(parent, child);
+  return within === '' || (!isAbsolute(within) && within !== '..' && !within.startsWith(`..${sep}`));
+}
+
+export async function validateDrsStationRoot(
+  value: unknown,
+  captureDirectories: readonly string[],
+  captureRoots: readonly string[] = [],
+): Promise<string> {
   if (typeof value !== 'string' || !value.trim() || !isAbsolute(value.trim())
     || (sep === '\\' && !/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(value.trim()))) {
     throw new Error('Set labviewBenchmarkActor.drsStationRoot to an absolute folder outside the captures.');
   }
   const root = await canonicalDirectory(value.trim());
+  for (const directory of captureRoots) {
+    if (contains(await canonicalDirectory(directory), root)) {
+      throw new Error('The station root would overlap capture storage. Choose a separate drsStationRoot.');
+    }
+  }
   for (const directory of captureDirectories) {
     const capture = await realpath(directory);
-    const inside = relative(capture, root);
-    if (inside === '' || (!isAbsolute(inside) && inside !== '..' && !inside.startsWith(`..${sep}`))
-      || relative(dirname(capture), root) === '') {
+    if (contains(capture, root) || relative(dirname(capture), root) === '') {
       throw new Error('The station root or its run output would overlap a capture. Choose a separate drsStationRoot.');
     }
+  }
+  for (let directory = root; ; directory = dirname(directory)) {
+    for (const marker of captureMarkerNames) {
+      try {
+        await lstat(join(directory, marker));
+      } catch (error) {
+        if (hasCode(error, 'ENOENT')) continue;
+        throw error;
+      }
+      throw new Error('The station root would overlap a capture identified by its files. Choose a separate drsStationRoot.');
+    }
+    if (dirname(directory) === directory) break;
   }
   return root;
 }
@@ -191,7 +217,7 @@ export async function runDrs(
 ): Promise<string> {
   const captures = request.kind === 'capture'
     ? [...new Set([...request.captureDirectories, request.runFolder])] : request.captureDirectories;
-  const stationRoot = await validateDrsStationRoot(request.stationRoot, captures);
+  const stationRoot = await validateDrsStationRoot(request.stationRoot, captures, request.captureRoots);
   const root = await installed(paths);
   const capture = request.kind === 'capture';
   const input = capture ? request.runFolder : await resolveDrsSnapshot(request.snapshot, paths.storageDirectory, readPublic);
@@ -201,7 +227,7 @@ export async function runDrs(
     '-File', script, capture ? '-RunFolder' : '-Snapshot', input, '-StationRoot', stationRoot,
   ]);
   const expected = capture ? 'DRS Review opened' : 'DRS Requirements opened';
-  if (result.stdout.trim() !== expected || result.stderr.trim()) {
+  if (![expected, `${expected}\n`, `${expected}\r\n`].includes(result.stdout) || result.stderr.trim()) {
     throw new Error('The station did not return its one-line open confirmation. Check the DRS entrypoint and its local diagnostics.');
   }
   return expected;

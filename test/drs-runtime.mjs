@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -55,12 +55,28 @@ try {
   await writeFile(path.join(capture, 'capture.json'), captureBytes);
   const request = {
     kind: 'capture', runFolder: capture, stationRoot: path.join(root, 'review output'),
-    captureDirectories: [capture, otherCapture],
+    captureDirectories: [capture, otherCapture], captureRoots: [],
   };
   for (const stationRoot of ['', 'relative', capture, path.join(otherCapture, 'nested', 'output'), root]) {
     await assert.rejects(() => runDrs(paths, { ...request, stationRoot }, noProcess), /absolute|overlap/);
   }
   assert.equal(await validateDrsStationRoot(`${capture}-separate`, [capture]), `${capture}-separate`);
+  const emptyCaptures = path.join(root, 'new storage', 'captures');
+  for (const stationRoot of [emptyCaptures, path.join(emptyCaptures, 'unfinished', 'review')]) {
+    await assert.rejects(() => validateDrsStationRoot(stationRoot, [], [emptyCaptures]), /overlap/);
+  }
+  assert.equal(await validateDrsStationRoot(path.dirname(emptyCaptures), [], [emptyCaptures]), path.dirname(emptyCaptures));
+  for (const marker of ['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'NITraces']) {
+    const historical = path.join(root, `historical-${marker}`);
+    await mkdir(historical);
+    await writeFile(path.join(historical, marker), '');
+    for (const stationRoot of [historical, path.join(historical, 'nested', 'review')]) {
+      await assert.rejects(() => runDrs(paths, { ...request, stationRoot, captureDirectories: [] }, noProcess), /overlap/);
+    }
+  }
+  const redirected = path.join(root, 'redirected historical');
+  await symlink(path.join(root, 'historical-frames.jsonl'), redirected, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(() => validateDrsStationRoot(path.join(redirected, 'new review'), []), /overlap/);
   const launches = [];
   const launch = async (command, args) => {
     launches.push({ command, args });
@@ -79,7 +95,13 @@ try {
   await writeFile(entry, 'changed');
   await assert.rejects(() => runDrs(paths, request, noProcess), /does not match the pinned archive/);
   await writeFile(entry, originalEntry);
-  await assert.rejects(() => runDrs(paths, request, async () => ({ stdout: 'DRS Review opened\nunexpected output', stderr: '' })), /open confirmation/);
+  for (const ending of ['', '\n', '\r\n']) {
+    assert.equal(await runDrs(paths, request, async () => ({ stdout: `DRS Review opened${ending}`, stderr: '' })), 'DRS Review opened');
+  }
+  for (const stdout of [' DRS Review opened', 'DRS Review opened ', '\nDRS Review opened',
+    'DRS Review opened\n\n', 'DRS Review opened\r\n\r\n', 'DRS Review opened\r', 'DRS Review opened\nunexpected output']) {
+    await assert.rejects(() => runDrs(paths, request, async () => ({ stdout, stderr: '' })), /open confirmation/);
+  }
   const failure = drsFailureMessage(Object.assign(new Error('process failed'), { stderr: 'Policy refused\nContact the administrator' }));
   assert.match(failure, /Policy refused Contact the administrator/);
   assert.doesNotMatch(failure, /[\r\n]/);
