@@ -67,13 +67,16 @@ try {
     await assert.rejects(() => validateDrsStationRoot(stationRoot, [], [emptyCaptures]), /overlap/);
   }
   assert.equal(await validateDrsStationRoot(path.dirname(emptyCaptures), [], [emptyCaptures]), path.dirname(emptyCaptures));
-  for (const marker of ['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'NITraces']) {
+  for (const marker of ['capture.json', 'capture-meta.json', 'capture-status.json', 'active-capture-session.json',
+    'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'NITraces', 'frame-00001.png']) {
     const historical = path.join(root, `historical-${marker}`);
     await mkdir(historical);
     await writeFile(path.join(historical, marker), '');
     for (const stationRoot of [historical, path.join(historical, 'nested', 'review')]) {
       await assert.rejects(() => runDrs(paths, { ...request, stationRoot, captureDirectories: [] }, noProcess), /overlap/);
     }
+    assert.deepEqual(await readdir(historical), [marker]);
+    assert.equal(await readFile(path.join(historical, marker), 'utf8'), '');
   }
   const redirected = path.join(root, 'redirected historical');
   await symlink(path.join(root, 'historical-frames.jsonl'), redirected, process.platform === 'win32' ? 'junction' : 'dir');

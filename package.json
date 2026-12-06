@@ -426,6 +426,7 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./ && node scripts/stage-runtime.mjs && node scripts/stage-media.mjs && node scripts/stage-acg-mcp.mjs",
+    "prewatch": "npm run compile",
     "watch": "tsc -watch -p ./",
     "lba": "node scripts/lba.mjs",
     "prepare": "node scripts/install-git-hooks.mjs",

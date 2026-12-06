@@ -45,7 +45,8 @@ Set `labviewBenchmarkActor.drsStationRoot` in User Settings to an absolute outpu
 outside every capture. It must not be the captures folder itself, even before the first
 capture completes. A running capture stays protected if the storage setting changes.
 The extension also refuses copied or historical capture folders identified by their capture
-files, including when an ancestor of the proposed output folder holds those files.
+files, including incomplete metadata/status-only and frame-only captures, and when an ancestor
+of the proposed output folder holds those files.
 Unresolved directory links are refused even when their targets do not exist yet.
 The capture is read-only; all station output stays on this machine. Neither command sends
 capture data over the network. An open succeeds only on the station's exact one-line
@@ -68,6 +69,8 @@ Extra files, directories or links and changed cached files are refused, not repa
 silently. Remove only the affected content-addressed package from that cache
 and reinstall the published VSIX when instructed; do not remove the station root or captures.
 A development checkout without the published pin does not enable these commands.
+`npm run watch` first compiles and stages the runtime assets, including the ZIP decoder,
+before starting the TypeScript watcher.
 
 ### Where captures are stored
 

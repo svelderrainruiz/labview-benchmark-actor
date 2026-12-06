@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { link, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileRunner, type ClipRunner } from './captureClip';
+import { frameFilesInSequence } from './captureAssemble';
 import { installPinnedDrs } from './drsPin';
 
 export interface DrsPaths {
@@ -24,7 +25,10 @@ const snapshotSchema = 'ecosystem-requirements@1';
 const releaseBase = 'https://github.com/svelderrainruiz/ecosystem/releases/download/';
 const latestRelease = 'https://api.github.com/repos/svelderrainruiz/ecosystem/releases/latest';
 const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
-const captureMarkerNames = ['capture.json', 'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'NITraces'];
+const captureMarkerNames = [
+  'capture.json', 'capture-meta.json', 'capture-status.json', 'active-capture-session.json',
+  'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'NITraces',
+];
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -89,6 +93,13 @@ export async function validateDrsStationRoot(
         throw error;
       }
       throw new Error('The station root would overlap a capture identified by its files. Choose a separate drsStationRoot.');
+    }
+    try {
+      if (frameFilesInSequence(await readdir(directory)).length > 0) {
+        throw new Error('The station root would overlap a capture identified by its frames. Choose a separate drsStationRoot.');
+      }
+    } catch (error) {
+      if (!hasCode(error, 'ENOENT')) throw error;
     }
     if (dirname(directory) === directory) break;
   }
