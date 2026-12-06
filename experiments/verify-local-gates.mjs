@@ -2588,6 +2588,9 @@ check('mcp-server-surface-contract', () => {
   for (const embeddedAgentsFile of ['media/AGENTS.md', 'media/agents.manifest.json']) {
     assert(lastGate.includes(embeddedAgentsFile), `agent-last-gate must require ${embeddedAgentsFile}`);
   }
+  // The shipped DRS pin (src/extension.ts loads <extension>/drs) is runtime content the allow-set must admit and require.
+  assert(lastGate.includes("/^drs\\/drs-pin\\.json$/") && lastGate.includes("'drs/drs-pin.json'"), 'agent-last-gate must allow and require the packaged drs/drs-pin.json');
+  assert(lastGate.includes('/^drs\\/diadem-reviewer-station-v'), 'agent-last-gate must allow the pinned DRS archive');
   // The dynamic protocol round-trip is wired into npm test.
   assert(/test\/mcp-server\.mjs/.test(pkg.scripts?.test ?? ''), 'npm test must run test/mcp-server.mjs');
   return { providerId: manifestId, tools: 4, protocol: '2025-06-18' };

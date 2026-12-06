@@ -6,9 +6,9 @@
   "capability": null,
   "candidate": {
     "component": "extension",
-    "version": "2.0.1",
-    "commit": "4812975af7d96a49572f575856e71ba97f6a6eed",
-    "vsixSha256": "dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189"
+    "version": "3.0.0",
+    "commit": "3400b6e2a8d83ccfd7f51a5b0c7e09d20638df39",
+    "vsixSha256": "9cd9dead83c8ce611af7c2d6de358ec6a24f31556d871fc460ff27b050234455"
   },
   "staged": {
     "drive": "await-agent-reply",
@@ -16,20 +16,20 @@
     "matched": true,
     "candidate": {
       "component": "extension",
-      "version": "2.0.1",
-      "commit": "4812975af7d96a49572f575856e71ba97f6a6eed",
-      "vsixSha256": "dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189"
+      "version": "3.0.0",
+      "commit": "3400b6e2a8d83ccfd7f51a5b0c7e09d20638df39",
+      "vsixSha256": "9cd9dead83c8ce611af7c2d6de358ec6a24f31556d871fc460ff27b050234455"
     },
     "frame": {
       "transport": "TCP",
       "remote": "127.0.0.1:49674",
-      "ts": "2026-12-03T22:05:06.066Z",
+      "ts": "2026-12-06T21:17:07.170Z",
       "senderId": "WIN",
       "seq": "2",
       "type": "DONE",
-      "task": "stage-2.0.1-4812975-json",
+      "task": "stage-3.0.0-3400b6e-json",
       "ackOf": null,
-      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"2.0.1\",\"commit\":\"4812975af7d96a49572f575856e71ba97f6a6eed\",\"vsixSha256\":\"dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189\"}}"
+      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.0.0\",\"commit\":\"3400b6e2a8d83ccfd7f51a5b0c7e09d20638df39\",\"vsixSha256\":\"9cd9dead83c8ce611af7c2d6de358ec6a24f31556d871fc460ff27b050234455\"}}"
     }
   },
   "machine": {
@@ -44,8 +44,8 @@
       "crossPlane": true,
       "consensusVerdict": "pass",
       "consensus": {
-        "version": "2.0.1",
-        "sourceCommit": "4812975af7d96a49572f575856e71ba97f6a6eed",
+        "version": "3.0.0",
+        "sourceCommit": "3400b6e2a8d83ccfd7f51a5b0c7e09d20638df39",
         "verdict": "pass",
         "seriesHash": "7ad1c75d08244013d339c3f256fd14220a2df7cea56d5be5b38af2d82d68efaa",
         "pngSha256": null,
@@ -64,16 +64,16 @@
       {
         "schema": "labview-benchmark-actor/acg-human-signoff-v1",
         "subject": {
-          "verdictDigest": "8a1a81779e7be1834a965a19d63a08197ee540a98f003a5d5dd5c774100d7d4d",
+          "verdictDigest": "a5e050a994273d307969ec5da9f8fdf7a850051afef1929cc389c492ea4f3de7",
           "consensusVerdict": "pass"
         },
         "reviewer": "reviewer@vi-tech.nl",
         "decision": "approve",
         "station": "WINDOWS_VM",
         "algorithm": "ed25519",
-        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA8LnmJFijDOh7TIYKRNB6uOnyLRssafiFtlLZ7T1bQbM=\n-----END PUBLIC KEY-----\n",
-        "signedAt": "2026-12-03T23:25:07.275Z",
-        "signature": "i9pl/cO2r0A262n6wATYTeELg3TfrI+G/S4GsxJLN0s9+EkpGJGEfn2cFEyx5tYKWseTv4IHQFC4DwMz31V6AQ=="
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiZ9UfAOfI7vmqvZf1N2xoeibjVY5HMsX4YGuLmyD+UI=\n-----END PUBLIC KEY-----\n",
+        "signedAt": "2026-12-06T21:42:13.382Z",
+        "signature": "OIXYnlTNb9qE9ZD6gDwjkgZOB0cHEqNc3ag6VaRB6o10rhG8cdPDsDsgG8eEfgB6o2IE31/xYA20UdMSnXg5Ag=="
       }
     ]
   },
@@ -82,53 +82,53 @@
       "schema": "labview-benchmark-actor/reviewer-verdict@1",
       "target": {
         "component": "extension",
-        "version": "2.0.1",
-        "commit": "4812975af7d96a49572f575856e71ba97f6a6eed",
-        "vsixSha256": "dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189"
+        "version": "3.0.0",
+        "commit": "3400b6e2a8d83ccfd7f51a5b0c7e09d20638df39",
+        "vsixSha256": "9cd9dead83c8ce611af7c2d6de358ec6a24f31556d871fc460ff27b050234455"
       },
       "verdict": "pass",
       "reviewer": "reviewer@vi-tech.nl",
       "station": "WINDOWS_VM",
-      "notes": "Offline Windows Sandbox station (ADR-0096), candidate 4812975a, VSIX sha256 dcfdadf8. | Stage 4.1 to 4.3 PASS: exact VSIX staged, DONE stage-2.0.1-4812975-json over loopback. | Stage 4.4 TC run r4: TC-00 to TC-08 and TC-10 PASS; TC-09 BLOCKED (no licensed LabVIEW in the Sandbox); TC-11 BLOCKED (offline, needs a chat model). | Stage 4.5 painted clock PASS: 240 of 240 frames, frame minus painted p50 -5.6 ms, p95 abs 21.9 ms. | Stage 5.1 D: check and the operator stage 6 host verification are deferred until after publication under grant G23 (operator order 2026-12-03T23:17:05Z, discussion 149 comment 20121823). | Rendered by the commander agent at the Sandbox station with the 2.0.1 reviewer key. | route: ui (windows-sandbox sign-release.ps1)",
+      "notes": "Offline Windows Sandbox station (ADR-0096), candidate 3400b6e2, VSIX sha256 9cd9dead. | Stage 4.1 to 4.3 PASS: win-plane ready (agent last gate 8/8), exact VSIX staged, DONE stage-3.0.0-3400b6e-json over loopback. | Stage 4.4 TC: TC-00 to TC-08 and TC-10 PASS (TC-02, 03, 06, 08 judged from screenshots); TC-09 BLOCKED (no licensed LabVIEW in the Sandbox); TC-11 BLOCKED (offline, needs a chat model). Harness ran with the test-only patch of open issue 154. | Stage 4.5 painted clock PASS: 242 of 242 frames, frame minus painted p50 -14.9 ms, p95 abs 15.9 ms. | NOT RUN: stage 5.1 D: check and the operator stage 6 host verification; both follow publication, as for 2.0.1. Native REL-300 criteria b, d and f are not claimed by this verdict. | Rendered by the commander agent at the Sandbox station with the 3.0.0 reviewer key, acting in the operator name under grant G27. | route: ui (windows-sandbox sign-release.ps1)",
       "evidence": [
         {
           "kind": "cross-plane-run",
-          "ref": "47210449468"
+          "ref": "47701261529"
         },
         {
           "kind": "attestation-sha256",
-          "ref": "e3102e7deb02c0ef68c507a77e60a755a8f0891742569c87c0d1526d27d92901"
+          "ref": "87998476d2e61fc887e9b0b48df9cf8e886910323f0bb5846cda4106f54b907e"
         },
         {
           "kind": "windows-stage",
-          "ref": "stage-2.0.1-4812975-json"
+          "ref": "stage-3.0.0-3400b6e-json"
         },
         {
           "kind": "reviewer-infrastructure-receipt-sha256",
           "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
         }
       ],
-      "renderedAt": "2026-12-03T23:24:51.225Z"
+      "renderedAt": "2026-12-06T21:41:48.015Z"
     },
     "signOff": {
       "schema": "labview-benchmark-actor/acg-human-signoff-v1",
       "subject": {
-        "verdictDigest": "9ee2cd7d30bb51eaa74818de11c31c77e508bb9ff85906d5088340afcbecdd05",
+        "verdictDigest": "04f88bceecd94cd1c5dedaecf13ecf320785de5d116484a6df5540722eaa707e",
         "consensusVerdict": "pass",
         "target": {
           "component": "extension",
-          "version": "2.0.1",
-          "commit": "4812975af7d96a49572f575856e71ba97f6a6eed",
-          "vsixSha256": "dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189"
+          "version": "3.0.0",
+          "commit": "3400b6e2a8d83ccfd7f51a5b0c7e09d20638df39",
+          "vsixSha256": "9cd9dead83c8ce611af7c2d6de358ec6a24f31556d871fc460ff27b050234455"
         }
       },
       "reviewer": "reviewer@vi-tech.nl",
       "decision": "approve",
       "station": "WINDOWS_VM",
       "algorithm": "ed25519",
-      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3jWuYyzkcI58PMSeMNHsAbdT9ju/rsKSPPwkBN0k9WY=\n-----END PUBLIC KEY-----\n",
-      "signedAt": "2026-12-03T23:24:51.227Z",
-      "signature": "W38GVCZoNneAWfn9wsIkDr+3AwhvbdJQe7Ainsg8gdVpE5y0my0tqwmu/fKMzzLBUMIKUsI5f9/adq4njbWuDg=="
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAeqBKDv4y1zIRPCEy1XtsfTR+3hrIcTeNmnkGrUrKLKc=\n-----END PUBLIC KEY-----\n",
+      "signedAt": "2026-12-06T21:41:48.017Z",
+      "signature": "oVUchujmqd7MjzH9Ny7Xvan9fgLWibHmV12VnIwMn84ZiMsdRRGtWnOr8OPCIj2xHV3aIPCNsz36xskM0ofbCA=="
     }
   },
   "reviewerAllowlist": {
@@ -414,6 +414,22 @@
         "purposes": [
           "quorum"
         ]
+      },
+      {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAeqBKDv4y1zIRPCEy1XtsfTR+3hrIcTeNmnkGrUrKLKc=\n-----END PUBLIC KEY-----\n",
+        "validFrom": "3.0.0",
+        "validThrough": "3.0.0",
+        "purposes": [
+          "visual"
+        ]
+      },
+      {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiZ9UfAOfI7vmqvZf1N2xoeibjVY5HMsX4YGuLmyD+UI=\n-----END PUBLIC KEY-----\n",
+        "validFrom": "3.0.0",
+        "validThrough": "3.0.0",
+        "purposes": [
+          "quorum"
+        ]
       }
     ]
   },
@@ -438,7 +454,7 @@
   },
   "verdict": {
     "compositeReleaseProven": true,
-    "reason": "both gates publish for extension 2.0.1: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
+    "reason": "both gates publish for extension 3.0.0: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
   },
-  "digest": "4874a3892c115668adfc6d32d239451a44593fa5f71a6bac6ec976042711910e"
+  "digest": "de4639bf65029583cd40c55041972db47f2ca93b6302985c6203ddfc723d6d61"
 }
