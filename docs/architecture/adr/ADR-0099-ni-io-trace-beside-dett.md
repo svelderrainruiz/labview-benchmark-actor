@@ -115,13 +115,14 @@
 
 ## Consequences
 
-- A DETT-assisted run gives DRS both trace kinds in one `NITraces` folder:
+- With both trace options enabled, the run gives DRS both kinds in one `NITraces` folder:
   `dett.det`, `dett.txt`, `iotrace.nitrace` and `iotrace.csv`.
 - The CSV is a Summary export: DRS reads fewer fields than from the XML
   (DRS ADR-0014 accepts this). No call is lost to the 1,000-call window,
   because the file log records every call.
-- DETT records the helper VI's execution, so the I/O Trace start and stop are
-  visible on the DETT timeline as well.
+- The I/O Trace start and stop helper calls occur outside DETT's recording
+  interval. Their VI execution is not claimed as DETT evidence; the I/O Trace
+  markers and recorded host-clock intervals establish the chosen ordering.
 - Implementation needs a read-only UIA inventory of the installed I/O Trace
   (Options tabs, File » Open, File » Export) and one laptop check that the CSV
   export carries Log Message entries. If it does not, LBA-REQ-126 is revised

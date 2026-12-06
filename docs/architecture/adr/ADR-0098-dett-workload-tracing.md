@@ -48,9 +48,9 @@
 
 1. **Opt-in and scope.** Add a Windows-only, opt-in DETT workload capture
    (`labviewBenchmarkActor.dettTrace`). Keep existing capture modes unchanged.
-   The sequence is: launch the target LabVIEW workload host; read its VI Server
-   port from that version's `LabVIEW.ini`; prove the port was unused before
-   launch and is owned by the launched PID; start DETT, connect to the exact
+   The sequence is: read the target version's VI Server port from its
+   `LabVIEW.ini` and prove the port is unused; launch the target LabVIEW workload
+   host and prove the port is owned by the launched PID; start DETT, connect to the exact
    application instance, configure and read back the approved profile, start
    DETT, begin the workload/capture interval, run the workload, end the
    interval, stop and save/export the trace, then close only processes started
