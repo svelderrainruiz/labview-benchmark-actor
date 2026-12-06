@@ -46,6 +46,7 @@ const errorMessages = [];
 const infoMessages = [];
 const infoResponseQueue = [];
 const executedCommands = [];
+const contextUpdates = [];
 const warnMessages = [];
 const warnResponseQueue = [];
 const sentCommands = [];
@@ -150,7 +151,11 @@ const mockVscode = {
       registered.push({ id, handler });
       return { dispose() {} };
     },
-    executeCommand: async (id) => { executedCommands.push(id); return undefined; },
+    executeCommand: async (id, ...args) => {
+      executedCommands.push(id);
+      if (id === 'setContext') contextUpdates.push(args);
+      return undefined;
+    },
   },
   tasks: {
     registerTaskProvider: (type, provider) => {
@@ -339,6 +344,9 @@ const workerThreadsMock = new Proxy(realWorkerThreads, {
   },
 });
 
+let drsDetection = async () => false;
+let drsLaunchError;
+const drsLaunches = [];
 const originalLoad = Module._load;
 Module._load = function patchedLoad(request, parent, isMain) {
   if (request === 'vscode') {
@@ -349,6 +357,17 @@ Module._load = function patchedLoad(request, parent, isMain) {
   }
   if (request === 'node:worker_threads') {
     return workerThreadsMock;
+  }
+  if (request === './drsRuntime' && parent?.filename === compiled) {
+    return {
+      ...originalLoad.call(this, request, parent, isMain),
+      detectDrs: (...args) => drsDetection(...args),
+      runDrs: async (paths, request) => {
+        drsLaunches.push({ paths, request });
+        if (drsLaunchError) throw drsLaunchError;
+        return request.kind === 'capture' ? 'DRS Review opened' : 'DRS Requirements opened';
+      },
+    };
   }
   return originalLoad.call(this, request, parent, isMain);
 };
@@ -376,6 +395,8 @@ try {
     'labviewBenchmarkActor.openBenchmarkRun',
     'labviewBenchmarkActor.openBenchmarkTrend',
     'labviewBenchmarkActor.openFrameCorrelator',
+    'labviewBenchmarkActor.openCaptureInDIAdem',
+    'labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem',
     'labviewBenchmarkActor.openCrossPlaneTrend',
     'labviewBenchmarkActor.openResourceProfile',
     'labviewBenchmarkActor.openCrossPlaneResource',
@@ -445,6 +466,69 @@ try {
     'activate() pushes a disposable per command onto context.subscriptions'
   );
   assert(registered.every((r) => typeof r.handler === 'function'), 'each registered command has a handler');
+
+  // T-118/T-119/T-120: extension wiring only; no DIAdem, network, or real capture is opened.
+  await registered.find((r) => r.id === 'labviewBenchmarkActor.openCaptureInDIAdem').handler();
+  assert(drsLaunches.length === 0 && /not detected/.test(warnMessages.at(-1)), 'an unavailable station cannot be invoked programmatically');
+  assert(contextUpdates.at(-1)?.[1] === false, 'an unavailable station stays hidden and disabled');
+  const drsTestRoot = realpathSync(mkdtempSync(join(tmpdir(), 'lba-drs-command-')));
+  const drsContext = {
+    subscriptions: [], extensionUri: { path: repoRoot, fsPath: repoRoot },
+    globalStorageUri: { fsPath: drsTestRoot }, extension: { packageJSON: { version: '0.1.0' } },
+  };
+  try {
+    configStore.drsStationRoot = join(drsTestRoot, 'station');
+    configStore.requirementsSnapshot = join(drsTestRoot, 'local-snapshot.json');
+    drsDetection = async () => true;
+    const firstCommand = registered.length;
+    ext.activate(drsContext);
+    const commands = registered.slice(firstCommand);
+    const capture = commands.find((r) => r.id === 'labviewBenchmarkActor.openCaptureInDIAdem').handler;
+    const requirements = commands.find((r) => r.id === 'labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem').handler;
+    await requirements();
+    assert(drsLaunches.at(-1).request.captureRoots?.includes(join(drsTestRoot, 'captures')),
+      'the captures root is protected before any completed capture exists');
+    const runIds = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+    const runDirs = runIds.map((id) => join(drsTestRoot, 'captures', `run-${id}`));
+    for (const [i, dir] of runDirs.entries()) {
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, 'capture.json');
+      writeFileSync(file, '{}');
+      utimesSync(file, i + 1, i + 1);
+    }
+    quickPickQueue.push((items) => items.find((item) => item.runId === runIds[0]));
+    await capture();
+    assert(contextUpdates.at(-1)?.[1] === true, 'successful metadata detection enables the station');
+    assert(drsLaunches.at(-1).request.runFolder === runDirs[0], 'the picker opens the selected capture, not the newest');
+    assert(drsLaunches.at(-1).request.captureRoots.includes(join(drsTestRoot, 'captures')),
+      'capture protection covers the whole storage root, not only completed picker entries');
+    assert(drsLaunches.at(-1).request.stationRoot === configStore.drsStationRoot, 'the configured station root reaches the launcher');
+    const picks = quickPickCalls.length;
+    await capture('latest');
+    assert(quickPickCalls.length === picks && drsLaunches.at(-1).request.runFolder === runDirs[1], 'latest bypasses the picker and selects the newest capture');
+    const launched = drsLaunches.length;
+    quickPickQueue.push(undefined);
+    await capture();
+    await capture('missing-capture');
+    assert(drsLaunches.length === launched && /not found/.test(warnMessages.at(-1)), 'cancellation and an unknown run never launch a different capture');
+    await requirements();
+    assert(drsLaunches.at(-1).request.snapshot === configStore.requirementsSnapshot, 'requirements entry preserves the local snapshot setting');
+    drsLaunchError = new Error('Station refused the request');
+    await capture(runIds[0]);
+    assert(/Station refused the request/.test(warnMessages.at(-1)), 'station refusal is surfaced to the user');
+    drsDetection = async () => { throw new Error('Metadata probe refused'); };
+    ext.activate(drsContext);
+    await registered.findLast((r) => r.id === 'labviewBenchmarkActor.openCaptureInDIAdem').handler();
+    assert(contextUpdates.at(-1)?.[1] === false && outputLines.some((line) => line.includes('Metadata probe refused')),
+      'a failed reprobe clears availability and records its cause');
+  } finally {
+    for (const subscription of drsContext.subscriptions) subscription?.dispose?.();
+    drsDetection = async () => false;
+    drsLaunchError = undefined;
+    delete configStore.drsStationRoot;
+    delete configStore.requirementsSnapshot;
+    rmSync(drsTestRoot, { recursive: true, force: true });
+  }
 
   // Invoke openViewer -> it must build a CSP-safe webview that loads media/viewer.js + seeds the series data
   // (LBA-REQ-004). The cursor math itself is the shipped viewerCursor.mjs, proven separately by
@@ -1369,6 +1453,26 @@ try {
       assert(runs.length === 1 && /^run-/.test(runs[0]) && spawnCalls.slice(spawnsBefore).some((call) => call.args?.includes('gdigrab')), 'the configured root receives the run folder');
       assert((existsSync(gsCaptures) ? readdirSync(gsCaptures).length : 0) === gsRunsBefore, 'a configured root keeps the run out of global storage');
       const runDir = join(realRoot, 'captures', runs[0]);
+      const drsSubscriptions = [];
+      try {
+        drsDetection = async () => true;
+        ext.activate({
+          subscriptions: drsSubscriptions, extensionUri: { path: repoRoot, fsPath: repoRoot },
+          globalStorageUri: { fsPath: gsRoot }, extension: { packageJSON: {} },
+        });
+        configStore.captureStorageRoot = join(realRoot, 'changed storage');
+        await registered.findLast((command) => command.id === 'labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem').handler();
+        const protectedRequest = drsLaunches.at(-1).request;
+        assert(protectedRequest.captureRoots.includes(join(realRoot, 'captures'))
+          && protectedRequest.captureDirectories.includes(runDir),
+        'a live, incomplete capture remains protected after the capture storage setting changes');
+        assert(protectedRequest.captureRoots.includes(join(configStore.captureStorageRoot, 'captures')),
+          'the new empty capture storage is protected too');
+      } finally {
+        for (const subscription of drsSubscriptions) subscription?.dispose?.();
+        configStore.captureStorageRoot = realRoot;
+        drsDetection = async () => false;
+      }
       const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgAI/ScL9WQAAAABJRU5ErkJggg==', 'base64');
       const { crc32 } = require('node:zlib');
       for (let offset = 8; offset + 12 <= image.length;) {

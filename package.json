@@ -2,7 +2,7 @@
   "name": "labview-benchmark-actor",
   "displayName": "LabVIEW Benchmark Actor",
   "description": "Standalone agentic benchmark-actor infrastructure with cross-plane coordination (lbabus) for LabVIEW benchmarking.",
-  "version": "2.0.1",
+  "version": "3.0.0",
   "publisher": "svelderrainruiz",
   "license": "0BSD",
   "author": "Sergio Velderrain",
@@ -49,6 +49,18 @@
         "label": "LabVIEW Benchmark Actor: MCP tools"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "labviewBenchmarkActor.openCaptureInDIAdem",
+          "when": "labviewBenchmarkActor.diademAvailable"
+        },
+        {
+          "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
+          "when": "labviewBenchmarkActor.diademAvailable"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "labviewBenchmarkActor.showCapabilities",
@@ -77,6 +89,16 @@
       {
         "command": "labviewBenchmarkActor.openFrameCorrelator",
         "title": "LabVIEW Benchmark Actor: Open Benchmark Frame Correlator"
+      },
+      {
+        "command": "labviewBenchmarkActor.openCaptureInDIAdem",
+        "title": "LabVIEW Benchmark Actor: Open Capture in DIAdem Reviewer Station",
+        "enablement": "labviewBenchmarkActor.diademAvailable"
+      },
+      {
+        "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
+        "title": "LabVIEW Benchmark Actor: Review Ecosystem Requirements in DIAdem",
+        "enablement": "labviewBenchmarkActor.diademAvailable"
       },
       {
         "command": "labviewBenchmarkActor.openCrossPlaneTrend",
@@ -263,6 +285,18 @@
     "configuration": {
       "title": "LabVIEW Benchmark Actor",
       "properties": {
+        "labviewBenchmarkActor.drsStationRoot": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Absolute output folder for DIAdem Reviewer Station, outside every capture and separate from the captures folder itself. The station never writes back into a capture. Requires a supported 64-bit Windows DIAdem installation and Node.js 24 or newer on PATH."
+        },
+        "labviewBenchmarkActor.requirementsSnapshot": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Absolute path to a local `ecosystem-requirements@1` snapshot. Leave empty to download the latest public ecosystem release's snapshot without credentials, checking it against that release's SHA256SUMS before use. Local snapshots are never uploaded."
+        },
         "labviewBenchmarkActor.desktopCaptureIntervalSeconds": {
           "type": "integer",
           "default": 60,
@@ -391,14 +425,15 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./ && node scripts/stage-media.mjs && node scripts/stage-acg-mcp.mjs",
+    "compile": "tsc -p ./ && node scripts/stage-runtime.mjs && node scripts/stage-media.mjs && node scripts/stage-acg-mcp.mjs",
+    "prewatch": "npm run compile",
     "watch": "tsc -watch -p ./",
     "lba": "node scripts/lba.mjs",
     "prepare": "node scripts/install-git-hooks.mjs",
     "release:check-components": "node scripts/release-components.mjs",
     "ci:local:quick": "node scripts/local-continuous-kpi.mjs --quick",
     "ci:local": "node scripts/local-continuous-kpi.mjs",
-    "test": "npm run compile && node test/approvals.mjs && node test/approvals-helper.mjs && node test/extension-activation.mjs && node test/frame-source-watch.mjs && node test/frame-grab-times.mjs && node test/capture-tdms.mjs && node test/viewer-render.mjs && node test/viewer-plain-render.mjs && node test/panels-render.mjs && node test/active-capture-mcp.mjs && node test/correlated-capture.mjs && node test/local-model-loop.mjs && node test/local-model-loop-reference.mjs && node test/mcp-server.mjs && node test/ollama-mcp-bridge.mjs && node test/human-task-runner.mjs && node test/process-command.mjs && node test/lbabus-path.mjs && node test/local-kpi-core.mjs && node test/branch-coverage.mjs && node test/experiment-governance.mjs && node test/release-risk.mjs && node test/release-components.mjs && node test/verify-reviewer-infrastructure.mjs && node test/normalize-vsix.mjs && node test/verify-published-vsix.mjs && node test/wiki-submission.mjs && node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md",
+    "test": "npm run compile && node test/approvals.mjs && node test/approvals-helper.mjs && node test/extension-activation.mjs && node test/frame-source-watch.mjs && node test/frame-grab-times.mjs && node test/capture-tdms.mjs && node test/viewer-render.mjs && node test/viewer-plain-render.mjs && node test/panels-render.mjs && node test/active-capture-mcp.mjs && node test/correlated-capture.mjs && node test/local-model-loop.mjs && node test/local-model-loop-reference.mjs && node test/mcp-server.mjs && node test/ollama-mcp-bridge.mjs && node test/human-task-runner.mjs && node test/process-command.mjs && node test/lbabus-path.mjs && node test/local-kpi-core.mjs && node test/branch-coverage.mjs && node test/experiment-governance.mjs && node test/release-risk.mjs && node test/release-components.mjs && node test/drs-pin.mjs && node test/drs-runtime.mjs && node test/verify-reviewer-infrastructure.mjs && node test/normalize-vsix.mjs && node test/verify-published-vsix.mjs && node test/wiki-submission.mjs && node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md",
     "approve": "node scripts/approve.mjs",
     "package": "vsce package --out labview-benchmark-actor.vsix && node scripts/normalize-vsix.mjs labview-benchmark-actor.vsix",
     "test:coverage": "node scripts/coverage.mjs",

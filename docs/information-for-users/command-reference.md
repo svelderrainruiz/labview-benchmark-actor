@@ -29,6 +29,51 @@
 | **Open Benchmark Run** | `openBenchmarkRun` | Render one captured LabVIEW-launch run. |
 | **Open Benchmark Trend** | `openBenchmarkTrend` | Render the multi-run launch trend. |
 
+### DIAdem Reviewer Station
+
+| Command | ID | What it does |
+| --- | --- | --- |
+| **Open Capture in DIAdem Reviewer Station** | `openCaptureInDIAdem` | Open the latest completed capture, or choose one when several exist, in the pinned station. A programmatic call may pass `"latest"` or a run ID to open it without the picker. |
+| **Review Ecosystem Requirements in DIAdem** | `reviewEcosystemRequirementsInDIAdem` | Open a local or verified public requirements snapshot in the pinned station. |
+
+These commands are hidden unless activation detects a supported 64-bit Windows DIAdem
+registration. Install Node.js 24 or newer on PATH, then reload the window after changing
+prerequisites. Detection reads metadata only: it starts no DIAdem and checks no license.
+DIAdem and NI License Manager enforce the holder's license.
+
+Set `labviewBenchmarkActor.drsStationRoot` in User Settings to an absolute output folder
+outside every capture. It must not be the captures folder itself, even before the first
+capture completes. A running capture stays protected if the storage setting changes.
+The extension also refuses copied or historical capture folders identified by their capture
+files, including incomplete metadata/status-only, TDMS-summary-only and frame-only captures, and when an ancestor
+of the proposed output folder holds those files. A capture's TDMS stream-series layout
+or ownership markers also protect its boundary when its top-level summary is missing.
+Ordinary station TDMS files do not identify a capture.
+Unresolved directory links are refused even when their targets do not exist yet.
+The capture is read-only; all station output stays on this machine. Neither command sends
+capture data over the network. An open succeeds only on the station's exact one-line
+confirmation; extra whitespace or output is refused.
+
+Set `labviewBenchmarkActor.requirementsSnapshot` to an absolute local file path, or leave
+it empty for `ecosystem-requirements.json` from the latest public ecosystem release. Public
+downloads are anonymous, limited to 16 MiB each, and checked against that release's
+`SHA256SUMS` before being cached. The schema identifier must be `ecosystem-requirements@1`;
+DRS validates the full snapshot. A failed download never falls back silently to stale data.
+Cache publication never replaces an existing entry; a competing entry must match the checksum.
+The two path settings are machine-scoped and are not workspace overrides.
+On Windows, both must name a drive or UNC share; a path rooted only on the current drive is refused.
+
+The published VSIX must carry the immutable DRS archive and its pin. The extension verifies
+the archive before extracting it atomically into its global-storage `drs-packages` cache,
+then verifies the complete installed tree immediately before every invocation, including the pinned
+metadata detector. Requirements snapshot downloads finish before this verification.
+Extra files, directories or links and changed cached files are refused, not repaired
+silently. Remove only the affected content-addressed package from that cache
+and reinstall the published VSIX when instructed; do not remove the station root or captures.
+A development checkout without the published pin does not enable these commands.
+`npm run watch` first compiles and stages the runtime assets, including the ZIP decoder,
+before starting the TypeScript watcher.
+
 ### Where captures are stored
 
 Every capture writes `captures\run-<uuid>\` under `labviewBenchmarkActor.captureStorageRoot`. Leave it
