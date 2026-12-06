@@ -61,8 +61,9 @@ The two path settings are machine-scoped and are not workspace overrides.
 
 The published VSIX must carry the immutable DRS archive and its pin. The extension verifies
 the archive before extracting it atomically into its global-storage `drs-packages` cache,
-then verifies the complete installed tree before every invocation, including the pinned metadata
-detector. Extra files, directories or links and changed cached files are refused, not repaired
+then verifies the complete installed tree immediately before every invocation, including the pinned
+metadata detector. Requirements snapshot downloads finish before this verification.
+Extra files, directories or links and changed cached files are refused, not repaired
 silently. Remove only the affected content-addressed package from that cache
 and reinstall the published VSIX when instructed; do not remove the station root or captures.
 A development checkout without the published pin does not enable these commands.

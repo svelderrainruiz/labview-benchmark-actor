@@ -160,6 +160,17 @@ try {
   } finally {
     globalThis.fetch = savedFetch;
   }
+  const requirementsEntry = path.join(installation.installationRoot, 'tools', 'open-requirements.ps1');
+  const originalRequirementsEntry = await readFile(requirementsEntry);
+  try {
+    await assert.rejects(() => runDrs(paths, { ...request, kind: 'requirements', snapshot: '' }, noProcess,
+      async (url) => {
+        if (url.endsWith('/ecosystem-requirements.json')) await writeFile(requirementsEntry, 'changed during download');
+        return publicBytes(url);
+      }), /does not match the pinned archive/);
+  } finally {
+    await writeFile(requirementsEntry, originalRequirementsEntry);
+  }
   const badStorage = path.join(root, 'unverified download');
   await assert.rejects(() => resolveDrsSnapshot('', badStorage, async (url) =>
     url.endsWith('/ecosystem-requirements.json') ? Buffer.from('changed') : publicBytes(url)), /does not match its release SHA-256/);

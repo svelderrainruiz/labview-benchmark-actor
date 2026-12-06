@@ -224,9 +224,9 @@ export async function runDrs(
   const captures = request.kind === 'capture'
     ? [...new Set([...request.captureDirectories, request.runFolder])] : request.captureDirectories;
   const stationRoot = await validateDrsStationRoot(request.stationRoot, captures, request.captureRoots);
-  const root = await installed(paths);
   const capture = request.kind === 'capture';
   const input = capture ? request.runFolder : await resolveDrsSnapshot(request.snapshot, paths.storageDirectory, readPublic);
+  const root = await installed(paths);
   const script = join(root, 'tools', capture ? 'open-review.ps1' : 'open-requirements.ps1');
   const result = await run('powershell.exe', [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
