@@ -6,9 +6,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
-## [3.0.0] - Unreleased
-
-In preparation; no published package or final-candidate acceptance is implied.
+## [3.0.0] - 2026-12-06
 
 ### Added
 
