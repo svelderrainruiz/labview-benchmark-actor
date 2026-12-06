@@ -20,6 +20,13 @@ try {
   const converter = 'lib/convert.mjs';
   const files = new Map([
     ['diadem-support.json', Buffer.from('{}')],
+    ['diadem-support.schema.json', Buffer.from('{}')],
+    ['diadem/launch.vbs', Buffer.from("' Package test only")],
+    ['diadem/review.vbs', Buffer.from("' Package test only")],
+    ['diadem/requirements.vbs', Buffer.from("' Package test only")],
+    ['tools/diadem-registration.ps1', Buffer.from('# Package test only')],
+    ['tools/drs-entry.mjs', Buffer.from('// Package test only')],
+    ['tools/drs-entry.ps1', Buffer.from('# Package test only')],
     [review, Buffer.from('# Package test only')],
     ['tools/open-requirements.ps1', Buffer.from('# Package test only')],
     [detector, Buffer.from('export const fixture = true;')],
@@ -50,16 +57,18 @@ try {
   await writePin();
   assert.deepEqual(await verify(), { pin, installationRoot: await realpath(root) });
   assert.deepEqual(await verifyDrsInstallation(pinPath, archivePath, root), { pin, installationRoot: await realpath(root) });
-  const missingDetectorZip = new yazl.ZipFile();
-  for (const [file, bytes] of files) {
-    if (file !== detector) missingDetectorZip.addBuffer(bytes, file);
+  for (const missing of [detector, 'diadem/launch.vbs', 'diadem/requirements.vbs', 'tools/drs-entry.ps1']) {
+    const incompleteZip = new yazl.ZipFile();
+    for (const [file, bytes] of files) {
+      if (file !== missing) incompleteZip.addBuffer(bytes, file);
+    }
+    incompleteZip.end();
+    const incompleteArchive = await buffer(incompleteZip.outputStream);
+    await writeFile(archivePath, incompleteArchive);
+    await writePin({ ...pin, sha256: createHash('sha256').update(incompleteArchive).digest('hex') });
+    await assert.rejects(() => verifyDrsInstallation(pinPath, archivePath, root), /missing a required station file/,
+      `a pin whose archive omits ${missing} must be refused`);
   }
-  missingDetectorZip.end();
-  const missingDetector = await buffer(missingDetectorZip.outputStream);
-  await writeFile(archivePath, missingDetector);
-  await writePin({ ...pin, sha256: createHash('sha256').update(missingDetector).digest('hex') });
-  await assert.rejects(() => verifyDrsInstallation(pinPath, archivePath, root), /missing a required station file/,
-    'an added detector cannot satisfy a pin whose archive does not include it');
   await writeFile(archivePath, archive);
   await writePin();
 

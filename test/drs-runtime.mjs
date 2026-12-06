@@ -17,7 +17,11 @@ try {
   const storageDirectory = path.join(root, 'global storage');
   await mkdir(packageDirectory);
   const zip = new yazl.ZipFile();
-  for (const name of ['diadem-support.json', 'tools/open-review.ps1', 'tools/open-requirements.ps1', 'src/diadem-support.mjs']) {
+  for (const name of [
+    'diadem-support.json', 'diadem-support.schema.json', 'diadem/launch.vbs', 'diadem/review.vbs',
+    'diadem/requirements.vbs', 'tools/diadem-registration.ps1', 'tools/drs-entry.mjs', 'tools/drs-entry.ps1',
+    'tools/open-review.ps1', 'tools/open-requirements.ps1', 'src/diadem-support.mjs',
+  ]) {
     zip.addBuffer(Buffer.from('Package-only fixture; no DIAdem or capture data.'), name);
   }
   zip.end();

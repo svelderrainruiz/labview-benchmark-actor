@@ -4,7 +4,19 @@ import { basename, dirname, join, relative } from 'node:path';
 import { readZipEntries } from './zip.cjs';
 
 const repository = 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station';
-const requiredFiles = ['diadem-support.json', 'tools/open-review.ps1', 'tools/open-requirements.ps1', 'src/diadem-support.mjs'];
+const requiredFiles = [
+  'diadem-support.json',
+  'diadem-support.schema.json',
+  'diadem/launch.vbs',
+  'diadem/review.vbs',
+  'diadem/requirements.vbs',
+  'tools/diadem-registration.ps1',
+  'tools/drs-entry.mjs',
+  'tools/drs-entry.ps1',
+  'tools/open-review.ps1',
+  'tools/open-requirements.ps1',
+  'src/diadem-support.mjs',
+];
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 type ArchiveReader = (bytes: Buffer) => ReadonlyMap<string, Buffer>;
 const readDrsArchive: ArchiveReader = (bytes) => readZipEntries(bytes, { regularFilesOnly: true });
