@@ -119,6 +119,11 @@ try {
   await writeFile(local, snapshot);
   const noNetwork = async () => { throw new Error('No network read may occur for a local snapshot'); };
   assert.equal(await resolveDrsSnapshot(local, storageDirectory, noNetwork), local);
+  if (process.platform === 'win32') {
+    for (const ambiguous of [local.slice(2), local.slice(2).replaceAll('\\', '/')]) {
+      await assert.rejects(() => resolveDrsSnapshot(ambiguous, storageDirectory, noNetwork), /absolute file path/);
+    }
+  }
   assert.equal(await runDrs(paths, { ...request, kind: 'requirements', snapshot: local }, async (command, argv) => {
     assert.equal(command, 'powershell.exe');
     assert.equal(argv[argv.indexOf('-Snapshot') + 1], local);

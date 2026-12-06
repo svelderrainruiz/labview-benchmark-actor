@@ -34,6 +34,10 @@ function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
 }
 
+function fullyQualifiedPath(value: string): boolean {
+  return isAbsolute(value) && (sep !== '\\' || /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(value));
+}
+
 async function canonicalDirectory(folder: string): Promise<string> {
   try {
     const canonical = await realpath(folder);
@@ -61,8 +65,7 @@ export async function validateDrsStationRoot(
   captureDirectories: readonly string[],
   captureRoots: readonly string[] = [],
 ): Promise<string> {
-  if (typeof value !== 'string' || !value.trim() || !isAbsolute(value.trim())
-    || (sep === '\\' && !/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(value.trim()))) {
+  if (typeof value !== 'string' || !value.trim() || !fullyQualifiedPath(value.trim())) {
     throw new Error('Set labviewBenchmarkActor.drsStationRoot to an absolute folder outside the captures.');
   }
   const root = await canonicalDirectory(value.trim());
@@ -176,7 +179,7 @@ export async function resolveDrsSnapshot(
   }
   const local = configured.trim();
   if (local) {
-    if (!isAbsolute(local)) throw new Error('Set requirementsSnapshot to an absolute file path, or clear it for the public release.');
+    if (!fullyQualifiedPath(local)) throw new Error('Set requirementsSnapshot to an absolute file path, or clear it for the public release.');
     validateSnapshot(await readFile(local));
     return local;
   }

@@ -58,6 +58,7 @@ downloads are anonymous, limited to 16 MiB each, and checked against that releas
 DRS validates the full snapshot. A failed download never falls back silently to stale data.
 Cache publication never replaces an existing entry; a competing entry must match the checksum.
 The two path settings are machine-scoped and are not workspace overrides.
+On Windows, both must name a drive or UNC share; a path rooted only on the current drive is refused.
 
 The published VSIX must carry the immutable DRS archive and its pin. The extension verifies
 the archive before extracting it atomically into its global-storage `drs-packages` cache,
