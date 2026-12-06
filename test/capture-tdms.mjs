@@ -2715,13 +2715,15 @@ try {
     mkdirSync(runDir);
     const { state, factory } = fakeBackend();
     const stops = [];
-    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, onStop: (error) => stops.push(error.message) });
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, onStop: (error, code) => stops.push(error.message, code) });
     sink.offer(packet(1000), Buffer.alloc(1), H0);
     sink.offer(packet(2000), Buffer.alloc(1), H0);
     state.crash(new Error('the TDMS worker exited (code 1)'));
     state.crash(new Error('second report'));
+    assert.deepEqual([sink.status().state, sink.status().code, sink.status().reason], ['stopped', 'TDMS_WORKER', 'the TDMS worker exited (code 1)'],
+      'LBA-REQ-128: a worker that dies is a stop, with its code, in the status');
     const summary = await sink.finish();
-    assert.deepEqual([summary.stoppedCode, summary.framesNotWritten, stops], ['TDMS_WORKER', 2, ['the TDMS worker exited (code 1)']],
+    assert.deepEqual([summary.stoppedCode, summary.framesNotWritten, stops], ['TDMS_WORKER', 2, ['the TDMS worker exited (code 1)', 'TDMS_WORKER']],
       'a worker that dies stops TDMS once and counts its queued frames as not written');
     assert.ok(!state.posts.some((p) => p.message.type === 'finish'), 'a dead worker is not asked to finish');
   }
@@ -2796,6 +2798,237 @@ try {
     state.reply({ type: 'finished', splits: 0 });
     const summary = await finishing;
     assert.deepEqual([summary.framesSkippedRam, summary.framesSelected, summary.stoppedCode], [2, 3, 'TDMS_RAM']);
+  }
+  {
+    // LBA-REQ-128: onStop is told the code TDMS stopped with, and status() says TDMS stopped with it, at Stop too.
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const { state, factory } = fakeBackend();
+    const stops = [];
+    let clock = Date.parse('2026-08-03T00:00:00.000Z');
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStop: (error, code) => stops.push([error.message, code]) });
+    assert.deepEqual(sink.status(), {
+      state: 'writing', code: null, reason: null, framesWritten: 0, lastFrameAt: null, stallThresholdMs: 20000, updatedAt: '2026-08-03T00:00:00.000Z',
+    }, 'TDMS writes before its first frame');
+    sink.offer(packet(1000), Buffer.alloc(1), H0);
+    clock += 500;
+    state.reply({ type: 'frame', captureMs: 1000, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    sink.offer(packet(2000), Buffer.alloc(1), H0);
+    clock += 500;
+    state.reply({ type: 'frame', captureMs: 2000, ok: false, error: 'the drive has less free space than TDMS keeps free', code: 'TDMS_LOW_SPACE' });
+    assert.deepEqual(stops, [['the drive has less free space than TDMS keeps free', 'TDMS_LOW_SPACE']], 'onStop gets the code the worker stopped with');
+    assert.deepEqual(sink.status(), {
+      state: 'stopped', code: 'TDMS_LOW_SPACE', reason: 'the drive has less free space than TDMS keeps free', framesWritten: 1,
+      lastFrameAt: new Date(1000).toISOString(), stallThresholdMs: 20000, updatedAt: '2026-08-03T00:00:01.000Z',
+    }, 'the status names the stop, its code and the capture time of the last frame TDMS committed');
+    const finishing = sink.finish();
+    state.reply({ type: 'finished', splits: 0, error: 'later error' });
+    await finishing;
+    assert.deepEqual([sink.status().state, sink.status().code], ['stopped', 'TDMS_LOW_SPACE'], 'Stop reads the first reason TDMS stopped');
+  }
+  {
+    // LBA-REQ-128: frames that keep coming while TDMS commits none for longer than TDMS_STALL_MS stall it, once however
+    // long it lasts; its next commit makes it write again.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    let backlog = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, backlog: () => backlog, onStateChange: (status) => changes.push(status) });
+    const at = (ms) => {
+      clock = ms;
+      sink.offer(packet(ms), Buffer.alloc(1), H0);
+    };
+    const ok = (captureMs) => state.reply({ type: 'frame', captureMs, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    at(1000);
+    ok(1000);
+    // The worker takes two frames and hangs: every later second is skipped while it is busy.
+    for (let ms = 2000; ms <= 22000; ms += 1000) at(ms);
+    assert.deepEqual([changes, sink.status().state], [[], 'writing'], 'frames waiting no longer than the threshold are no stall');
+    at(23000);
+    const stalled = {
+      state: 'stalled', code: null, reason: 'no TDMS frame committed for more than 20 s while frames arrived', framesWritten: 1,
+      lastFrameAt: new Date(1000).toISOString(), stallThresholdMs: 20000, updatedAt: new Date(23000).toISOString(),
+    };
+    assert.deepEqual(changes, [stalled], 'a frame that has waited longer than the threshold stalls TDMS');
+    assert.equal(sinkMod.tdmsStateLine(stalled),
+      'TDMS: stalled: no TDMS frame committed for more than 20 s while frames arrived, after 1 frame(s), the last at 1970-01-01T00:00:01.000Z; the PNG capture goes on',
+      'the Output line of a stall names the frames written and when the last was');
+    at(24000);
+    at(40000);
+    assert.equal(changes.length, 1, 'a stall is told once, however long it lasts');
+    assert.deepEqual(sink.status(), { ...stalled, updatedAt: new Date(40000).toISOString() }, 'the status says TDMS is stalled');
+    clock = 40500;
+    ok(2000);
+    assert.deepEqual(changes[1], {
+      state: 'writing', code: null, reason: null, framesWritten: 2, lastFrameAt: new Date(2000).toISOString(), stallThresholdMs: 20000, updatedAt: new Date(40500).toISOString(),
+    }, 'a commit after a stall makes TDMS write again');
+    assert.equal(sinkMod.tdmsStateLine(changes[1]), 'TDMS: writing again: 2 frame(s), the last at 1970-01-01T00:00:02.000Z');
+    ok(3000);
+    // Frames that stop coming (the frame source's own stall) do not stall TDMS, and a slow capture whose one frame was
+    // skipped for the PNG backlog is not stalled when its next frame is handed over.
+    clock = 100000;
+    assert.equal(sink.status().state, 'writing');
+    backlog = 0.5;
+    at(100000);
+    backlog = 0;
+    at(160000);
+    assert.deepEqual([changes.length, framePosts(state).at(-1), sink.status().state], [2, 160000, 'writing'], 'a frame handed over is not a stall');
+    // TDMS that stalls again and commits once Stop has started ends the stall without telling it.
+    for (let ms = 161000; ms <= 200000; ms += 1000) at(ms);
+    assert.equal(changes.length, 3);
+    const finishing = sink.finish();
+    ok(160000);
+    state.reply({ type: 'finished', splits: 0 });
+    await finishing;
+    assert.deepEqual([changes.length, sink.status().state], [3, 'writing'], 'a commit while finishing is not told as a change');
+  }
+  {
+    // LBA-REQ-128: a stall that is not over at Stop stays in the status Stop reads.
+    const { state, factory } = fakeBackend();
+    let clock = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, stallMs: 5000 });
+    for (let ms = 1000; ms <= 8000; ms += 1000) {
+      clock = ms;
+      sink.offer(packet(ms), Buffer.alloc(1), H0);
+    }
+    const finishing = sink.finish();
+    state.reply({ type: 'finished', splits: 0 });
+    await finishing;
+    assert.deepEqual([sink.status().state, sink.status().reason, sink.status().stallThresholdMs], ['stalled', 'no TDMS frame committed for more than 5 s while frames arrived', 5000],
+      'TDMS that ends stalled is stalled at Stop');
+  }
+  {
+    // LBA-REQ-128: frames are seen as they arrive, before their PNG is written, so a PNG write that never completes (no
+    // frame offered at all) still stalls TDMS once a frame it could take has waited longer than the threshold.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    let backlog = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, backlog: () => backlog, onStateChange: (status) => changes.push(status) });
+    const frame = (frameIndex, ms) => ({ ...packet(ms), frameIndex });
+    const arrive = (frameIndex, ms) => {
+      clock = ms;
+      sink.arrived(frame(frameIndex, ms));
+    };
+    const offer = (frameIndex, ms, at = ms) => {
+      clock = at;
+      sink.offer(frame(frameIndex, ms), Buffer.alloc(1), H0);
+    };
+    const ok = (captureMs) => state.reply({ type: 'frame', captureMs, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    arrive(1, 1000);
+    offer(1, 1000);
+    ok(1000);
+    // Frame 2's PNG write hangs; frames 3 to 23 keep arriving and none is offered.
+    for (let index = 2, ms = 2000; ms <= 22000; index += 1, ms += 1000) arrive(index, ms);
+    assert.deepEqual([changes, sink.status().state], [[], 'writing'], 'a frame not offered for no longer than the threshold is no stall');
+    arrive(23, 23000);
+    assert.deepEqual([framePosts(state), changes.map((change) => [change.state, change.framesWritten, change.lastFrameAt, change.updatedAt])],
+      [[1000], [['stalled', 1, new Date(1000).toISOString(), new Date(23000).toISOString()]]],
+      'frames that keep arriving while an earlier one is never offered stall TDMS');
+    offer(2, 2000, 24000);
+    ok(2000);
+    assert.deepEqual(changes.slice(1).map((change) => [change.state, change.framesWritten, change.lastFrameAt]), [['writing', 2, new Date(2000).toISOString()]],
+      'the frame whose write completes is handed over and its commit ends the stall');
+    // The ring writes frames in order: the drain catches up, and each frame that arrived meanwhile is offered and committed.
+    for (let index = 3; index <= 23; index += 1) {
+      offer(index, index * 1000, 24000);
+      ok(index * 1000);
+    }
+    assert.deepEqual([changes.length, sink.status().framesWritten, sink.status().state], [2, 23, 'writing'], 'frames written in turn after a stall are no stall');
+    // A slow capture whose frame was skipped for the PNG backlog is not stalled by the next frame, a minute later, being
+    // followed by another before its own write completes.
+    backlog = 0.5;
+    arrive(30, 100000);
+    offer(30, 100000);
+    backlog = 0;
+    arrive(31, 160000);
+    arrive(32, 160080);
+    offer(31, 160000, 160100);
+    offer(32, 160080, 160180);
+    assert.deepEqual([changes.length, framePosts(state).at(-1), sink.status().state], [2, 160000, 'writing'], 'a frame offered as soon as it is written is not a stall');
+    const finishing = sink.finish();
+    state.reply({ type: 'finished', splits: 0 });
+    await finishing;
+    arrive(40, 400000);
+    arrive(41, 401000);
+    assert.equal(changes.length, 2, 'frames that arrive once Stop has started are not looked at');
+  }
+  {
+    // LBA-REQ-128: a frame the ring deferred (full) is never offered, so it is not awaited as one: once the frames before
+    // it are written, a pause longer than the threshold does not stall TDMS when the next frame arrives and is handed
+    // over. Frames deferred while TDMS commits none still stall it.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStateChange: (status) => changes.push(status) });
+    const frame = (frameIndex, ms, deferred) => ({ ...packet(ms), frameIndex, ...(deferred ? { deferred } : {}) });
+    const arrive = (frameIndex, ms, deferred) => {
+      clock = ms;
+      sink.arrived(frame(frameIndex, ms, deferred));
+    };
+    const offer = (frameIndex, ms, at = ms) => {
+      clock = at;
+      sink.offer(frame(frameIndex, ms), Buffer.alloc(1), H0);
+    };
+    const ok = (captureMs) => state.reply({ type: 'frame', captureMs, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    arrive(1, 1000);
+    offer(1, 1000);
+    ok(1000);
+    // Frame 2, of a second TDMS already took, is still being written when frame 3 finds the ring full and is deferred.
+    arrive(2, 1500);
+    arrive(3, 2000, 'ring-full');
+    offer(2, 1500, 2100);
+    arrive(4, 25000);
+    offer(4, 25000, 25100);
+    ok(25000);
+    assert.deepEqual([changes, framePosts(state), sink.status().state], [[], [1000, 25000], 'writing'],
+      'a deferred frame is not awaited as an offer: the next frame after a pause, promptly handed over, is no stall');
+    for (let index = 5, ms = 26000; ms <= 46000; index += 1, ms += 1000) arrive(index, ms, 'ring-full');
+    assert.equal(changes.length, 0, 'frames deferred for no longer than the threshold are no stall');
+    arrive(26, 47000, 'ring-full');
+    assert.deepEqual(changes.map((change) => [change.state, change.framesWritten, change.updatedAt]), [['stalled', 2, new Date(47000).toISOString()]],
+      'frames the ring keeps deferring while TDMS commits none stall it');
+  }
+  for (const pending of ['not offered (its PNG write hangs)', 'in flight (never answered)', 'not offered, having arrived before the frame committed was offered']) {
+    // LBA-REQ-128: a commit while a later frame TDMS could take is still pending does not end the wait: it waits on from
+    // that commit, so frames that keep arriving stall TDMS once the threshold has passed since the commit, not since the
+    // next frame arrived. A frame that arrived while an earlier one was still to be offered is pending once that one is.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStateChange: (status) => changes.push(status) });
+    const handOver = pending.startsWith('in flight');
+    const offeredLate = pending.includes('arrived before');
+    const frame = (frameIndex, ms) => ({ ...packet(ms), frameIndex });
+    const arrive = (frameIndex, ms, offered = handOver) => {
+      clock = ms;
+      sink.arrived(frame(frameIndex, ms));
+      if (offered) sink.offer(frame(frameIndex, ms), Buffer.alloc(1), H0);
+    };
+    arrive(1, 1000, !offeredLate);
+    arrive(2, 2000);
+    if (offeredLate) {
+      clock = 2100;
+      sink.offer(frame(1, 1000), Buffer.alloc(1), H0);
+    }
+    clock = 2500;
+    state.reply({ type: 'frame', captureMs: 1000, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    for (let index = 3, ms = 3000; ms <= 22500; index += 1, ms += 500) arrive(index, ms);
+    assert.deepEqual([changes, sink.status().framesWritten], [[], 1], `with a frame ${pending}, no stall until the threshold has passed since the last commit`);
+    arrive(100, 22600);
+    assert.deepEqual(changes.map((change) => [change.state, change.framesWritten, change.lastFrameAt, change.updatedAt]),
+      [['stalled', 1, new Date(1000).toISOString(), new Date(22600).toISOString()]],
+      `with a frame ${pending}, TDMS stalls once the threshold has passed since the last commit`);
   }
   for (const [why, bytes, postError] of [
     // A copy that fails: here the bytes cannot be read, as a copy that finds no RAM throws from the same call.
@@ -3048,6 +3281,7 @@ try {
     died.writer.append(T(1), goldenPng(1));
     died.writer.append(T(2), goldenPng(2));
     state.reply({ type: 'frame', captureMs: T(1), ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    assert.deepEqual([sink.status().framesWritten, sink.status().lastFrameAt], [1, new Date(T(1)).toISOString()], 'while capturing, the status knows the acknowledged frame only');
     state.crash(new Error('the TDMS worker exited (code 1)'));
     const summary = await sink.finish();
     died.release();
@@ -3056,6 +3290,9 @@ try {
     assert.deepEqual([summary.framesSelected, summary.framesWritten, summary.framesNotWritten, summary.splits, summary.bytesWritten, summary.stoppedCode], [2, 2, 0, 1, 120, 'TDMS_WORKER'],
       'a frame journaled but not acknowledged counts as written, because its series holds it');
     assert.deepEqual([existsSync(join(seriesDir, 'index.json')), existsSync(join(seriesDir, tdmsMod.TDMS_JOURNAL_FILE))], [true, false]);
+    const { state: stopState, code, framesWritten, lastFrameAt } = sink.status();
+    assert.deepEqual([stopState, code, framesWritten, lastFrameAt], ['stopped', 'TDMS_WORKER', 2, new Date(T(2)).toISOString()],
+      'LBA-REQ-128: at Stop the status describes the recovered series: its last frame is the one recovered from the journal');
   }
   {
     // LBA-REQ-110: a frame posted does not make the series in its stream's folder this capture's. Here the folder holds
@@ -3508,6 +3745,31 @@ try {
     assert.deepEqual(seen.map((s) => [s.index, s.written, s.onDisk]), [[1, true, true], [2, true, true], [3, true, true]],
       'each frame is handed over after its file is written');
     assert.ok(seen.every((s, i) => s.data.equals(frames[i])), 'the bytes handed over are the frame, including one that wraps the end of the ring');
+  }
+  {
+    // LBA-REQ-128: the ring tells each frame as it is taken, before its file is written, so a write that never
+    // completes does not hide that frames keep arriving; a frame deferred because the ring is full is told too.
+    const frames = [1, 2, 3].map((seed) => encodePng(6, 6, 0, (x, y) => [(seed * 41 + x * 9 + y * 5) & 0xff]));
+    const arrived = [];
+    const written = [];
+    let ticks = 0n;
+    const ring = new ringMod.CaptureRing(freshDir(), frames[0].length + frames[1].length + Math.floor(frames[2].length / 2), {
+      clock: { now: () => { ticks += 10_000_000n; return { ticks, epochMs: 1_700_000_000_000 + Number(ticks) / 10_000 }; } },
+      writer: { write: () => new Promise(() => {}) },
+      onFrameWritten: (p) => written.push(p.frameIndex),
+      onFrameArrived: (p) => {
+        arrived.push([p.frameIndex, p.epochMs, p.deferred ?? null]);
+        if (arrived.length === 1) throw new Error('a consumer bug');
+      },
+    });
+    mkdirSync(ring.dir, { recursive: true });
+    for (const frame of frames) {
+      ring.write(frame);
+      await tick();
+    }
+    assert.deepEqual(arrived, [[1, 1_700_000_001_000, null], [2, 1_700_000_002_000, null], [3, 1_700_000_003_000, 'ring-full']],
+      'each frame is told as it arrives, with its time, while the first write has not completed; a consumer that throws stops nothing');
+    assert.deepEqual(written, [], 'no frame was written');
   }
   {
     // A frame that wraps the end of the ring is copied whole before it is written; a copy that finds no RAM fails the

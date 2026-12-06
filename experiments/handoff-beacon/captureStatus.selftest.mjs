@@ -124,4 +124,51 @@ ok('LBA-REQ-116: each beacon carries a frameSource when given one, and validate 
   assert.equal(bad(null), false);
 });
 
+ok('LBA-REQ-128: each beacon carries a tdms object when given one, and validate checks it', () => {
+  const stopped = {
+    state: 'stopped', code: 'TDMS_LOW_SPACE', reason: 'the drive has less free space than TDMS needs', framesWritten: 4,
+    lastFrameAt: '2026-08-03T00:00:04.000Z', stallThresholdMs: 20000, updatedAt: '2026-08-03T00:00:05.000Z',
+  };
+  const capturing = buildCapturingStatus({ runDir: 'run-dir', tdms: stopped });
+  assert.deepEqual(capturing.tdms, stopped);
+  assert.equal(validateCaptureStatus(capturing).ok, true);
+  assert.equal('tdms' in buildCapturingStatus({}), false);
+  assert.equal('tdms' in buildCaptureStatus(record, samples), false);
+  const stalled = { ...stopped, state: 'stalled', code: null, reason: 'no TDMS frame committed for more than 20 s while frames arrived' };
+  const frameSource = {
+    state: 'running', frames: 30, lastFrameAt: '2026-08-03T00:00:30.000Z', stallThresholdMs: 5000, stalls: 0,
+    reason: null, exitCode: null, signal: null, stderrTail: null, updatedAt: '2026-08-03T00:00:30.000Z',
+  };
+  const both = buildCaptureStatus(record, samples, { frameSource, tdms: stalled });
+  assert.deepEqual([both.frameSource, both.tdms], [frameSource, stalled]);
+  assert.equal(validateCaptureStatus(both).ok, true);
+  const start = { ...stopped, code: 'TDMS_START', reason: 'Worker initialization failure', framesWritten: 0, lastFrameAt: null };
+  assert.deepEqual(buildFailedStatus({ error: 'x', tdms: start }).tdms, start);
+  assert.equal(validateCaptureStatus(buildFailedStatus({ error: 'x', tdms: start })).ok, true);
+  const writing = { ...stopped, state: 'writing', code: null, reason: null };
+  const bad = (tdms) => validateCaptureStatus({ ...buildCapturingStatus({}), tdms }).ok;
+  assert.equal(bad(writing), true);
+  assert.equal(bad({ ...writing, state: 'running' }), false);
+  for (const field of ['code', 'reason', 'framesWritten', 'lastFrameAt', 'stallThresholdMs', 'updatedAt']) {
+    const incomplete = { ...stopped };
+    delete incomplete[field];
+    assert.equal(bad(incomplete), false, `missing ${field}`);
+  }
+  assert.equal(bad({ ...stopped, code: 7 }), false);
+  assert.equal(bad({ ...stopped, reason: 7 }), false);
+  assert.equal(bad({ ...stopped, framesWritten: -1 }), false);
+  assert.equal(bad({ ...stopped, framesWritten: 1.5 }), false);
+  assert.equal(bad({ ...stopped, lastFrameAt: 'not a timestamp' }), false);
+  assert.equal(bad({ ...stopped, stallThresholdMs: null }), false);
+  assert.equal(bad({ ...stopped, updatedAt: null }), false);
+  // Each state says why exactly as far as it has to: a stop has a code, a stall only a reason, writing neither.
+  assert.equal(bad({ ...stopped, code: null }), false);
+  assert.equal(bad({ ...stopped, reason: null }), false);
+  assert.equal(bad({ ...stalled, code: 'TDMS_WRITE' }), false);
+  assert.equal(bad({ ...stalled, reason: null }), false);
+  assert.equal(bad({ ...writing, code: 'TDMS_WRITE' }), false);
+  assert.equal(bad({ ...writing, reason: 'stale reason' }), false);
+  assert.equal(bad(null), false);
+});
+
 console.log(`capture-status self-test: ${pass}/${pass} PASS`);

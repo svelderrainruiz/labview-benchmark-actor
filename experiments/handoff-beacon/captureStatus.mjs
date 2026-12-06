@@ -12,10 +12,15 @@
 //
 // LBA-REQ-116: a beacon may carry a `frameSource` object, the state of the recorder's frames: rewritten while
 // capturing when it changes (running, stalled, stopped by an exit) and kept in the stop/failed beacon written at Stop.
+//
+// LBA-REQ-128: a beacon may carry a `tdms` object, the state of the capture's TDMS writer: writing, stalled (frames
+// arrive but no TDMS frame has been committed for longer than stallThresholdMs) or stopped (with its code, such as
+// TDMS_LOW_SPACE, or TDMS_START when it could not start). Rewritten while capturing and kept in the stop/failed beacon.
 
 export const CAPTURE_STATUS_SCHEMA = 'labview-benchmark-actor/capture-status@1';
 export const CAPTURE_STATES = Object.freeze(['capturing', 'stopped', 'failed']);
 export const FRAME_SOURCE_STATES = Object.freeze(['running', 'stalled', 'stopped']);
+export const TDMS_STATES = Object.freeze(['writing', 'stalled', 'stopped']);
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v) => (v != null ? String(v) : null);
@@ -40,10 +45,27 @@ const withFrameSource = (status, opts) => (opts.frameSource && typeof opts.frame
   ? { ...status, frameSource: frameSourceStatus(opts.frameSource) }
   : status);
 
+/** LBA-REQ-128: the tdms object, with each field of the TDMS sink's status in its type (or null). */
+function tdmsStatus(t) {
+  return {
+    state: String(t.state),
+    code: str(t.code),
+    reason: str(t.reason),
+    framesWritten: num(t.framesWritten) != null ? t.framesWritten : 0,
+    lastFrameAt: str(t.lastFrameAt),
+    stallThresholdMs: num(t.stallThresholdMs),
+    updatedAt: str(t.updatedAt),
+  };
+}
+const withTdms = (status, opts) => (opts.tdms && typeof opts.tdms === 'object'
+  ? { ...status, tdms: tdmsStatus(opts.tdms) }
+  : status);
+const withParts = (status, opts) => withTdms(withFrameSource(status, opts), opts);
+
 /** Start beacon: written when a capture begins, so the agent knows one is in flight (and, with
- *  `opts.frameSource`, rewritten while it runs when its frame source changes). */
+ *  `opts.frameSource` or `opts.tdms`, rewritten while it runs when its frame source or TDMS writer changes). */
 export function buildCapturingStatus(opts = {}) {
-  return withFrameSource({
+  return withParts({
     schema: CAPTURE_STATUS_SCHEMA,
     state: 'capturing',
     runDir: opts.runDir != null ? String(opts.runDir) : null,
@@ -53,7 +75,7 @@ export function buildCapturingStatus(opts = {}) {
 
 /** Failure beacon: written when the capture stopped but assembly failed (so the agent never waits forever). */
 export function buildFailedStatus(opts = {}) {
-  return withFrameSource({
+  return withParts({
     schema: CAPTURE_STATUS_SCHEMA,
     state: 'failed',
     runDir: opts.runDir != null ? String(opts.runDir) : null,
@@ -67,7 +89,7 @@ export function buildFailedStatus(opts = {}) {
  * Stop beacon: the rich, machine-readable result of a completed capture.
  * @param {object} record an assembled launch-capture@1 record (frames[] with tMs + index, startMs, diskNames).
  * @param {Array<{ms:number, disks?:Array<{name:string,writeMBs?:number,readMBs?:number}>}>} resourceSamples raw samples.
- * @param {object} [opts] { runDir, startedAt, stoppedAt, writeThresholdMBs=1, writeMinSamples=3, frameSource }.
+ * @param {object} [opts] { runDir, startedAt, stoppedAt, writeThresholdMBs=1, writeMinSamples=3, frameSource, tdms }.
  * @returns {object} capture-status@1 (state:'stopped') with wroteToDisk + peak + perDisk.
  */
 export function buildCaptureStatus(record, resourceSamples, opts = {}) {
@@ -119,7 +141,7 @@ export function buildCaptureStatus(record, resourceSamples, opts = {}) {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([name, v]) => ({ name, peakWriteMBs: round3(v.peakWriteMBs), peakReadMBs: round3(v.peakReadMBs) }));
 
-  return withFrameSource({
+  return withParts({
     schema: CAPTURE_STATUS_SCHEMA,
     state: 'stopped',
     runDir: opts.runDir != null ? String(opts.runDir) : null,
@@ -166,6 +188,22 @@ export function validateCaptureStatus(status) {
     if (typeof fs.updatedAt !== 'string' || !Number.isFinite(Date.parse(fs.updatedAt))) errors.push('frameSource.updatedAt must be a valid time');
     if (fs.state !== 'running' && typeof fs.reason !== 'string') errors.push('a stalled or stopped frameSource needs a reason');
     if (fs.state === 'running' && fs.reason !== null) errors.push('a running frameSource must not have a reason');
+  }
+  if (s.tdms !== undefined) {
+    const t = s.tdms && typeof s.tdms === 'object' ? s.tdms : {};
+    if (!TDMS_STATES.includes(t.state)) errors.push(`tdms.state must be one of ${TDMS_STATES.join('|')}`);
+    for (const field of ['code', 'reason', 'framesWritten', 'lastFrameAt', 'stallThresholdMs', 'updatedAt']) {
+      if (!Object.hasOwn(t, field)) errors.push(`tdms.${field} is required`);
+    }
+    if (t.code !== null && typeof t.code !== 'string') errors.push('tdms.code must be a string or null');
+    if (t.reason !== null && typeof t.reason !== 'string') errors.push('tdms.reason must be a string or null');
+    if (!(Number.isInteger(t.framesWritten) && t.framesWritten >= 0)) errors.push('tdms.framesWritten must be a non-negative integer');
+    if (t.lastFrameAt !== null && (typeof t.lastFrameAt !== 'string' || !Number.isFinite(Date.parse(t.lastFrameAt)))) errors.push('tdms.lastFrameAt must be a valid time or null');
+    if (!(Number.isFinite(t.stallThresholdMs) && t.stallThresholdMs >= 0)) errors.push('tdms.stallThresholdMs must be a non-negative number');
+    if (typeof t.updatedAt !== 'string' || !Number.isFinite(Date.parse(t.updatedAt))) errors.push('tdms.updatedAt must be a valid time');
+    if (t.state === 'stopped' && (typeof t.code !== 'string' || typeof t.reason !== 'string')) errors.push('a stopped tdms needs a code and a reason');
+    if (t.state === 'stalled' && (t.code !== null || typeof t.reason !== 'string')) errors.push('a stalled tdms needs a reason and no code');
+    if (t.state === 'writing' && (t.code !== null || t.reason !== null)) errors.push('a writing tdms must not have a code or a reason');
   }
   return { ok: errors.length === 0, errors };
 }
