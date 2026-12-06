@@ -704,6 +704,8 @@ export async function runLocalModelLoop(config: LoopConfig, deps: LoopDeps = def
   const setState = (state: ActiveCaptureState, stoppedAt?: string): void =>
     writeActiveCaptureSession(dir, buildActiveCaptureSession({ runId, workload: 'desktop-capture', state, plane: plan.meta.plane, source: plan.meta.source, startedAt, stoppedAt }));
   const writeStatus = (value: unknown): void => writeFileSync(path.join(dir, 'capture-status.json'), `${JSON.stringify(value, null, 2)}\n`);
+  // The loop's ffmpeg writes frame files only, with no frame source watch or TDMS series, so its beacons carry neither
+  // a frameSource (LBA-REQ-116) nor a tdms object (LBA-REQ-128).
   writeStatus(status.buildCapturingStatus({ runDir: dir, startedAt }));
   setState('capturing');
   log(`capture started: ${dir} (${plan.meta.source} at ${config.fps} fps + CPU/RAM/disk + GPU)`);

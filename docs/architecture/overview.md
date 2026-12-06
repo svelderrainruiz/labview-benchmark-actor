@@ -133,7 +133,7 @@ multi-VM / Codespace topology.
   bridge is secret-safe (ADR-0032); proven live — the agent detected a real
   `password:` prompt (exit 42) and handed off without answering.
 
-### 3.3 Actor / run-result view — addresses LBA-REQ-003, LBA-REQ-009, LBA-REQ-107, LBA-REQ-108, LBA-REQ-109, LBA-REQ-110, LBA-REQ-111, LBA-REQ-112, LBA-REQ-116, LBA-REQ-117
+### 3.3 Actor / run-result view — addresses LBA-REQ-003, LBA-REQ-009, LBA-REQ-107, LBA-REQ-108, LBA-REQ-109, LBA-REQ-110, LBA-REQ-111, LBA-REQ-112, LBA-REQ-116, LBA-REQ-117, LBA-REQ-122, LBA-REQ-123, LBA-REQ-124, LBA-REQ-125, LBA-REQ-126, LBA-REQ-127, LBA-REQ-128
 - The agentic actor drives a run and emits a **schema-versioned run result**:
   an ordered metric time-series and an ordered set of captured pictures, all on
   one run clock. This schema is the contract between actor and viewer.
@@ -181,6 +181,17 @@ multi-VM / Codespace topology.
   frames, `lastFrameAt`, reason, exit), rewritten at a tick only when it changed, never once per frame. The
   recorder is not restarted; Stop assembles the frames it sent. The GNOME Shell recorder's frames are only
   seen at Stop, so on Wayland only its exit is reported (LBA-REQ-116).
+- TDMS that stops or stalls is in `capture-status.json` too, as an optional `tdms` object (state `writing`,
+  `stalled` or `stopped`, the stop code, the reason, the frames written and the capture time of the last one).
+  The sink passes the code it stopped with to the extension, which rewrites the capturing beacon at once.
+  Frames TDMS could take but does not hand over while none has been committed for more than 20 s
+  (`TDMS_STALL_MS`) mark it stalled, with an Output line, and its next commit marks it writing again. The
+  ring tells the sink of each frame as it arrives, before its PNG is written, so a PNG write that never
+  completes cannot hide a stall. Every capturing beacon, the frame-source rewrites included, reads TDMS as it
+  is when written, in the same ordered write chain; a rewrite still queued or loading the builder when Stop
+  starts is dropped, and no stall or writing-again line is told once Stop starts. The stop beacon reads TDMS
+  after it finished, with the counts and last capture time reconciled with any recovered series, so it
+  matches `tdms.json` (LBA-REQ-128).
 - Each frame is timed when ffmpeg grabbed it from the screen, not when its PNG reached the extension, which
   is 0.35 to 0.9 s later at a 12 fps maximum. When its metadata filter has the `direct` option (ffmpeg 4.3 and
   later), ffmpeg runs in the run folder and lists each frame's wall-clock grab time in
@@ -190,6 +201,21 @@ multi-VM / Codespace topology.
   clock or too old) times that frame and every later one by its arrival, so one capture never mixes the two
   clocks. `capture-meta.json` and `capture.json` record `frameClock` (`recorder`, `arrival` with the reason, or
   `recording` on GNOME Wayland). The stall watch still counts arrivals (LBA-REQ-117).
+- The optional DETT-assisted mode is a separate, Windows-only workload capture. LabVIEW must first be ready so
+  DETT can connect to its exact VI Server instance; DETT then starts before the workload/capture interval and
+  stops after it. The trace therefore does not measure cold LabVIEW startup. The mode reads the VI Server port
+  from the target installation's `LabVIEW.ini` before launch, proves process ownership afterwards, reads back
+  the profile before Start, and saves one fixed-name `.det`/`.txt` pair under `NITraces` without overwrite. Its profile and process
+  safeguards are Proposed in ADR-0098; the live DETT 26.3 UIA identifiers still need read-only inspection.
+- With `labviewBenchmarkActor.ioTrace` also on, NI I/O Trace records the same workload interval (ADR-0099). A
+  source-only helper VI calls only NI's I/O Trace VIs; the LabVIEW CLI `RunVI` operation runs it in the
+  proven LabVIEW. Start Tracing logs to `iotrace.nitrace` with a begin marker before the interval, and an end
+  marker, Stop Tracing and Close IO Trace follow it. `iotrace.csv` is exported from the reopened capture through
+  UI Automation. The runner refuses an existing I/O Trace instance, another LabVIEW process or unexpected
+  capture options, which it reads but never writes. Before either launch, including export, it also requires
+  this run's explicit safe-start confirmation from the operator or separately authorized setup executor
+  (LBA-REQ-127, ADR-0099); it never launches to discover whether startup preferences are safe. Unexpected
+  launch-time capture is reported as a failure, not as recording prevented by a later refusal.
 
 ### 3.4 Viewer view — addresses LBA-REQ-004, LBA-REQ-005
 - A single **selected-time** value is the source of truth. The draggable
@@ -501,6 +527,8 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0095](adr/ADR-0095-correlated-capture-local-clips.md) | Correlate GPU samples, agent cues and clips on the capture's time base; clips stay local | LINUX |
 | [ADR-0096](adr/ADR-0096-windows-sandbox-review-station.md) | Offline Windows Sandbox as the release review station | WIN |
 | [ADR-0097](adr/ADR-0097-diadem-reviewer-station-entry.md) | Reach the DIAdem Reviewer Station from LBA 3.0.0 for DIAdem license holders | WIN |
+| [ADR-0098](adr/ADR-0098-dett-workload-tracing.md) | Optional DETT tracing of an instrumented LabVIEW workload | WIN |
+| [ADR-0099](adr/ADR-0099-ni-io-trace-beside-dett.md) | Record an NI I/O Trace capture beside the DETT trace | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |

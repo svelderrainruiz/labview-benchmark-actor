@@ -3242,7 +3242,7 @@ check('handoff-capture-status', () => {
   assert(status.state === 'stopped' && status.peak.writeMBs === 11.4 && status.peak.disk === '0 C:', 'the beacon captures the peak write throughput + disk');
   assert(status.peak.frameIndex === 3, `the beacon points at the peak-write frame (got ${status.peak.frameIndex})`);
   assert(status.wroteToDisk === false, 'wroteToDisk stays false below the >=3-sample threshold (only one write sample)');
-  return { schema: status.schema, peakWriteMBs: status.peak.writeMBs, peakFrameIndex: status.peak.frameIndex, selftest: 'capture-status 7/7' };
+  return { schema: status.schema, peakWriteMBs: status.peak.writeMBs, peakFrameIndex: status.peak.frameIndex, selftest: 'capture-status 8/8' };
 });
 
 // LBA-REQ-056 / ADR-0036: the agent->human REQUEST beacon -- the OTHER direction of the Handoff Beacon Protocol.

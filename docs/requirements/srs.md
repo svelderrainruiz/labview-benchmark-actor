@@ -158,6 +158,13 @@ progressively.
 | LBA-REQ-119 | The extension shall offer **Open Capture in DIAdem Reviewer Station** for the latest or a picked capture, which converts the capture with the pinned station into `labviewBenchmarkActor.drsStationRoot` and opens it in DIAdem VIEW, writing nothing inside the capture's run folder. | A license holder reviews a capture's frames, curves and traces on one time base in DIAdem, and DRS ADR-0016 lets data flow only from LBA's files to the station's root (ADR-0097; ecosystem SYS-REQ-074, D13). | The command runs the pinned station's entry command with the run folder and the station root and reads back only its exit code and one line of cause; an empty or relative `drsStationRoot`, and one equal to or inside any run folder, is refused before the station runs, as DRS-REQ-014 refuses it; every file of the run folder keeps its name, size and SHA-256 and none is added; a refusal or a station failure gives a one-line cause and a fix hint in a warning and in the Output channel; no capture byte is sent over the network. | Test (T-119) |
 | LBA-REQ-120 | The extension shall offer **Review Ecosystem Requirements in DIAdem**, which opens a requirements snapshot in the station's Ecosystem Review: the file named by `labviewBenchmarkActor.requirementsSnapshot` when it is set, else the latest ecosystem release asset `ecosystem-requirements.json` whose SHA-256 matches that release's `SHA256SUMS`. | G25 asks that a reviewer can see each ecosystem repository's requirements status and API confidence level; the ecosystem's CI builds a snapshot for each release and the concentrator builds a local one on the operator's laptop, and the station only shows it (ADR-0097; ecosystem SYS-REQ-067, SYS-REQ-070; DRS ADR-0018). | A set setting is read as a local file and nothing is downloaded; otherwise the asset of the latest release of github.com/svelderrainruiz/ecosystem is downloaded without credentials into the extension's global storage and used only when its SHA-256 matches its `SHA256SUMS` line; a mismatch, a missing asset, an unreadable file or a `schema` other than `ecosystem-requirements@1` is refused with a one-line cause before the station runs; the snapshot reaches the station unchanged, and every confidence is shown with its label (`heuristic` below L4). | Test (T-120) |
 | LBA-REQ-121 | The extension shall carry one pinned DIAdem Reviewer Station release named by version and SHA-256 in `drs-pin.json` and refuse to run a station whose bytes do not match. | One install gives a license holder the station at a version tested with that LBA, while DRS keeps its own repository and releases (ADR-0097; ecosystem SYS-REQ-073, D14; DRS ADR-0016). | The VSIX holds the pinned DRS release archive, byte for byte as the DRS release published it, and `drs-pin.json` with the DRS repository, version, archive name and SHA-256; before each run the extension checks the archive against the pin and the station files it runs against the archive, and a changed byte is refused with a one-line cause; the VSIX holds no NI binary, help file, manual or licensed example. | Test (T-121) |
+| LBA-REQ-122 | On a supported Windows host with `labviewBenchmarkActor.dettTrace` enabled, the extension shall record the workload interval of an opted-in LabVIEW run with DETT and save one `.det` trace and its `.txt` export under the run folder's `NITraces` directory. | NI documents DETT through its UI, not a supported automation API; a bounded, local trace pair lets DRS correlate DETT events with the same run without claiming that the trace measures LabVIEW cold-start time (ADR-0098; DRS ADR-0014). | LabVIEW is ready and its VI Server endpoint belongs to the process LBA launched before DETT connects; DETT is tracing before the workload/capture interval starts and stops after it ends; DETT-only `NITraces` contains exactly newly written `dett.det` and `dett.txt`, absolute-time, tab-delimited, with DRS-required columns; when `ioTrace` is also enabled, the directory additionally contains the two I/O Trace files required by LBA-REQ-126; metadata records the trace interval and whether it is complete, partial, overflowed or failed; DRS accepts the run folder (DRS-REQ-009). The preceding LabVIEW process startup is explicitly outside this trace interval. | Test (T-122) |
+| LBA-REQ-123 | Before starting a DETT trace, the extension shall configure and read back the approved capture profile and export options. | DETT defaults include event types beyond the requested set and retain only 100,000 events by default, discarding the oldest; an unverified profile can omit required events or silently lose the beginning of a trace (ADR-0098; DRS ADR-0014). | The proposed profile selects Errors (Show all), Memory Allocations (threshold 1,000 bytes), Queues and Notifiers, Reference Leaks, User-Defined Trace Events and VI Execution; deselects Event Structures and User Events; sets VIs to Show all; sets Maximum Events to 1,000,000 with When Exceed Limit = Stop Tracing and logging off; and sets Absolute time and Tab delimiter. DETT is not started if any setting cannot be read back. Ecosystem discussion #25 D16 approved this profile for implementation; a live trace needs its own authorization. | Test (T-123) |
+| LBA-REQ-124 | The extension shall refuse DETT tracing unless it can prove that the configured LabVIEW VI Server and DETT processes belong to this run and that the Windows session can be safely driven. | A port probe alone can reach another LabVIEW instance; UI automation of an unknown process or locked desktop is unsafe, and installed NI versions may use different VI Server ports (ADR-0098). | The runner reads the launched LabVIEW version's `LabVIEW.ini` for its VI Server port, requires the port to have been unused before launch and to be owned by the launched LabVIEW PID afterwards, and selects the exact instance in DETT rather than assuming auto-selection. It refuses an already-running DETT, unsupported DETT version, disabled or inaccessible VI Server, missing instance, locked/non-interactive session or unknown dialog with a distinct exit code and one cause line. It uses UI Automation control patterns only; it sends no synthetic keystrokes or mouse input and never stops processes it did not start or saves/discards LabVIEW files. | Test (T-124) |
+| LBA-REQ-125 | The extension shall run an agent-supplied workload command inside a DETT-assisted capture and preserve the DETT pair, and the NI I/O Trace capture and export when enabled, when that command fails or times out. | An agent must receive the workload result separately from trace completeness, while partial trace evidence remains available for diagnosis without exposing run paths or trace contents over MCP (ADR-0098; ADR-0099; LBA-REQ-055). | The command is an argument vector with no shell and a finite timeout; normal exit, timeout and thrown failure all reach DETT Stop, Save and Export and, with I/O Trace enabled, its end marker, Stop Tracing, Close IO Trace and CSV export, followed by cleanup of processes started by the runner. `capture-status.json` records the workload exit/timeout/error separately from each trace's state (`complete`, `overflowed` for DETT, `partial` or `failed` with cause); MCP returns status and counts only, never paths, VI names or trace contents. | Test (T-125) |
+| LBA-REQ-126 | On a supported Windows host with `labviewBenchmarkActor.ioTrace` and `labviewBenchmarkActor.dettTrace` enabled, the extension shall record NI I/O Trace over the same workload interval as DETT and save one `.nitrace` capture and its `.csv` export under the run folder's `NITraces` directory. | DRS ADR-0014 expects the I/O Trace capture beside the DETT pair in the same session. NI documents LabVIEW VIs that launch I/O Trace, log to a file, log a message, stop and close it, and documents export only in its UI; file logging keeps every call, unlike the 1,000-call capture window (ADR-0099). | The runner calls only NI's I/O Trace VIs, from a source-only helper VI that LabVIEW CLI `RunVI` runs in the LabVIEW process proven by LBA-REQ-124. Start Tracing (Capture to File, mode `create`) writes `iotrace.nitrace` and a begin marker before the workload/capture interval starts; an end marker, Stop Tracing and Close IO Trace follow its end. `iotrace.csv` is exported from the reopened `.nitrace` through File » Export (Comma Delimited). `NITraces` then holds exactly `dett.det`, `dett.txt`, `iotrace.nitrace` and `iotrace.csv`. The status is `complete` only when every helper call succeeded and both markers appear in the export. DRS accepts the run folder (DRS-REQ-009). | Test (T-126) |
+| LBA-REQ-127 | The extension shall refuse any NI I/O Trace launch without a run-scoped safe-start confirmation, and refuse recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read back as required. | NI allows one I/O Trace instance, and Launch IO Trace has no capture-off input: saved startup preferences can record or log before a post-launch check. I/O Trace records the NI API calls of other applications and slows the whole system; a pause-and-dialog error action would block an unattended run, Large buffer mode records up to 64 KB per buffer, and a split log adds a second `.nitrace` that DRS-REQ-009 refuses (ADR-0099). | Before each launch, including export, require confirmation from the operator or separately authorized setup executor that capture on launch and Log to File were verified off for this account/installation, I/O Trace was closed and preferences have not changed; it is valid only for this run. Before Start Tracing, read back without changing all five required options and cancel Options. An unexpected active capture or startup mismatch invalidates confirmation, stops/closes only the owned instance and reports failure with possible launch-time capture, not a prevented-capture claim. Each refusal has a distinct exit code and one cause line. The runner never prepares or writes I/O Trace preferences, deletes a previous destination's files, or stops a foreign process. `capture-status.json` marks the run `ioTraceActive`, so its timings are not taken for untraced ones. | Test (T-127) |
+| LBA-REQ-128 | The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written. | A TDMS stop was only named in a warning and the Output channel, and its code reached only `tdms.json` at Stop. A live capture showed TDMS commits stalling while frames continued, with no stop event, so `capture-status.json` still read as a healthy capture to an agent polling it (#182). | `capture-status.json` gets an optional `tdms` object in the capturing beacons and the final `stopped` or `failed` beacon, with `state` (`writing`, `stalled` or `stopped`), `code` (the stop code, such as `TDMS_LOW_SPACE`, or `TDMS_START` when the sink could not start; null otherwise), `reason`, `framesWritten`, `lastFrameAt`, `stallThresholdMs` and `updatedAt`; a stop rewrites the capturing beacon at once with its code; frames that TDMS could take but does not hand over, while no TDMS frame has been committed for longer than `stallThresholdMs` (20 s, `TDMS_STALL_MS`), mark it `stalled` once, with an Output line and a rewrite, and its next commit marks it `writing` again; frames are seen as they arrive, so a PNG write that never completes does not hide a stall, and a frame the ring defers is not awaited as an offer; the first frame of each second of a stream to arrive is awaited with its arrival until it or a later frame of that second is offered or its second is taken, and a frame of a second already taken is not; the stall is measured from the oldest awaited frame's arrival or the last commit, whichever is later, and the wait ends only when none is awaited or in flight and none was skipped or deferred since the last commit; the ring's capacity bounds the frames awaited; every capturing rewrite reads TDMS as it is then, none is written once Stop starts and no stall or writing-again line is told then; the stop beacon's `framesWritten` and `lastFrameAt` (the capture time of the last frame) match `tdms.json`, recovered frames included; the schema id does not change and a capture without TDMS has no `tdms`. | Test (T-128) |
 
 ---
 
@@ -4449,6 +4456,238 @@ progressively.
   release, the packaged VSIX's file list is inspected for the archive, `drs-pin.json` and the absence of NI
   content.
 
+### LBA-REQ-122: DETT records the workload interval of an opted-in LabVIEW run
+
+- Status: Proposed
+- Area: Capture / trace recording (ADR-0098; DRS ADR-0014)
+- Statement: On a supported Windows host with `labviewBenchmarkActor.dettTrace` enabled, the extension shall
+  record the workload interval of an opted-in LabVIEW run with DETT and save one `.det` trace and its `.txt`
+  export under the run folder's `NITraces` directory.
+- Rationale: DETT has no documented automation API, and ADR-0014 requires traces to be paired, time-aligned,
+  kept with the run and accepted without silently overwriting evidence. DETT cannot connect until the target's
+  VI Server is available, so this trace covers the workload interval after LabVIEW is ready, not cold startup.
+- Acceptance Criteria:
+  - LabVIEW's VI Server is available and owned by the launched LabVIEW process; DETT connects to its exact
+    application instance, starts tracing, and reports the active state before LBA starts the workload/capture
+    interval.
+  - The workload/capture interval ends before DETT stops. The host-clock trace start and stop are recorded in
+    capture metadata, and the trace interval encloses the workload interval.
+  - With `ioTrace` off, the newly created `NITraces` directory contains exactly `dett.det` and `dett.txt`.
+    With `ioTrace` also enabled, it additionally contains `iotrace.nitrace` and `iotrace.csv` (LBA-REQ-126).
+    An existing file is refused, never overwritten. The DETT export uses absolute time, Tab delimiter and
+    the DRS-required columns.
+  - DRS accepts the run folder under DRS-REQ-009. The trace is explicitly not evidence of LabVIEW cold-start
+    duration.
+- Verification: Planned (T-122). Host-free tests use a UIA driver stub and assert operation order, output names,
+  metadata timing and overwrite refusal. A laptop demonstration uses only an operator-approved real, safe run;
+  it records a verdict and counts only, with no paths, screenshots, trace contents or VI names.
+
+### LBA-REQ-123: DETT starts only with the approved profile
+
+- Status: Proposed
+- Area: Capture / trace recording (ADR-0098; DRS ADR-0014)
+- Statement: Before starting a DETT trace, the extension shall configure and read back the approved capture
+  profile and export options.
+- Rationale: DETT defaults include event types beyond the requested set and retain only 100,000 events by
+  default, discarding the oldest. Profile read-back and Stop Tracing on capacity prevent silent omissions.
+- Acceptance Criteria:
+  - The proposed profile selects Errors (Show all), Memory Allocations (threshold 1,000 bytes), Queues and
+    Notifiers, Reference Leaks, User-Defined Trace Events and VI Execution.
+  - Event Structures and User Events are deselected; VIs is set to Show all.
+  - Maximum Events is 1,000,000, When Exceed Limit is Stop Tracing, and logging is off.
+  - The General options are Absolute time and Tab delimiter.
+  - No trace starts unless every profile value reads back as required. Ecosystem discussion #25 D16 approved
+    this profile for implementation on 2026-12-06; a live trace needs its own authorization.
+- Verification: Planned (T-123). Replay a names-and-IDs-only UIA tree through a fake driver; assert every value,
+  default correction, read-back failure and fail-closed path. The live UI identifiers are not yet verified.
+
+### LBA-REQ-124: DETT automation proves process and desktop ownership
+
+- Status: Proposed
+- Area: Deployment / safety (ADR-0098)
+- Statement: The extension shall refuse DETT tracing unless it can prove that the configured LabVIEW VI Server
+  and DETT processes belong to this run and that the Windows session can be safely driven.
+- Rationale: A listening TCP port does not identify its LabVIEW owner, and UI automation must not control an
+  unrelated process or operate against an unknown dialog.
+- Acceptance Criteria:
+  - The runner reads the launched LabVIEW version's `LabVIEW.ini` for the VI Server port; it does not hard-code
+    3363. The port is unused before launch and is owned by the launched LabVIEW PID afterwards.
+  - The runner selects the exact application instance in DETT; it does not rely on automatic selection. It
+    refuses when the instance is absent after refresh and a bounded wait.
+  - It refuses an already-running DETT, an unsupported DETT version (initial support: 26.3), a disabled or
+    inaccessible VI Server, a locked or non-interactive session, or an unknown dialog. Each refusal has a
+    distinct exit code and one cause line.
+  - It uses UI Automation patterns only, never synthetic keystrokes or mouse input. It never stops a process
+    it did not start and never saves, discards or closes LabVIEW files.
+- Verification: Planned (T-124). Stub process, port-owner and desktop probes to test every refusal and the
+  admitted case; assert no process outside the run is stopped and no input is synthesized.
+
+### LBA-REQ-125: Workload failures retain trace evidence and status
+
+- Status: Proposed
+- Area: Capture / agentic infrastructure (ADR-0098; ADR-0099; LBA-REQ-055)
+- Statement: The extension shall run an agent-supplied workload command inside a DETT-assisted capture and
+  preserve the DETT pair, and the NI I/O Trace capture and export when enabled, when that command fails or
+  times out.
+- Rationale: Agents need a bounded, repeatable way to exercise a LabVIEW workload while preserving partial trace
+  evidence and receiving the workload and trace outcomes independently.
+- Acceptance Criteria:
+  - The command is an argument vector executed without a shell and has a finite timeout.
+  - A normal exit, timeout, thrown failure or runner error always attempts DETT Stop, Save and Export and, with
+    I/O Trace enabled, its end marker, Stop Tracing, Close IO Trace and CSV export, before cleanup. A cleanup,
+    save or export failure is reported and never presented as success.
+  - `capture-status.json` carries the workload outcome (exit code, timeout or error) separately from each
+    trace's outcome (`complete`, `overflowed` for DETT, `partial` or `failed` with cause).
+  - MCP returns only status and counts. It returns no run paths, VI names or trace contents; trace files stay
+    under the run folder.
+- Verification: Planned (T-125). Inject normal, non-zero, timed-out and throwing workloads, plus DETT
+  Stop/Save/Export and I/O Trace stop/close/export failures; assert the cleanup order, output files when
+  possible, truthful statuses per trace and pathless MCP responses.
+
+### LBA-REQ-126: NI I/O Trace records the same workload interval beside DETT
+
+- Status: Proposed
+- Area: Capture / trace recording (ADR-0099; DRS ADR-0014)
+- Statement: On a supported Windows host with `labviewBenchmarkActor.ioTrace` and
+  `labviewBenchmarkActor.dettTrace` enabled, the extension shall record NI I/O Trace over the same workload
+  interval as DETT and save one `.nitrace` capture and its `.csv` export under the run folder's `NITraces`
+  directory.
+- Rationale: DRS ADR-0014 expects the I/O Trace capture beside the DETT pair, recorded in the same session.
+  NI documents the NI I/O Trace VIs (Launch IO Trace, Start Tracing, Log Message, Stop Tracing, Close IO
+  Trace) but no command line or COM interface, and documents export only in the I/O Trace UI. Start Tracing's
+  Capture to File keeps every call, while the capture window keeps 1,000 by default.
+- Acceptance Criteria:
+  - The runner calls only NI's I/O Trace VIs, from the source-only helper VI `LBA_IOTrace.vi`, which LabVIEW
+    CLI `RunVI` runs with `-LabVIEWPath` and `-PortNumber` of the LabVIEW process proven by LBA-REQ-124. Each
+    CLI call has a finite timeout, and the CLI log is written outside `NITraces`. No undocumented I/O Trace
+    interface is used, and the VSIX contains no NI VI.
+  - Start Tracing (Capture to File, file write mode `create`) writes `NITraces\iotrace.nitrace`, and Log
+    Message writes a begin marker, before the workload/capture interval starts. After it ends, an end marker,
+    Stop Tracing and Close IO Trace follow. The host-clock start and stop are recorded, and the I/O Trace
+    interval encloses the workload interval.
+  - LBA reopens `iotrace.nitrace` in I/O Trace (File » Open) and exports `NITraces\iotrace.csv` (File » Export,
+    Comma Delimited) through UI Automation patterns. `NITraces` then holds exactly `dett.det`, `dett.txt`,
+    `iotrace.nitrace` and `iotrace.csv`; an existing file is refused, never overwritten.
+  - The status is `complete` only when every helper call exited 0, the export exists, and both markers appear in
+    it; otherwise it is `partial` or `failed` with cause. LBA never reads the `.nitrace`.
+  - DRS accepts the run folder (DRS-REQ-009) and times the CSV calls (DRS-REQ-008).
+- Verification: Planned (T-126). Host-free tests use a fake CLI and UIA driver and assert the call order, marker
+  nonce, fixed names, create-mode refusal, CLI log location and status rules. A laptop demonstration uses only an
+  operator-approved real, safe run and records a verdict and counts. It must also confirm that the installed I/O
+  Trace's CSV export carries Log Message entries; if it does not, this requirement is revised before
+  implementation is accepted.
+
+### LBA-REQ-127: NI I/O Trace runs only on an exclusive instance with verified options
+
+- Status: Proposed
+- Area: Deployment / safety (ADR-0099; ADR-0098)
+- Statement: The extension shall refuse any NI I/O Trace launch without a run-scoped safe-start confirmation,
+  and refuse recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the
+  launched one runs, and the documented I/O Trace capture options read back as required.
+- Rationale: NI allows one I/O Trace instance, and Launch IO Trace launches it only when none runs, so a
+  running instance belongs to someone else. I/O Trace records the NI API calls of the machine's applications
+  and slows the application and the whole system. NI's pause-and-dialog error action would block an unattended
+  run, and Large buffer mode records up to 64 KB of each buffer. Capture on at launch would start before the
+  interval, and a split log continues in `*.000001.nitrace`, which DRS-REQ-009 refuses as a second `.nitrace`.
+  NI documents these options only in Tools » Options, changeable while capture is stopped, and Start Tracing has
+  no input for them. Launch IO Trace has no capture-off input, so a post-launch check cannot prevent recording
+  or writing to the previous logging destination during startup.
+- Acceptance Criteria:
+  - The runner refuses when an I/O Trace process exists before `launch` or a LabVIEW process other than the one
+    it launched is running.
+  - Before every launch, including the export relaunch, require confirmation from the operator or a separately
+    authorized setup executor that capture on launch and Log to File were verified off for the current Windows
+    account and installed I/O Trace, the application was closed, and preferences have not changed since.
+    Confirmation is scoped to this run, expires at its end and is not reusable for another run. Missing,
+    invalid or revoked confirmation refuses before the helper's launch call. A default setting is not evidence.
+    Preparation is separately authorized: opening an unprepared instance may itself capture. The runner never
+    launches to obtain confirmation or writes preferences to prepare the application.
+  - After Launch IO Trace and before Start Tracing, the runner reads back, without changing them: Start I/O
+    Trace with capture on = off; Action to Take on API Error = Continue capturing and ignore error; Buffer Limit
+    Per Parameter = Small buffer; Log to File = off; Split Contents Across Multiple Files = off. It cancels the
+    Options dialog. A mismatch refuses the run and names the option.
+  - If capture is unexpectedly active after launch, do not open Options while it is active. Unexpected capture
+    or a startup-option mismatch invalidates confirmation; stop/close only the owned instance, do not retry
+    automatically, and report failure with possible launch-time capture. Do not claim the refusal prevented
+    recording or remove files from a previous logging destination.
+  - Each refusal (missing/invalid confirmation, existing I/O Trace, other LabVIEW process, unexpected capture,
+    option mismatch, failed or timed-out CLI call) has a distinct exit code and one cause line. LBA-REQ-124's
+    desktop, dialog and no-synthetic-input rules apply.
+  - The runner never writes I/O Trace options and never stops an I/O Trace or LabVIEW process it did not start.
+  - `capture-status.json` marks the run `ioTraceActive: true`, so its timings are not taken for untraced ones.
+- Verification: Planned (T-127). Stub run-scoped confirmation, the process list, CLI results and an Options UIA
+  tree, including a launch that would immediately capture/log. Assert missing or stale confirmation prevents
+  both initial and export launches, and unexpected capture is reported truthfully with owned-instance cleanup
+  and no automatic retry. Assert each refusal, no option write, no previous log removal, no foreign process
+  stopped and the `ioTraceActive` flag. The live I/O Trace UIA identifiers are not yet verified.
+
+### LBA-REQ-128: A capture's TDMS writer that stops or stalls is in capture-status.json
+
+- Status: Proven
+- Area: Capture / agentic infrastructure (capture lifecycle, `capture-status.json`)
+- Statement: The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written.
+- Rationale: TDMS is a copy for review and gives way to the PNG capture (LBA-REQ-110), so a TDMS stop
+  never stops the capture: it was named in one warning and an Output line, and its code reached only
+  `tdms.json` at Stop. An agent polling `capture-status.json` saw a healthy capture. A live capture showed
+  TDMS commits stalling while frames continued, with no stop event, so nothing at all said that TDMS had
+  stopped writing (svelderrainruiz/labview-benchmark-actor#182).
+- Acceptance Criteria:
+  - `capture-status.json` gets an optional `tdms` object, in the capturing beacons and in the final
+    `stopped` or `failed` beacon; the schema id (`capture-status@1`) and the top-level states do not
+    change. Its fields are `state` (`writing`, `stalled` or `stopped`), `code` (the code TDMS stopped
+    with, as in `tdms.json`, such as `TDMS_LOW_SPACE`, `TDMS_WRITE` or `TDMS_WORKER`; null unless
+    stopped), `reason` (why it stopped or stalled; null while writing), `framesWritten` (TDMS frames
+    committed), `lastFrameAt` (ISO capture time of the last frame committed, or null), `stallThresholdMs`
+    and `updatedAt` (when the status was read). A capture with TDMS off, or on Wayland, has no `tdms`.
+  - The capturing beacon gets `tdms` (`writing`, 0 frames) as soon as the TDMS sink is created. A sink
+    that cannot start is `stopped` with code `TDMS_START` and its error as the reason; its `updatedAt`, as
+    a running sink's, is when each beacon read it.
+  - When TDMS stops during the capture, the sink passes its code to the extension, the Output line reads
+    `TDMS: stopped (<code>): <reason>`, the warning is unchanged and the capturing beacon is rewritten
+    with `tdms` `stopped`, the code and the reason.
+  - TDMS is `stalled` when a frame it could take (the first of a new second of its stream) has waited for
+    a commit for longer than `stallThresholdMs`, and a later such frame is not handed to its worker (PNG
+    backlog, a busy worker or its RAM). Frames are seen as they arrive, before their PNG file is written,
+    so a PNG write that never completes does not hide a stall. The first frame of each second of a stream
+    to arrive is awaited, with its arrival time, until it or a later frame of that second is offered, or a
+    frame of that second is handed over; while the oldest awaited frame has waited for longer than the
+    threshold, each later frame that arrives counts as not handed over. A frame of a second TDMS has already
+    taken is not awaited: after a pause, the next such frame skipped for the backlog is no stall, and slow
+    PNG writes of such frames do not restart the wait of a frame awaited behind them. A frame the ring
+    defers because it is full is never offered, so it is not awaited: it counts as not handed over when it
+    arrives, and the frame handed over after a pause that follows it is no stall. Only frames the ring holds
+    to write are awaited, so the ring's capacity bounds them. A commit while a frame TDMS could take is
+    still awaited, or handed over and not answered, does not end the wait: the stall is measured from the
+    oldest awaited frame's arrival or from the last commit, whichever is later, not from the next frame to
+    arrive. The wait ends only when no frame is awaited or in flight and none was skipped or deferred since
+    the last commit. The
+    threshold is 20 s (`TDMS_STALL_MS`): 20 periods of TDMS's one
+    frame a second, twice the ten a frame source gets (LBA-REQ-116), since TDMS gives way on purpose and a
+    large frame takes a while to decode and write. A stall is told once, with the Output line `TDMS:
+    stalled: <reason>, after N frame(s)[, the last at <ISO time>]; the PNG capture goes on` and a rewrite
+    of the capturing beacon; the next commit marks it `writing` again with the Output line `TDMS: writing
+    again: N frame(s), the last at <ISO time>` and a rewrite. Frames that stop arriving are the frame
+    source's stall (LBA-REQ-116), not TDMS's. The streams share one status: a commit on any stream ends a
+    stall. Once Stop has started, neither is told: a commit then (a reply still on its way) still updates
+    the status the stop beacon reads.
+  - Every capturing beacon, including the frame-source rewrites of LBA-REQ-116, reads `tdms` when it is
+    written, through the one ordered write chain, so a beacon never holds an older TDMS status than the one
+    before it. No capturing beacon is written once Stop has started, or after a failed start: a rewrite
+    still queued, or waiting for the beacon builder, when Stop starts is dropped.
+  - The `stopped` or `failed` beacon reads `tdms` after the sink has finished, so it holds what
+    `tdms.json` holds: a stop at Stop (`TDMS_FINISH`, `TDMS_VERIFY`, `TDMS_SUMMARY`) is `stopped` with
+    its code, and a stall that lasted until Stop stays `stalled`. Its `framesWritten` and `lastFrameAt`
+    describe the series as Stop left them (`lastFrameAt` is `tdms.json` `lastCaptureMs`), so a frame
+    recovered from a journal after the worker died counts. The beacon of a start that failed has no
+    `tdms`, as it has no `frameSource`.
+  - The capture-status self-test validates `tdms`: a wrong state, count or time, a stop without a code or
+    reason, a stall with a code, or a code or reason while writing is refused.
+- Verification: `node test/capture-tdms.mjs` (the sink on a fake worker and clock, and the ring telling
+  frames as they arrive), `node test/extension-activation.mjs` (captures whose TDMS stops on a palette
+  frame, cannot start, stalls until Stop, stalls then writes again, commits during Stop, and stops just
+  before Stop), `node test/branch-coverage.mjs` and the capture-status self-test in the gate
+  `handoff-capture-status` (T-128).
+
 ## Traceability (requirement → architecture view / test)
 
 | Requirement | Architecture view | Test items |
@@ -4553,3 +4792,31 @@ progressively.
 | LBA-REQ-098 | Deployment / security / operation (signed autonomous actor protocol) | T-098 |
 | LBA-REQ-099 | Deployment / security / operation (persistent lbabus autonomous actor service) | T-099 |
 | LBA-REQ-100 | Coordination / security / operation (autonomous N>=3 controller decision) | T-100 |
+| LBA-REQ-101 | Agentic infrastructure (read-only active-capture MCP resources) | T-101 |
+| LBA-REQ-102 | Agentic infrastructure (standalone Windows desktop capture) | T-102 |
+| LBA-REQ-103 | Configuration management / assurance (Obsidian-ready wiki) | T-103 |
+| LBA-REQ-104 | Configuration management / assurance (fork wiki submissions verified as data) | T-104 |
+| LBA-REQ-105 | Agentic infrastructure (correlated capture of GPU samples, cues and clips) | T-105 |
+| LBA-REQ-106 | Agentic infrastructure (local-model loop) | T-106 |
+| LBA-REQ-107 | Actor / run-result (numeric frame order) | T-107 |
+| LBA-REQ-108 | Actor / run-result (configured capture storage) | T-108 |
+| LBA-REQ-109 | Actor / run-result (RAM capture ring) | T-109 |
+| LBA-REQ-110 | Actor / run-result (capture TDMS for Measurement Data Viewer) | T-110 |
+| LBA-REQ-111 | Actor / run-result (frame streams and headers) | T-111 |
+| LBA-REQ-112 | Actor / run-result (host-ingested frame rate) | T-112 |
+| LBA-REQ-113 | Agentic infrastructure (GPU memory and temperature) | T-113 |
+| LBA-REQ-114 | Agentic infrastructure (intentional correlator markers) | T-114 |
+| LBA-REQ-115 | Agentic infrastructure (marker list, removal and restore) | T-115 |
+| LBA-REQ-116 | Actor / run-result (frame-source stop/stall status) | T-116 |
+| LBA-REQ-117 | Actor / run-result (recorder frame-grab timing) | T-117 |
+| LBA-REQ-118 | DIAdem Reviewer Station entry (DIAdem detection) | T-118 |
+| LBA-REQ-119 | DIAdem Reviewer Station entry (open capture) | T-119 |
+| LBA-REQ-120 | DIAdem Reviewer Station entry (ecosystem requirements) | T-120 |
+| LBA-REQ-121 | DIAdem Reviewer Station entry (pinned station release) | T-121 |
+| LBA-REQ-122 | Actor / run-result (DETT workload interval) | T-122 |
+| LBA-REQ-123 | Actor / run-result (approved DETT profile) | T-123 |
+| LBA-REQ-124 | Actor / run-result (DETT process and desktop ownership) | T-124 |
+| LBA-REQ-125 | Actor / run-result (workload failure and trace preservation) | T-125 |
+| LBA-REQ-126 | Actor / run-result (NI I/O Trace beside DETT) | T-126 |
+| LBA-REQ-127 | Actor / run-result (NI I/O Trace instance, process and options) | T-127 |
+| LBA-REQ-128 | Actor / run-result (TDMS stop/stall status) | T-128 |

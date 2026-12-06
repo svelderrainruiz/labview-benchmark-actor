@@ -402,6 +402,11 @@ assert.deepEqual(stopped.diskNames, ['X']);
 assert.equal(validateCaptureStatus(null).ok, false);
 assert.equal(validateCaptureStatus({ schema: stopped.schema, state: 'stopped' }).ok, false);
 assert.equal(validateCaptureStatus({ schema: stopped.schema, state: 'failed', error: 1 }).ok, false);
+// LBA-REQ-128: a TDMS sink that could not start is a stopped tdms with TDMS_START; a stop without a code is refused.
+const tdmsStart = { state: 'stopped', code: 'TDMS_START', reason: 'no worker', framesWritten: 0, lastFrameAt: null, stallThresholdMs: 20000, updatedAt: '2026-01-01T00:00:00.000Z' };
+assert.equal(validateCaptureStatus(buildFailedStatus({ error: 'x', tdms: tdmsStart })).ok, true);
+assert.deepEqual(validateCaptureStatus(buildCapturingStatus({ tdms: { ...tdmsStart, code: null } })).errors, ['a stopped tdms needs a code and a reason']);
+assert.equal(buildCaptureStatus(null, null, { tdms: { ...tdmsStart, framesWritten: Number.NaN } }).tdms.framesWritten, 0);
 
 assert.equal(validateAgentRequest(buildAgentRequest()).ok, false);
 assert.equal(validateAgentRequest(null).ok, false);

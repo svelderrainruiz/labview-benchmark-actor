@@ -304,6 +304,12 @@ export interface CaptureRingOptions {
    */
   onFrameWritten?: (packet: CaptureShortPacket, bytes: Uint8Array, stream: CaptureStreamHeader) => void;
   /**
+   * LBA-REQ-128: called as each frame is taken, before its file is written (a frame deferred because the ring is
+   * full included), so a consumer sees frames arrive even while a write never completes; an exception thrown here is
+   * ignored.
+   */
+  onFrameArrived?: (packet: CaptureShortPacket) => void;
+  /**
    * LBA-SYS-REQ-005: called whenever backlogFraction may have changed, after bytes arrive from the recorder and after
    * a frame has reached the drive and left the ring; an exception thrown here is ignored.
    */
@@ -405,6 +411,7 @@ export class CaptureRing {
   private readonly metadataBudget: number;
   private readonly maxStreams: number;
   private readonly onFrameWritten?: (packet: CaptureShortPacket, bytes: Uint8Array, stream: CaptureStreamHeader) => void;
+  private readonly onFrameArrived?: (packet: CaptureShortPacket) => void;
   private readonly onBacklogChange?: () => void;
   private readonly frameTime?: (frameIndex: number, arrivalEpochMs: number) => number;
   private head = 0;
@@ -456,6 +463,7 @@ export class CaptureRing {
     this.metadataBudget = options.metadataBudget ?? captureMetadataBudget(capacityBytes);
     this.maxStreams = options.maxStreams ?? CAPTURE_MAX_STREAMS;
     this.onFrameWritten = options.onFrameWritten;
+    this.onFrameArrived = options.onFrameArrived;
     this.onBacklogChange = options.onBacklogChange;
     this.frameTime = options.frameTime;
   }
@@ -621,6 +629,11 @@ export class CaptureRing {
     this.frameStart = this.head;
     this.frameBytes = 0;
     this.dropping = false;
+    try {
+      this.onFrameArrived?.(packet);
+    } catch {
+      /* a consumer of arriving frames must never stop intake */
+    }
     this.settle();
     this.kick();
     const waiting = this.packetsWaiting();
