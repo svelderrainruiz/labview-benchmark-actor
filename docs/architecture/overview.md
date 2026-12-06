@@ -133,7 +133,7 @@ multi-VM / Codespace topology.
   bridge is secret-safe (ADR-0032); proven live — the agent detected a real
   `password:` prompt (exit 42) and handed off without answering.
 
-### 3.3 Actor / run-result view — addresses LBA-REQ-003, LBA-REQ-009, LBA-REQ-107, LBA-REQ-108, LBA-REQ-109, LBA-REQ-110, LBA-REQ-111, LBA-REQ-112, LBA-REQ-116, LBA-REQ-117
+### 3.3 Actor / run-result view — addresses LBA-REQ-003, LBA-REQ-009, LBA-REQ-107, LBA-REQ-108, LBA-REQ-109, LBA-REQ-110, LBA-REQ-111, LBA-REQ-112, LBA-REQ-116, LBA-REQ-117, LBA-REQ-122, LBA-REQ-123, LBA-REQ-124, LBA-REQ-125
 - The agentic actor drives a run and emits a **schema-versioned run result**:
   an ordered metric time-series and an ordered set of captured pictures, all on
   one run clock. This schema is the contract between actor and viewer.
@@ -190,6 +190,12 @@ multi-VM / Codespace topology.
   clock or too old) times that frame and every later one by its arrival, so one capture never mixes the two
   clocks. `capture-meta.json` and `capture.json` record `frameClock` (`recorder`, `arrival` with the reason, or
   `recording` on GNOME Wayland). The stall watch still counts arrivals (LBA-REQ-117).
+- The optional DETT-assisted mode is a separate, Windows-only workload capture. LabVIEW must first be ready so
+  DETT can connect to its exact VI Server instance; DETT then starts before the workload/capture interval and
+  stops after it. The trace therefore does not measure cold LabVIEW startup. The mode reads the VI Server port
+  from the launched version's `LabVIEW.ini`, proves process ownership, reads back the profile before Start,
+  and saves one fixed-name `.det`/`.txt` pair under `NITraces` without overwrite. Its profile and process
+  safeguards are Proposed in ADR-0098; the live DETT 26.3 UIA identifiers still need read-only inspection.
 
 ### 3.4 Viewer view — addresses LBA-REQ-004, LBA-REQ-005
 - A single **selected-time** value is the source of truth. The draggable
@@ -501,6 +507,7 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0095](adr/ADR-0095-correlated-capture-local-clips.md) | Correlate GPU samples, agent cues and clips on the capture's time base; clips stay local | LINUX |
 | [ADR-0096](adr/ADR-0096-windows-sandbox-review-station.md) | Offline Windows Sandbox as the release review station | WIN |
 | [ADR-0097](adr/ADR-0097-diadem-reviewer-station-entry.md) | Reach the DIAdem Reviewer Station from LBA 3.0.0 for DIAdem license holders | WIN |
+| [ADR-0098](adr/ADR-0098-dett-workload-tracing.md) | Optional DETT tracing of an instrumented LabVIEW workload | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |

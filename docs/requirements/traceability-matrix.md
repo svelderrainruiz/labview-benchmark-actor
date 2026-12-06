@@ -128,5 +128,9 @@
 | LBA-REQ-119 | A capture opens in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-119 | 2 |
 | LBA-REQ-120 | The ecosystem's requirements open in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-120 | 2 |
 | LBA-REQ-121 | One pinned DIAdem Reviewer Station release is checked before each run | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-121 | 2 |
+| LBA-REQ-122 | DETT records the workload interval of an opted-in LabVIEW run | Planned | §3.3 Actor / run-result | ADR-0098 | T-122 | 4 |
+| LBA-REQ-123 | DETT starts only with the approved profile | Planned | §3.3 Actor / run-result | ADR-0098 | T-123 | 3 |
+| LBA-REQ-124 | DETT automation proves process and desktop ownership | Planned | §3.3 Actor / run-result | ADR-0098 | T-124 | 3 |
+| LBA-REQ-125 | Workload failures retain trace evidence and status | Planned | §3.3 Actor / run-result | ADR-0098 | T-125 | 3 |
 
-_Generated for 121 requirements._
+_Generated for 125 requirements._

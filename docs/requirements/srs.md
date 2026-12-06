@@ -158,6 +158,10 @@ progressively.
 | LBA-REQ-119 | The extension shall offer **Open Capture in DIAdem Reviewer Station** for the latest or a picked capture, which converts the capture with the pinned station into `labviewBenchmarkActor.drsStationRoot` and opens it in DIAdem VIEW, writing nothing inside the capture's run folder. | A license holder reviews a capture's frames, curves and traces on one time base in DIAdem, and DRS ADR-0016 lets data flow only from LBA's files to the station's root (ADR-0097; ecosystem SYS-REQ-074, D13). | The command runs the pinned station's entry command with the run folder and the station root and reads back only its exit code and one line of cause; an empty or relative `drsStationRoot`, and one equal to or inside any run folder, is refused before the station runs, as DRS-REQ-014 refuses it; every file of the run folder keeps its name, size and SHA-256 and none is added; a refusal or a station failure gives a one-line cause and a fix hint in a warning and in the Output channel; no capture byte is sent over the network. | Test (T-119) |
 | LBA-REQ-120 | The extension shall offer **Review Ecosystem Requirements in DIAdem**, which opens a requirements snapshot in the station's Ecosystem Review: the file named by `labviewBenchmarkActor.requirementsSnapshot` when it is set, else the latest ecosystem release asset `ecosystem-requirements.json` whose SHA-256 matches that release's `SHA256SUMS`. | G25 asks that a reviewer can see each ecosystem repository's requirements status and API confidence level; the ecosystem's CI builds a snapshot for each release and the concentrator builds a local one on the operator's laptop, and the station only shows it (ADR-0097; ecosystem SYS-REQ-067, SYS-REQ-070; DRS ADR-0018). | A set setting is read as a local file and nothing is downloaded; otherwise the asset of the latest release of github.com/svelderrainruiz/ecosystem is downloaded without credentials into the extension's global storage and used only when its SHA-256 matches its `SHA256SUMS` line; a mismatch, a missing asset, an unreadable file or a `schema` other than `ecosystem-requirements@1` is refused with a one-line cause before the station runs; the snapshot reaches the station unchanged, and every confidence is shown with its label (`heuristic` below L4). | Test (T-120) |
 | LBA-REQ-121 | The extension shall carry one pinned DIAdem Reviewer Station release named by version and SHA-256 in `drs-pin.json` and refuse to run a station whose bytes do not match. | One install gives a license holder the station at a version tested with that LBA, while DRS keeps its own repository and releases (ADR-0097; ecosystem SYS-REQ-073, D14; DRS ADR-0016). | The VSIX holds the pinned DRS release archive, byte for byte as the DRS release published it, and `drs-pin.json` with the DRS repository, version, archive name and SHA-256; before each run the extension checks the archive against the pin and the station files it runs against the archive, and a changed byte is refused with a one-line cause; the VSIX holds no NI binary, help file, manual or licensed example. | Test (T-121) |
+| LBA-REQ-122 | On a supported Windows host with `labviewBenchmarkActor.dettTrace` enabled, the extension shall record the workload interval of an opted-in LabVIEW run with DETT and save one `.det` trace and its `.txt` export under the run folder's `NITraces` directory. | NI documents DETT through its UI, not a supported automation API; a bounded, local trace pair lets DRS correlate DETT events with the same run without claiming that the trace measures LabVIEW cold-start time (ADR-0098; DRS ADR-0014). | LabVIEW is ready and its VI Server endpoint belongs to the process LBA launched before DETT connects; DETT is tracing before the workload/capture interval starts and stops after it ends; `NITraces` contains exactly newly written `dett.det` and `dett.txt`, absolute-time, tab-delimited, with DRS-required columns; metadata records the trace interval and whether it is complete, partial, overflowed or failed; DRS accepts the run folder (DRS-REQ-009). The preceding LabVIEW process startup is explicitly outside this trace interval. | Test (T-122) |
+| LBA-REQ-123 | Before starting a DETT trace, the extension shall configure and read back the approved capture profile and export options. | DETT defaults include event types beyond the requested set and retain only 100,000 events by default, discarding the oldest; an unverified profile can omit required events or silently lose the beginning of a trace (ADR-0098; DRS ADR-0014). | The proposed profile selects Errors (Show all), Memory Allocations (threshold 1,000 bytes), Queues and Notifiers, Reference Leaks, User-Defined Trace Events and VI Execution; deselects Event Structures and User Events; sets VIs to Show all; sets Maximum Events to 1,000,000 with When Exceed Limit = Stop Tracing and logging off; and sets Absolute time and Tab delimiter. DETT is not started if any setting cannot be read back. The numeric profile is proposed pending ecosystem discussion #25 D16. | Test (T-123) |
+| LBA-REQ-124 | The extension shall refuse DETT tracing unless it can prove that the configured LabVIEW VI Server and DETT processes belong to this run and that the Windows session can be safely driven. | A port probe alone can reach another LabVIEW instance; UI automation of an unknown process or locked desktop is unsafe, and installed NI versions may use different VI Server ports (ADR-0098). | The runner reads the launched LabVIEW version's `LabVIEW.ini` for its VI Server port, requires the port to have been unused before launch and to be owned by the launched LabVIEW PID afterwards, and selects the exact instance in DETT rather than assuming auto-selection. It refuses an already-running DETT, unsupported DETT version, disabled or inaccessible VI Server, missing instance, locked/non-interactive session or unknown dialog with a distinct exit code and one cause line. It uses UI Automation control patterns only; it sends no synthetic keystrokes or mouse input and never stops processes it did not start or saves/discards LabVIEW files. | Test (T-124) |
+| LBA-REQ-125 | The extension shall run an agent-supplied workload command inside a DETT-assisted capture and preserve the trace pair when that command fails or times out. | An agent must receive the workload result separately from trace completeness, while partial trace evidence remains available for diagnosis without exposing run paths or trace contents over MCP (ADR-0098; LBA-REQ-055). | The command is an argument vector with no shell and a finite timeout; normal exit, timeout and thrown failure all reach DETT Stop, Save and Export, followed by cleanup of processes started by the runner. `capture-status.json` records the workload exit/timeout/error separately from trace state (`complete`, `overflowed`, `partial` or `failed` with cause); MCP returns status and counts only, never paths, VI names or trace contents. | Test (T-125) |
 
 ---
 
@@ -4449,6 +4453,89 @@ progressively.
   release, the packaged VSIX's file list is inspected for the archive, `drs-pin.json` and the absence of NI
   content.
 
+### LBA-REQ-122: DETT records the workload interval of an opted-in LabVIEW run
+
+- Status: Proposed
+- Area: Capture / trace recording (ADR-0098; DRS ADR-0014)
+- Statement: On a supported Windows host with `labviewBenchmarkActor.dettTrace` enabled, the extension shall
+  record the workload interval of an opted-in LabVIEW run with DETT and save one `.det` trace and its `.txt`
+  export under the run folder's `NITraces` directory.
+- Rationale: DETT has no documented automation API, and ADR-0014 requires traces to be paired, time-aligned,
+  kept with the run and accepted without silently overwriting evidence. DETT cannot connect until the target's
+  VI Server is available, so this trace covers the workload interval after LabVIEW is ready, not cold startup.
+- Acceptance Criteria:
+  - LabVIEW's VI Server is available and owned by the launched LabVIEW process; DETT connects to its exact
+    application instance, starts tracing, and reports the active state before LBA starts the workload/capture
+    interval.
+  - The workload/capture interval ends before DETT stops. The host-clock trace start and stop are recorded in
+    capture metadata, and the trace interval encloses the workload interval.
+  - The newly created `NITraces` directory contains exactly `dett.det` and `dett.txt`; an existing file is
+    refused, never overwritten. The export uses absolute time, Tab delimiter and the DRS-required columns.
+  - DRS accepts the run folder under DRS-REQ-009. The trace is explicitly not evidence of LabVIEW cold-start
+    duration.
+- Verification: Planned (T-122). Host-free tests use a UIA driver stub and assert operation order, output names,
+  metadata timing and overwrite refusal. A laptop demonstration uses only an operator-approved real, safe run;
+  it records a verdict and counts only, with no paths, screenshots, trace contents or VI names.
+
+### LBA-REQ-123: DETT starts only with the approved profile
+
+- Status: Proposed
+- Area: Capture / trace recording (ADR-0098; DRS ADR-0014)
+- Statement: Before starting a DETT trace, the extension shall configure and read back the approved capture
+  profile and export options.
+- Rationale: DETT defaults include event types beyond the requested set and retain only 100,000 events by
+  default, discarding the oldest. Profile read-back and Stop Tracing on capacity prevent silent omissions.
+- Acceptance Criteria:
+  - The proposed profile selects Errors (Show all), Memory Allocations (threshold 1,000 bytes), Queues and
+    Notifiers, Reference Leaks, User-Defined Trace Events and VI Execution.
+  - Event Structures and User Events are deselected; VIs is set to Show all.
+  - Maximum Events is 1,000,000, When Exceed Limit is Stop Tracing, and logging is off.
+  - The General options are Absolute time and Tab delimiter.
+  - No trace starts unless every profile value reads back as required. The numeric profile remains proposed
+    pending ecosystem discussion #25 D16.
+- Verification: Planned (T-123). Replay a names-and-IDs-only UIA tree through a fake driver; assert every value,
+  default correction, read-back failure and fail-closed path. The live UI identifiers are not yet verified.
+
+### LBA-REQ-124: DETT automation proves process and desktop ownership
+
+- Status: Proposed
+- Area: Deployment / safety (ADR-0098)
+- Statement: The extension shall refuse DETT tracing unless it can prove that the configured LabVIEW VI Server
+  and DETT processes belong to this run and that the Windows session can be safely driven.
+- Rationale: A listening TCP port does not identify its LabVIEW owner, and UI automation must not control an
+  unrelated process or operate against an unknown dialog.
+- Acceptance Criteria:
+  - The runner reads the launched LabVIEW version's `LabVIEW.ini` for the VI Server port; it does not hard-code
+    3363. The port is unused before launch and is owned by the launched LabVIEW PID afterwards.
+  - The runner selects the exact application instance in DETT; it does not rely on automatic selection. It
+    refuses when the instance is absent after refresh and a bounded wait.
+  - It refuses an already-running DETT, an unsupported DETT version (initial support: 26.3), a disabled or
+    inaccessible VI Server, a locked or non-interactive session, or an unknown dialog. Each refusal has a
+    distinct exit code and one cause line.
+  - It uses UI Automation patterns only, never synthetic keystrokes or mouse input. It never stops a process
+    it did not start and never saves, discards or closes LabVIEW files.
+- Verification: Planned (T-124). Stub process, port-owner and desktop probes to test every refusal and the
+  admitted case; assert no process outside the run is stopped and no input is synthesized.
+
+### LBA-REQ-125: Workload failures retain trace evidence and status
+
+- Status: Proposed
+- Area: Capture / agentic infrastructure (ADR-0098; LBA-REQ-055)
+- Statement: The extension shall run an agent-supplied workload command inside a DETT-assisted capture and
+  preserve the trace pair when that command fails or times out.
+- Rationale: Agents need a bounded, repeatable way to exercise a LabVIEW workload while preserving partial trace
+  evidence and receiving the workload and trace outcomes independently.
+- Acceptance Criteria:
+  - The command is an argument vector executed without a shell and has a finite timeout.
+  - A normal exit, timeout, thrown failure or runner error always attempts DETT Stop, Save and Export before
+    cleanup; a cleanup or save failure is reported and never presented as success.
+  - `capture-status.json` carries the workload outcome (exit code, timeout or error) separately from the trace
+    outcome (`complete`, `overflowed`, `partial` or `failed` with cause).
+  - MCP returns only status and counts. It returns no run paths, VI names or trace contents; trace files stay
+    under the run folder.
+- Verification: Planned (T-125). Inject normal, non-zero, timed-out and throwing workloads, plus Stop/Save/Export
+  failures; assert the cleanup order, output files when possible, truthful statuses and pathless MCP responses.
+
 ## Traceability (requirement → architecture view / test)
 
 | Requirement | Architecture view | Test items |
@@ -4553,3 +4640,28 @@ progressively.
 | LBA-REQ-098 | Deployment / security / operation (signed autonomous actor protocol) | T-098 |
 | LBA-REQ-099 | Deployment / security / operation (persistent lbabus autonomous actor service) | T-099 |
 | LBA-REQ-100 | Coordination / security / operation (autonomous N>=3 controller decision) | T-100 |
+| LBA-REQ-101 | Agentic infrastructure (read-only active-capture MCP resources) | T-101 |
+| LBA-REQ-102 | Agentic infrastructure (standalone Windows desktop capture) | T-102 |
+| LBA-REQ-103 | Configuration management / assurance (Obsidian-ready wiki) | T-103 |
+| LBA-REQ-104 | Configuration management / assurance (fork wiki submissions verified as data) | T-104 |
+| LBA-REQ-105 | Agentic infrastructure (correlated capture of GPU samples, cues and clips) | T-105 |
+| LBA-REQ-106 | Agentic infrastructure (local-model loop) | T-106 |
+| LBA-REQ-107 | Actor / run-result (numeric frame order) | T-107 |
+| LBA-REQ-108 | Actor / run-result (configured capture storage) | T-108 |
+| LBA-REQ-109 | Actor / run-result (RAM capture ring) | T-109 |
+| LBA-REQ-110 | Actor / run-result (capture TDMS for Measurement Data Viewer) | T-110 |
+| LBA-REQ-111 | Actor / run-result (frame streams and headers) | T-111 |
+| LBA-REQ-112 | Actor / run-result (host-ingested frame rate) | T-112 |
+| LBA-REQ-113 | Agentic infrastructure (GPU memory and temperature) | T-113 |
+| LBA-REQ-114 | Agentic infrastructure (intentional correlator markers) | T-114 |
+| LBA-REQ-115 | Agentic infrastructure (marker list, removal and restore) | T-115 |
+| LBA-REQ-116 | Actor / run-result (frame-source stop/stall status) | T-116 |
+| LBA-REQ-117 | Actor / run-result (recorder frame-grab timing) | T-117 |
+| LBA-REQ-118 | DIAdem Reviewer Station entry (DIAdem detection) | T-118 |
+| LBA-REQ-119 | DIAdem Reviewer Station entry (open capture) | T-119 |
+| LBA-REQ-120 | DIAdem Reviewer Station entry (ecosystem requirements) | T-120 |
+| LBA-REQ-121 | DIAdem Reviewer Station entry (pinned station release) | T-121 |
+| LBA-REQ-122 | Actor / run-result (DETT workload interval) | T-122 |
+| LBA-REQ-123 | Actor / run-result (approved DETT profile) | T-123 |
+| LBA-REQ-124 | Actor / run-result (DETT process and desktop ownership) | T-124 |
+| LBA-REQ-125 | Actor / run-result (workload failure and trace preservation) | T-125 |
