@@ -2953,6 +2953,44 @@ try {
     arrive(41, 401000);
     assert.equal(changes.length, 2, 'frames that arrive once Stop has started are not looked at');
   }
+  {
+    // LBA-REQ-128: a frame the ring deferred (full) is never offered, so it is not awaited as one: once the frames before
+    // it are written, a pause longer than the threshold does not stall TDMS when the next frame arrives and is handed
+    // over. Frames deferred while TDMS commits none still stall it.
+    const { state, factory } = fakeBackend();
+    const changes = [];
+    let clock = 0;
+    const runDir = freshDir();
+    mkdirSync(runDir);
+    const sink = new sinkMod.CaptureTdmsSink(runDir, { backend: factory, now: () => clock, onStateChange: (status) => changes.push(status) });
+    const frame = (frameIndex, ms, deferred) => ({ ...packet(ms), frameIndex, ...(deferred ? { deferred } : {}) });
+    const arrive = (frameIndex, ms, deferred) => {
+      clock = ms;
+      sink.arrived(frame(frameIndex, ms, deferred));
+    };
+    const offer = (frameIndex, ms, at = ms) => {
+      clock = at;
+      sink.offer(frame(frameIndex, ms), Buffer.alloc(1), H0);
+    };
+    const ok = (captureMs) => state.reply({ type: 'frame', captureMs, ok: true, bytes: 60, decodeMs: 0, writeMs: 0 });
+    arrive(1, 1000);
+    offer(1, 1000);
+    ok(1000);
+    // Frame 2, of a second TDMS already took, is still being written when frame 3 finds the ring full and is deferred.
+    arrive(2, 1500);
+    arrive(3, 2000, 'ring-full');
+    offer(2, 1500, 2100);
+    arrive(4, 25000);
+    offer(4, 25000, 25100);
+    ok(25000);
+    assert.deepEqual([changes, framePosts(state), sink.status().state], [[], [1000, 25000], 'writing'],
+      'a deferred frame is not awaited as an offer: the next frame after a pause, promptly handed over, is no stall');
+    for (let index = 5, ms = 26000; ms <= 46000; index += 1, ms += 1000) arrive(index, ms, 'ring-full');
+    assert.equal(changes.length, 0, 'frames deferred for no longer than the threshold are no stall');
+    arrive(26, 47000, 'ring-full');
+    assert.deepEqual(changes.map((change) => [change.state, change.framesWritten, change.updatedAt]), [['stalled', 2, new Date(47000).toISOString()]],
+      'frames the ring keeps deferring while TDMS commits none stall it');
+  }
   for (const [why, bytes, postError] of [
     // A copy that fails: here the bytes cannot be read, as a copy that finds no RAM throws from the same call.
     ['copying the PNG', { byteLength: 3, get length() { throw new RangeError('Array buffer allocation failed'); } }, null],

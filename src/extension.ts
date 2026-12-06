@@ -1601,8 +1601,8 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
           const message = error instanceof Error ? error.message : String(error);
           output.appendLine(`TDMS: could not start: ${message}`);
           void vscode.window.showWarningMessage(`TDMS could not start: ${message}. The PNG capture goes on.`);
-          const notStarted = tdmsStartFailureStatus(message);
-          frameSource.setTdms(() => notStarted);
+          // Built at each read, so its updatedAt is when the beacon read it, as the sink's status is.
+          frameSource.setTdms(() => tdmsStartFailureStatus(message));
         }
       }
       const tdmsSink = tdms;

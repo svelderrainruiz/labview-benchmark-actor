@@ -2504,8 +2504,14 @@ try {
       // A TDMS worker that cannot start leaves the PNG capture as it is.
       workerThrows = true;
       const warningsBeforeWorker = warnMessages.length;
-      const noWorker = await capture([png(9, 16), png(10, 16)]);
+      const noWorker = await capture([png(9, 16), png(10, 16)], { stop: false });
       workerThrows = false;
+      // LBA-REQ-128: its TDMS_START status is read as each beacon is written, as a running sink's is, so the stop beacon
+      // says when Stop read it, not when TDMS failed to start.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const afterStartFailure = Date.now();
+      writeFileSync(join(noWorker, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
       assert(warnMessages.slice(warningsBeforeWorker).includes('TDMS could not start: Worker initialization failure. The PNG capture goes on.'),
         `a worker that cannot start warns (got ${JSON.stringify(warnMessages.slice(warningsBeforeWorker))})`);
       assert(outputLines.includes('TDMS: could not start: Worker initialization failure') && existsSync(join(noWorker, 'frame-00002.png'))
@@ -2515,6 +2521,8 @@ try {
       assert(noWorkerTdms?.state === 'stopped' && noWorkerTdms.code === 'TDMS_START' && noWorkerTdms.reason === 'Worker initialization failure'
         && noWorkerTdms.framesWritten === 0 && noWorkerTdms.lastFrameAt === null,
       `LBA-REQ-128: a TDMS sink that cannot start is a TDMS_START stop in capture-status.json (got ${JSON.stringify(noWorkerTdms)})`);
+      assert(Date.parse(noWorkerTdms.updatedAt) >= afterStartFailure,
+        `LBA-REQ-128: the TDMS_START status in the stop beacon is dated when Stop read it (got ${noWorkerTdms.updatedAt}, Stop after ${new Date(afterStartFailure).toISOString()})`);
 
       // LBA-REQ-128: frames that keep coming while TDMS commits none for longer than its threshold (20 s, on a clock
       // that moves 30 s each time TDMS reads it) stall it: the Output says so, the capturing beacon says so, and a stall

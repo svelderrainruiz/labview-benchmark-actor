@@ -377,14 +377,16 @@ export class CaptureTdmsSink {
    * LBA-REQ-128: the ring calls this as each frame arrives, before its file is written
    * (CaptureRingOptions.onFrameArrived), so a PNG write that never completes cannot hide a stall. A frame TDMS could
    * take starts the wait for a commit; while the first such frame has still not been offered after the threshold,
-   * each later frame checks the stall, as one skipped on offer does.
+   * each later frame checks the stall, as one skipped on offer does. A frame the ring deferred (full) is never
+   * offered, so it is not awaited as one: it is a frame not handed over, and checks the stall at once.
    */
   arrived(packet: CaptureShortPacket): void {
     if (this.finishing || this.summary.stopped !== null) return;
     if (Math.floor(Math.floor(packet.epochMs) / 1000) <= (this.lastSecond.get(packet.stream) ?? -Infinity)) return;
     const now = this.now();
     this.waitingSinceMs ??= now;
-    if (this.unoffered === undefined) this.unoffered = { frameIndex: packet.frameIndex, sinceMs: now };
+    if (packet.deferred !== undefined) this.checkStall(now);
+    else if (this.unoffered === undefined) this.unoffered = { frameIndex: packet.frameIndex, sinceMs: now };
     else if (now - this.unoffered.sinceMs > this.stallMs) this.checkStall(now);
   }
 
