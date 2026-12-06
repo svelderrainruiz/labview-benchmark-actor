@@ -376,7 +376,7 @@ test('S13', 'a node.exe without the .nvmrc ProductVersion (empty, non-PE) is ref
     assert.match(r.stderr, /node\.exe is node '' \(its ProductVersion\), not the candidate's \.nvmrc/);
   }
   const plan = ps('probe-loopback', ARGS['probe-loopback']()).plan;
-  assert.match(plan[step(plan, 'sbx-run', 'bootstrap')].detail, new RegExp(`node --version must be v${process.version.slice(1).replace(/\./g, '\\.')}`));
+  assert.match(plan[step(plan, 'sbx-run', 'bootstrap')].detail, new RegExp(`node --version must be v${process.version.slice(1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
 }, { needsPwsh: true });
 
 // The candidate's painted-clock harness (exercise.ps1 -Suite painted-clock) runs under Windows PowerShell. Its PATH
