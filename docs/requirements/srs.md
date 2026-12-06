@@ -159,9 +159,11 @@ progressively.
 | LBA-REQ-120 | The extension shall offer **Review Ecosystem Requirements in DIAdem**, which opens a requirements snapshot in the station's Ecosystem Review: the file named by `labviewBenchmarkActor.requirementsSnapshot` when it is set, else the latest ecosystem release asset `ecosystem-requirements.json` whose SHA-256 matches that release's `SHA256SUMS`. | G25 asks that a reviewer can see each ecosystem repository's requirements status and API confidence level; the ecosystem's CI builds a snapshot for each release and the concentrator builds a local one on the operator's laptop, and the station only shows it (ADR-0097; ecosystem SYS-REQ-067, SYS-REQ-070; DRS ADR-0018). | A set setting is read as a local file and nothing is downloaded; otherwise the asset of the latest release of github.com/svelderrainruiz/ecosystem is downloaded without credentials into the extension's global storage and used only when its SHA-256 matches its `SHA256SUMS` line; a mismatch, a missing asset, an unreadable file or a `schema` other than `ecosystem-requirements@1` is refused with a one-line cause before the station runs; the snapshot reaches the station unchanged, and every confidence is shown with its label (`heuristic` below L4). | Test (T-120) |
 | LBA-REQ-121 | The extension shall carry one pinned DIAdem Reviewer Station release named by version and SHA-256 in `drs-pin.json` and refuse to run a station whose bytes do not match. | One install gives a license holder the station at a version tested with that LBA, while DRS keeps its own repository and releases (ADR-0097; ecosystem SYS-REQ-073, D14; DRS ADR-0016). | The VSIX holds the pinned DRS release archive, byte for byte as the DRS release published it, and `drs-pin.json` with the DRS repository, version, archive name and SHA-256; before each run the extension checks the archive against the pin and the station files it runs against the archive, and a changed byte is refused with a one-line cause; the VSIX holds no NI binary, help file, manual or licensed example. | Test (T-121) |
 | LBA-REQ-122 | On a supported Windows host with `labviewBenchmarkActor.dettTrace` enabled, the extension shall record the workload interval of an opted-in LabVIEW run with DETT and save one `.det` trace and its `.txt` export under the run folder's `NITraces` directory. | NI documents DETT through its UI, not a supported automation API; a bounded, local trace pair lets DRS correlate DETT events with the same run without claiming that the trace measures LabVIEW cold-start time (ADR-0098; DRS ADR-0014). | LabVIEW is ready and its VI Server endpoint belongs to the process LBA launched before DETT connects; DETT is tracing before the workload/capture interval starts and stops after it ends; `NITraces` contains exactly newly written `dett.det` and `dett.txt`, absolute-time, tab-delimited, with DRS-required columns; metadata records the trace interval and whether it is complete, partial, overflowed or failed; DRS accepts the run folder (DRS-REQ-009). The preceding LabVIEW process startup is explicitly outside this trace interval. | Test (T-122) |
-| LBA-REQ-123 | Before starting a DETT trace, the extension shall configure and read back the approved capture profile and export options. | DETT defaults include event types beyond the requested set and retain only 100,000 events by default, discarding the oldest; an unverified profile can omit required events or silently lose the beginning of a trace (ADR-0098; DRS ADR-0014). | The proposed profile selects Errors (Show all), Memory Allocations (threshold 1,000 bytes), Queues and Notifiers, Reference Leaks, User-Defined Trace Events and VI Execution; deselects Event Structures and User Events; sets VIs to Show all; sets Maximum Events to 1,000,000 with When Exceed Limit = Stop Tracing and logging off; and sets Absolute time and Tab delimiter. DETT is not started if any setting cannot be read back. The numeric profile is proposed pending ecosystem discussion #25 D16. | Test (T-123) |
+| LBA-REQ-123 | Before starting a DETT trace, the extension shall configure and read back the approved capture profile and export options. | DETT defaults include event types beyond the requested set and retain only 100,000 events by default, discarding the oldest; an unverified profile can omit required events or silently lose the beginning of a trace (ADR-0098; DRS ADR-0014). | The proposed profile selects Errors (Show all), Memory Allocations (threshold 1,000 bytes), Queues and Notifiers, Reference Leaks, User-Defined Trace Events and VI Execution; deselects Event Structures and User Events; sets VIs to Show all; sets Maximum Events to 1,000,000 with When Exceed Limit = Stop Tracing and logging off; and sets Absolute time and Tab delimiter. DETT is not started if any setting cannot be read back. Ecosystem discussion #25 D16 approved this profile for implementation; a live trace needs its own authorization. | Test (T-123) |
 | LBA-REQ-124 | The extension shall refuse DETT tracing unless it can prove that the configured LabVIEW VI Server and DETT processes belong to this run and that the Windows session can be safely driven. | A port probe alone can reach another LabVIEW instance; UI automation of an unknown process or locked desktop is unsafe, and installed NI versions may use different VI Server ports (ADR-0098). | The runner reads the launched LabVIEW version's `LabVIEW.ini` for its VI Server port, requires the port to have been unused before launch and to be owned by the launched LabVIEW PID afterwards, and selects the exact instance in DETT rather than assuming auto-selection. It refuses an already-running DETT, unsupported DETT version, disabled or inaccessible VI Server, missing instance, locked/non-interactive session or unknown dialog with a distinct exit code and one cause line. It uses UI Automation control patterns only; it sends no synthetic keystrokes or mouse input and never stops processes it did not start or saves/discards LabVIEW files. | Test (T-124) |
-| LBA-REQ-125 | The extension shall run an agent-supplied workload command inside a DETT-assisted capture and preserve the trace pair when that command fails or times out. | An agent must receive the workload result separately from trace completeness, while partial trace evidence remains available for diagnosis without exposing run paths or trace contents over MCP (ADR-0098; LBA-REQ-055). | The command is an argument vector with no shell and a finite timeout; normal exit, timeout and thrown failure all reach DETT Stop, Save and Export, followed by cleanup of processes started by the runner. `capture-status.json` records the workload exit/timeout/error separately from trace state (`complete`, `overflowed`, `partial` or `failed` with cause); MCP returns status and counts only, never paths, VI names or trace contents. | Test (T-125) |
+| LBA-REQ-125 | The extension shall run an agent-supplied workload command inside a DETT-assisted capture and preserve the DETT pair, and the NI I/O Trace capture and export when enabled, when that command fails or times out. | An agent must receive the workload result separately from trace completeness, while partial trace evidence remains available for diagnosis without exposing run paths or trace contents over MCP (ADR-0098; ADR-0099; LBA-REQ-055). | The command is an argument vector with no shell and a finite timeout; normal exit, timeout and thrown failure all reach DETT Stop, Save and Export and, with I/O Trace enabled, its end marker, Stop Tracing, Close IO Trace and CSV export, followed by cleanup of processes started by the runner. `capture-status.json` records the workload exit/timeout/error separately from each trace's state (`complete`, `overflowed` for DETT, `partial` or `failed` with cause); MCP returns status and counts only, never paths, VI names or trace contents. | Test (T-125) |
+| LBA-REQ-126 | On a supported Windows host with `labviewBenchmarkActor.ioTrace` and `labviewBenchmarkActor.dettTrace` enabled, the extension shall record NI I/O Trace over the same workload interval as DETT and save one `.nitrace` capture and its `.csv` export under the run folder's `NITraces` directory. | DRS ADR-0014 expects the I/O Trace capture beside the DETT pair in the same session. NI documents LabVIEW VIs that launch I/O Trace, log to a file, log a message, stop and close it, and documents export only in its UI; file logging keeps every call, unlike the 1,000-call capture window (ADR-0099). | The runner calls only NI's I/O Trace VIs, from a source-only helper VI that LabVIEW CLI `RunVI` runs in the LabVIEW process proven by LBA-REQ-124. Start Tracing (Capture to File, mode `create`) writes `iotrace.nitrace` and a begin marker before the workload/capture interval starts; an end marker, Stop Tracing and Close IO Trace follow its end. `iotrace.csv` is exported from the reopened `.nitrace` through File » Export (Comma Delimited). `NITraces` then holds exactly `dett.det`, `dett.txt`, `iotrace.nitrace` and `iotrace.csv`. The status is `complete` only when every helper call succeeded and both markers appear in the export. DRS accepts the run folder (DRS-REQ-009). | Test (T-126) |
+| LBA-REQ-127 | The extension shall refuse NI I/O Trace recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read back as required. | NI allows one I/O Trace instance, and Launch IO Trace launches it only when none runs, so a running instance belongs to someone else. I/O Trace records the NI API calls of other applications and slows the whole system; a pause-and-dialog error action would block an unattended run, Large buffer mode records up to 64 KB per buffer, and a split log adds a second `.nitrace` that DRS-REQ-009 refuses (ADR-0099). | Before Start Tracing, the runner reads back, without changing them, Start I/O Trace with capture on = off, Action to Take on API Error = Continue capturing and ignore error, Buffer Limit Per Parameter = Small buffer, Log to File = off and Split Contents Across Multiple Files = off, then cancels the Options dialog. Each refusal (existing I/O Trace, other LabVIEW process, option mismatch, failed or timed-out CLI call) has a distinct exit code and one cause line. It never writes I/O Trace options or stops an I/O Trace or LabVIEW process it did not start. `capture-status.json` marks the run `ioTraceActive`, so its timings are not taken for untraced ones. | Test (T-127) |
 
 ---
 
@@ -4491,8 +4493,8 @@ progressively.
   - Event Structures and User Events are deselected; VIs is set to Show all.
   - Maximum Events is 1,000,000, When Exceed Limit is Stop Tracing, and logging is off.
   - The General options are Absolute time and Tab delimiter.
-  - No trace starts unless every profile value reads back as required. The numeric profile remains proposed
-    pending ecosystem discussion #25 D16.
+  - No trace starts unless every profile value reads back as required. Ecosystem discussion #25 D16 approved
+    this profile for implementation on 2026-12-06; a live trace needs its own authorization.
 - Verification: Planned (T-123). Replay a names-and-IDs-only UIA tree through a fake driver; assert every value,
   default correction, read-back failure and fail-closed path. The live UI identifiers are not yet verified.
 
@@ -4520,21 +4522,86 @@ progressively.
 ### LBA-REQ-125: Workload failures retain trace evidence and status
 
 - Status: Proposed
-- Area: Capture / agentic infrastructure (ADR-0098; LBA-REQ-055)
+- Area: Capture / agentic infrastructure (ADR-0098; ADR-0099; LBA-REQ-055)
 - Statement: The extension shall run an agent-supplied workload command inside a DETT-assisted capture and
-  preserve the trace pair when that command fails or times out.
+  preserve the DETT pair, and the NI I/O Trace capture and export when enabled, when that command fails or
+  times out.
 - Rationale: Agents need a bounded, repeatable way to exercise a LabVIEW workload while preserving partial trace
   evidence and receiving the workload and trace outcomes independently.
 - Acceptance Criteria:
   - The command is an argument vector executed without a shell and has a finite timeout.
-  - A normal exit, timeout, thrown failure or runner error always attempts DETT Stop, Save and Export before
-    cleanup; a cleanup or save failure is reported and never presented as success.
-  - `capture-status.json` carries the workload outcome (exit code, timeout or error) separately from the trace
-    outcome (`complete`, `overflowed`, `partial` or `failed` with cause).
+  - A normal exit, timeout, thrown failure or runner error always attempts DETT Stop, Save and Export and, with
+    I/O Trace enabled, its end marker, Stop Tracing, Close IO Trace and CSV export, before cleanup. A cleanup,
+    save or export failure is reported and never presented as success.
+  - `capture-status.json` carries the workload outcome (exit code, timeout or error) separately from each
+    trace's outcome (`complete`, `overflowed` for DETT, `partial` or `failed` with cause).
   - MCP returns only status and counts. It returns no run paths, VI names or trace contents; trace files stay
     under the run folder.
-- Verification: Planned (T-125). Inject normal, non-zero, timed-out and throwing workloads, plus Stop/Save/Export
-  failures; assert the cleanup order, output files when possible, truthful statuses and pathless MCP responses.
+- Verification: Planned (T-125). Inject normal, non-zero, timed-out and throwing workloads, plus DETT
+  Stop/Save/Export and I/O Trace stop/close/export failures; assert the cleanup order, output files when
+  possible, truthful statuses per trace and pathless MCP responses.
+
+### LBA-REQ-126: NI I/O Trace records the same workload interval beside DETT
+
+- Status: Proposed
+- Area: Capture / trace recording (ADR-0099; DRS ADR-0014)
+- Statement: On a supported Windows host with `labviewBenchmarkActor.ioTrace` and
+  `labviewBenchmarkActor.dettTrace` enabled, the extension shall record NI I/O Trace over the same workload
+  interval as DETT and save one `.nitrace` capture and its `.csv` export under the run folder's `NITraces`
+  directory.
+- Rationale: DRS ADR-0014 expects the I/O Trace capture beside the DETT pair, recorded in the same session.
+  NI documents the NI I/O Trace VIs (Launch IO Trace, Start Tracing, Log Message, Stop Tracing, Close IO
+  Trace) but no command line or COM interface, and documents export only in the I/O Trace UI. Start Tracing's
+  Capture to File keeps every call, while the capture window keeps 1,000 by default.
+- Acceptance Criteria:
+  - The runner calls only NI's I/O Trace VIs, from the source-only helper VI `LBA_IOTrace.vi`, which LabVIEW
+    CLI `RunVI` runs with `-LabVIEWPath` and `-PortNumber` of the LabVIEW process proven by LBA-REQ-124. Each
+    CLI call has a finite timeout, and the CLI log is written outside `NITraces`. No undocumented I/O Trace
+    interface is used, and the VSIX contains no NI VI.
+  - Start Tracing (Capture to File, file write mode `create`) writes `NITraces\iotrace.nitrace`, and Log
+    Message writes a begin marker, before the workload/capture interval starts. After it ends, an end marker,
+    Stop Tracing and Close IO Trace follow. The host-clock start and stop are recorded, and the I/O Trace
+    interval encloses the workload interval.
+  - LBA reopens `iotrace.nitrace` in I/O Trace (File » Open) and exports `NITraces\iotrace.csv` (File » Export,
+    Comma Delimited) through UI Automation patterns. `NITraces` then holds exactly `dett.det`, `dett.txt`,
+    `iotrace.nitrace` and `iotrace.csv`; an existing file is refused, never overwritten.
+  - The status is `complete` only when every helper call exited 0, the export exists, and both markers appear in
+    it; otherwise it is `partial` or `failed` with cause. LBA never reads the `.nitrace`.
+  - DRS accepts the run folder (DRS-REQ-009) and times the CSV calls (DRS-REQ-008).
+- Verification: Planned (T-126). Host-free tests use a fake CLI and UIA driver and assert the call order, marker
+  nonce, fixed names, create-mode refusal, CLI log location and status rules. A laptop demonstration uses only an
+  operator-approved real, safe run and records a verdict and counts. It must also confirm that the installed I/O
+  Trace's CSV export carries Log Message entries; if it does not, this requirement is revised before
+  implementation is accepted.
+
+### LBA-REQ-127: NI I/O Trace runs only on an exclusive instance with verified options
+
+- Status: Proposed
+- Area: Deployment / safety (ADR-0099; ADR-0098)
+- Statement: The extension shall refuse NI I/O Trace recording unless no NI I/O Trace instance runs before the
+  run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read
+  back as required.
+- Rationale: NI allows one I/O Trace instance, and Launch IO Trace launches it only when none runs, so a
+  running instance belongs to someone else. I/O Trace records the NI API calls of the machine's applications
+  and slows the application and the whole system. NI's pause-and-dialog error action would block an unattended
+  run, and Large buffer mode records up to 64 KB of each buffer. Capture on at launch would start before the
+  interval, and a split log continues in `*.000001.nitrace`, which DRS-REQ-009 refuses as a second `.nitrace`.
+  NI documents these options only in Tools » Options, changeable while capture is stopped, and Start Tracing has
+  no input for them.
+- Acceptance Criteria:
+  - The runner refuses when an I/O Trace process exists before `launch` or a LabVIEW process other than the one
+    it launched is running.
+  - After Launch IO Trace and before Start Tracing, the runner reads back, without changing them: Start I/O
+    Trace with capture on = off; Action to Take on API Error = Continue capturing and ignore error; Buffer Limit
+    Per Parameter = Small buffer; Log to File = off; Split Contents Across Multiple Files = off. It cancels the
+    Options dialog. A mismatch refuses the run and names the option.
+  - Each refusal (existing I/O Trace, other LabVIEW process, option mismatch, failed or timed-out CLI call) has a
+    distinct exit code and one cause line. LBA-REQ-124's desktop, dialog and no-synthetic-input rules apply.
+  - The runner never writes I/O Trace options and never stops an I/O Trace or LabVIEW process it did not start.
+  - `capture-status.json` marks the run `ioTraceActive: true`, so its timings are not taken for untraced ones.
+- Verification: Planned (T-127). Stub the process list, CLI results and an Options UIA tree; assert each
+  refusal, no option write, no foreign process stopped and the `ioTraceActive` flag. The live I/O Trace UIA
+  identifiers are not yet verified.
 
 ## Traceability (requirement → architecture view / test)
 
@@ -4665,3 +4732,5 @@ progressively.
 | LBA-REQ-123 | Actor / run-result (approved DETT profile) | T-123 |
 | LBA-REQ-124 | Actor / run-result (DETT process and desktop ownership) | T-124 |
 | LBA-REQ-125 | Actor / run-result (workload failure and trace preservation) | T-125 |
+| LBA-REQ-126 | Actor / run-result (NI I/O Trace beside DETT) | T-126 |
+| LBA-REQ-127 | Actor / run-result (NI I/O Trace instance, process and options) | T-127 |

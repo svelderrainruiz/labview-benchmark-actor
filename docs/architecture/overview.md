@@ -133,7 +133,7 @@ multi-VM / Codespace topology.
   bridge is secret-safe (ADR-0032); proven live — the agent detected a real
   `password:` prompt (exit 42) and handed off without answering.
 
-### 3.3 Actor / run-result view — addresses LBA-REQ-003, LBA-REQ-009, LBA-REQ-107, LBA-REQ-108, LBA-REQ-109, LBA-REQ-110, LBA-REQ-111, LBA-REQ-112, LBA-REQ-116, LBA-REQ-117, LBA-REQ-122, LBA-REQ-123, LBA-REQ-124, LBA-REQ-125
+### 3.3 Actor / run-result view — addresses LBA-REQ-003, LBA-REQ-009, LBA-REQ-107, LBA-REQ-108, LBA-REQ-109, LBA-REQ-110, LBA-REQ-111, LBA-REQ-112, LBA-REQ-116, LBA-REQ-117, LBA-REQ-122, LBA-REQ-123, LBA-REQ-124, LBA-REQ-125, LBA-REQ-126, LBA-REQ-127
 - The agentic actor drives a run and emits a **schema-versioned run result**:
   an ordered metric time-series and an ordered set of captured pictures, all on
   one run clock. This schema is the contract between actor and viewer.
@@ -196,6 +196,12 @@ multi-VM / Codespace topology.
   from the launched version's `LabVIEW.ini`, proves process ownership, reads back the profile before Start,
   and saves one fixed-name `.det`/`.txt` pair under `NITraces` without overwrite. Its profile and process
   safeguards are Proposed in ADR-0098; the live DETT 26.3 UIA identifiers still need read-only inspection.
+- With `labviewBenchmarkActor.ioTrace` also on, NI I/O Trace records the same workload interval (ADR-0099). A
+  source-only helper VI calls only NI's I/O Trace VIs; the LabVIEW CLI `RunVI` operation runs it in the
+  proven LabVIEW. Start Tracing logs to `iotrace.nitrace` with a begin marker before the interval, and an end
+  marker, Stop Tracing and Close IO Trace follow it. `iotrace.csv` is exported from the reopened capture through
+  UI Automation. The runner refuses an existing I/O Trace instance, another LabVIEW process or unexpected
+  capture options, which it reads but never writes.
 
 ### 3.4 Viewer view — addresses LBA-REQ-004, LBA-REQ-005
 - A single **selected-time** value is the source of truth. The draggable
@@ -508,6 +514,7 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0096](adr/ADR-0096-windows-sandbox-review-station.md) | Offline Windows Sandbox as the release review station | WIN |
 | [ADR-0097](adr/ADR-0097-diadem-reviewer-station-entry.md) | Reach the DIAdem Reviewer Station from LBA 3.0.0 for DIAdem license holders | WIN |
 | [ADR-0098](adr/ADR-0098-dett-workload-tracing.md) | Optional DETT tracing of an instrumented LabVIEW workload | WIN |
+| [ADR-0099](adr/ADR-0099-ni-io-trace-beside-dett.md) | Record an NI I/O Trace capture beside the DETT trace | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |

@@ -57,14 +57,15 @@
    synthesis. Unknown controls, dialogs and failed read-backs refuse the run.
    DETT 26.3 is the initial supported version; its actual AutomationIds and
    patterns remain to be inspected read-only on the laptop.
-3. **Proposed capture profile (D16 pending).** Select Errors (Show all),
-   Memory Allocations (1,000-byte threshold), Queues and Notifiers, Reference
-   Leaks, User-Defined Trace Events and VI Execution. Deselect Event Structures
-   and User Events; set VIs to Show all. Set Maximum Events to 1,000,000 and
-   When Exceed Limit to Stop Tracing; turn logging off. Set Options » General
-   to Absolute time and Tab delimiter. No trace starts unless all values read
-   back. The threshold and capacity are recommendations, not an operator-
-   approved decision, until ecosystem discussion #25 D16 is resolved.
+3. **Capture profile (D16: approved for implementation).** Select Errors
+   (Show all), Memory Allocations (1,000-byte threshold), Queues and Notifiers,
+   Reference Leaks, User-Defined Trace Events and VI Execution. Deselect Event
+   Structures and User Events; set VIs to Show all. Set Maximum Events to
+   1,000,000 and When Exceed Limit to Stop Tracing; turn logging off. Set
+   Options » General to Absolute time and Tab delimiter. No trace starts unless
+   all values read back. The operator approved these values for implementation
+   in ecosystem discussion #25 D16 on 2026-12-06; a live trace needs its own
+   authorization.
 4. **Artifacts and data boundary.** Write only `dett.det` and `dett.txt` in the
    run's `NITraces` directory, using fixed non-identifying names. Refuse rather
    than overwrite either file. Preserve the `.det` as the authoritative
@@ -79,9 +80,9 @@
    started for this run. Report workload outcome separately from trace status.
    Never terminate an existing LabVIEW or DETT process, close a LabVIEW file,
    or answer a LabVIEW save prompt.
-6. **NI I/O Trace.** It remains a manual operator step in LBA 3.0.0. This ADR
-   automates DETT only and does not change DRS ADR-0014's requirement for a
-   `.nitrace` and export when a run uses NI I/O Trace.
+6. **NI I/O Trace.** ADR-0099 records an NI I/O Trace capture of the same
+   workload interval beside this DETT trace, as DRS ADR-0014 expects, when
+   `labviewBenchmarkActor.ioTrace` is also enabled.
 
 ## Consequences
 
