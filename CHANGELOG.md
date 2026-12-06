@@ -6,11 +6,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.0.0] - Unreleased
+
+In preparation; no published package or final-candidate acceptance is implied.
+
 ### Added
 
 - Added approval checks for the package contributions and documented the MCP registry baseline and review process (#173).
-- Design only, nothing built: ADR-0097 (Proposed) plans the 3.0.0 entry to the DIAdem Reviewer Station for
-  DIAdem license holders (grant G25), with LBA-REQ-118 to LBA-REQ-121 (Planned) and LBA-SYS-REQ-011.
+- Added the verified DRS pin installer, gated DIAdem capture and requirements commands, machine-scoped
+  station settings, and anonymous checksum-verified public snapshot downloads (#176, #177). Missing
+  prerequisites, changed caches, and failed launches are reported rather than silently replaced.
+- ADR-0097 (Proposed) defines the 3.0.0 DIAdem entry for license holders (G25). LBA-REQ-118 to LBA-REQ-121
+  remain Planned until the published DRS pin and published-build laptop acceptance are evidenced.
 
 ## [2.0.1] - 2026-12-03
 

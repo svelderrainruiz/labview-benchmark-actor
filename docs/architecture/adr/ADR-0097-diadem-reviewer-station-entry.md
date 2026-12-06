@@ -72,6 +72,12 @@
      byte is refused with a one-line cause.
    - The first pin is DRS v0.1.0, released before LBA 3.0.0. To move the pin, release DRS first, then replace the
      archive and `drs-pin.json` together.
+   - The pin verifier uses the ZIP decoder shared with the standalone VSIX checks, after verifying SHA-256.
+     DRS decoding admits only unique regular files, and the stable version must agree with the canonical
+     archive name. The shared CommonJS module has a TypeScript declaration and is staged into `out`, so the
+     standalone package checks remain runnable without compiling the extension.
+   - A verified archive is extracted atomically to a content-addressed directory in global storage. An existing
+     cache is verified rather than repaired. Concurrent activations share only a complete, verified installation.
 7. **Failures.** Each refusal and each station failure gives a one-line cause and a fix hint, in a warning and
    in the Output channel.
 8. **Nothing else changes.** No gate, schema, lbabus or reviewer-station change:
@@ -89,6 +95,8 @@
 - A holder's captures and the station's output stay on the holder's machine. The commands send no capture byte
   over the network. Their only network use is the download of the public snapshot.
 - The VSIX grows by the DRS archive. It carries no NI binary, help file, manual or licensed example.
+- DRS requires Node.js 24 or newer on PATH, as its package declares. The metadata probe and station entrypoints
+  use that runtime, not an older Node embedded in VS Code. Path settings are machine-scoped.
 - LBA's tests stub the detection and the station, so they run on hosted runners without NI software. The DIAdem
   parts will be checked by hand on a license holder's machine, as DRS plans to check its VIEW layouts (DRS T-015,
   T-021, T-022).
