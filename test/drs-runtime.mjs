@@ -8,6 +8,7 @@ import { buffer } from 'node:stream/consumers';
 import yazl from 'yazl';
 
 const require = createRequire(import.meta.url);
+const fsPromises = require('node:fs/promises');
 const { detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
 const { installPinnedDrs } = require('../out/drsPin.js');
 const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-drs-runtime-')));
@@ -77,6 +78,12 @@ try {
   const redirected = path.join(root, 'redirected historical');
   await symlink(path.join(root, 'historical-frames.jsonl'), redirected, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(() => validateDrsStationRoot(path.join(redirected, 'new review'), []), /overlap/);
+  const dangling = path.join(root, 'dangling review');
+  await symlink(emptyCaptures, dangling, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const stationRoot of [dangling, path.join(dangling, 'nested output')]) {
+    await assert.rejects(() => runDrs(paths, { ...request, stationRoot, captureRoots: [emptyCaptures] }, noProcess),
+      /cannot resolve|unresolved/i);
+  }
   const launches = [];
   const launch = async (command, args) => {
     launches.push({ command, args });
@@ -165,6 +172,25 @@ try {
   await writeFile(cached, 'changed cache');
   await assert.rejects(() => resolveDrsSnapshot('', storageDirectory, async (url) => publicBytes(url)), /cached requirements snapshot has changed/);
   assert.equal(await readFile(cached, 'utf8'), 'changed cache');
+  const racingStorage = path.join(root, 'competing snapshot');
+  const competingFile = path.join(racingStorage, 'requirements-snapshots', `${snapshotHash}.json`);
+  const originalWrite = fsPromises.writeFile;
+  try {
+    fsPromises.writeFile = async (file, ...args) => {
+      await originalWrite(file, ...args);
+      if (path.basename(file) === 'snapshot.json'
+        && path.dirname(path.dirname(file)) === path.dirname(competingFile)) {
+        await originalWrite(competingFile, 'changed after the cache-miss check', { flag: 'wx' });
+      }
+    };
+    await assert.rejects(() => resolveDrsSnapshot('', racingStorage, async (url) => publicBytes(url)),
+      /cached requirements snapshot has changed/);
+    assert.equal(await readFile(competingFile, 'utf8'), 'changed after the cache-miss check',
+      'publishing must never replace a competing cache entry');
+    assert.deepEqual(await readdir(path.dirname(competingFile)), [`${snapshotHash}.json`]);
+  } finally {
+    fsPromises.writeFile = originalWrite;
+  }
 } finally {
   await rm(root, { recursive: true, force: true });
 }

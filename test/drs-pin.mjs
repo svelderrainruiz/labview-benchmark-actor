@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
@@ -16,11 +16,13 @@ try {
   const archivePath = path.join(dir, archiveName);
   const pinPath = path.join(dir, 'drs-pin.json');
   const review = 'tools/open-review.ps1';
+  const detector = 'src/diadem-support.mjs';
   const converter = 'lib/convert.mjs';
   const files = new Map([
     ['diadem-support.json', Buffer.from('{}')],
     [review, Buffer.from('# Package test only')],
     ['tools/open-requirements.ps1', Buffer.from('# Package test only')],
+    [detector, Buffer.from('export const fixture = true;')],
     [converter, Buffer.from('export const fixture = true;')],
   ]);
   const zip = new yazl.ZipFile();
@@ -48,6 +50,18 @@ try {
   await writePin();
   assert.deepEqual(await verify(), { pin, installationRoot: await realpath(root) });
   assert.deepEqual(await verifyDrsInstallation(pinPath, archivePath, root), { pin, installationRoot: await realpath(root) });
+  const missingDetectorZip = new yazl.ZipFile();
+  for (const [file, bytes] of files) {
+    if (file !== detector) missingDetectorZip.addBuffer(bytes, file);
+  }
+  missingDetectorZip.end();
+  const missingDetector = await buffer(missingDetectorZip.outputStream);
+  await writeFile(archivePath, missingDetector);
+  await writePin({ ...pin, sha256: createHash('sha256').update(missingDetector).digest('hex') });
+  await assert.rejects(() => verifyDrsInstallation(pinPath, archivePath, root), /missing a required station file/,
+    'an added detector cannot satisfy a pin whose archive does not include it');
+  await writeFile(archivePath, archive);
+  await writePin();
 
   const cache = path.join(dir, 'cache');
   const installed = await installPinnedDrs(dir, cache);
@@ -56,6 +70,15 @@ try {
   await assert.rejects(() => installPinnedDrs(dir, cache), /does not match the pinned archive/);
   assert.equal(await readFile(path.join(installed.installationRoot, converter), 'utf8'), 'changed', 'never repair a changed installation silently');
   await writeFile(path.join(installed.installationRoot, converter), files.get(converter));
+  for (const kind of ['file', 'directory', 'link']) {
+    const extra = path.join(installed.installationRoot, 'tools', 'unpinned');
+    if (kind === 'file') await writeFile(extra, 'not from the archive');
+    else if (kind === 'directory') await mkdir(extra);
+    else await symlink(root, extra, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(() => installPinnedDrs(dir, cache), /unpinned/,
+      `an extra ${kind} must not be accepted in the installed tree`);
+    await rm(extra, { recursive: true });
+  }
   const concurrentCache = path.join(dir, 'concurrent-cache');
   const concurrent = await Promise.all([
     installPinnedDrs(dir, concurrentCache), installPinnedDrs(dir, concurrentCache),

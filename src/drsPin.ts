@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { readZipEntries } from './zip.cjs';
 
 const repository = 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station';
-const requiredFiles = ['diadem-support.json', 'tools/open-review.ps1', 'tools/open-requirements.ps1'];
+const requiredFiles = ['diadem-support.json', 'tools/open-review.ps1', 'tools/open-requirements.ps1', 'src/diadem-support.mjs'];
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 type ArchiveReader = (bytes: Buffer) => ReadonlyMap<string, Buffer>;
 const readDrsArchive: ArchiveReader = (bytes) => readZipEntries(bytes, { regularFilesOnly: true });
@@ -103,6 +103,22 @@ async function readPinnedArchive(
 
 async function verifyInstalledFiles(entries: ReadonlyMap<string, Buffer>, installationRoot: string): Promise<string> {
   const root = await resolvePackagePath(installationRoot, 'installed DRS package');
+  const directories = new Set<string>();
+  for (const file of entries.keys()) {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i += 1) directories.add(parts.slice(0, i).join('/'));
+  }
+  async function verifyTree(directory: string, prefix = ''): Promise<void> {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const file = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory() && directories.has(file)) {
+        await verifyTree(join(directory, entry.name), file);
+      } else if (!entry.isFile() || !entries.has(file)) {
+        throw refuse('The installed DRS package contains an unpinned entry.');
+      }
+    }
+  }
+  await verifyTree(root);
   for (const [file, content] of entries) {
     const expected = join(root, ...file.split('/'));
     const actual = await resolvePackagePath(expected, `installed DRS file ${file}`);

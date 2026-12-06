@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileRunner, type ClipRunner } from './captureClip';
@@ -41,7 +41,13 @@ async function canonicalDirectory(folder: string): Promise<string> {
     return canonical;
   } catch (error) {
     if (!hasCode(error, 'ENOENT') || dirname(folder) === folder) throw error;
-    return join(await canonicalDirectory(dirname(folder)), basename(folder));
+    try {
+      await lstat(folder);
+    } catch (missing) {
+      if (!hasCode(missing, 'ENOENT')) throw missing;
+      return join(await canonicalDirectory(dirname(folder)), basename(folder));
+    }
+    throw new Error('The station root contains an unresolved path. Choose another drsStationRoot.');
   }
 }
 
@@ -195,7 +201,7 @@ export async function resolveDrsSnapshot(
     const download = join(temporary, 'snapshot.json');
     await writeFile(download, bytes, { flag: 'wx' });
     try {
-      await rename(download, file);
+      await link(download, file);
     } catch (error) {
       if (!(hasCode(error, 'EEXIST') || hasCode(error, 'EPERM'))
         || !await verifiedSnapshotCache(file, hash)) throw error;

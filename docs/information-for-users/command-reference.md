@@ -46,6 +46,7 @@ outside every capture. It must not be the captures folder itself, even before th
 capture completes. A running capture stays protected if the storage setting changes.
 The extension also refuses copied or historical capture folders identified by their capture
 files, including when an ancestor of the proposed output folder holds those files.
+Unresolved directory links are refused even when their targets do not exist yet.
 The capture is read-only; all station output stays on this machine. Neither command sends
 capture data over the network. An open succeeds only on the station's exact one-line
 confirmation; extra whitespace or output is refused.
@@ -55,12 +56,14 @@ it empty for `ecosystem-requirements.json` from the latest public ecosystem rele
 downloads are anonymous, limited to 16 MiB each, and checked against that release's
 `SHA256SUMS` before being cached. The schema identifier must be `ecosystem-requirements@1`;
 DRS validates the full snapshot. A failed download never falls back silently to stale data.
+Cache publication never replaces an existing entry; a competing entry must match the checksum.
 The two path settings are machine-scoped and are not workspace overrides.
 
 The published VSIX must carry the immutable DRS archive and its pin. The extension verifies
 the archive before extracting it atomically into its global-storage `drs-packages` cache,
-then verifies the installed files before every invocation. Changed cached files are refused,
-not repaired silently. Remove only the affected content-addressed package from that cache
+then verifies the complete installed tree before every invocation, including the pinned metadata
+detector. Extra files, directories or links and changed cached files are refused, not repaired
+silently. Remove only the affected content-addressed package from that cache
 and reinstall the published VSIX when instructed; do not remove the station root or captures.
 A development checkout without the published pin does not enable these commands.
 
