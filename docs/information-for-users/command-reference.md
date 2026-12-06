@@ -46,7 +46,9 @@ outside every capture. It must not be the captures folder itself, even before th
 capture completes. A running capture stays protected if the storage setting changes.
 The extension also refuses copied or historical capture folders identified by their capture
 files, including incomplete metadata/status-only, TDMS-summary-only and frame-only captures, and when an ancestor
-of the proposed output folder holds those files.
+of the proposed output folder holds those files. A capture's TDMS stream-series layout
+or ownership markers also protect its boundary when its top-level summary is missing.
+Ordinary station TDMS files do not identify a capture.
 Unresolved directory links are refused even when their targets do not exist yet.
 The capture is read-only; all station output stays on this machine. Neither command sends
 capture data over the network. An open succeeds only on the station's exact one-line

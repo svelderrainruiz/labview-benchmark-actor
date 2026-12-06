@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { execFileRunner, type ClipRunner } from './captureClip';
 import { frameFilesInSequence } from './captureAssemble';
 import { installPinnedDrs } from './drsPin';
+import { TDMS_OWNER_FILE } from './tdms';
 
 export interface DrsPaths {
   packageDirectory: string;
@@ -27,7 +28,7 @@ const latestRelease = 'https://api.github.com/repos/svelderrainruiz/ecosystem/re
 const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const captureMarkerNames = [
   'capture.json', 'capture-meta.json', 'capture-status.json', 'active-capture-session.json',
-  'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'tdms.json', 'NITraces',
+  'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'tdms.json', 'NITraces', TDMS_OWNER_FILE,
 ];
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -64,6 +65,28 @@ function contains(parent: string, child: string): boolean {
   return within === '' || (!isAbsolute(within) && within !== '..' && !within.startsWith(`..${sep}`));
 }
 
+async function hasCaptureTdms(directory: string): Promise<boolean> {
+  const tdms = join(directory, 'tdms');
+  let entries;
+  try {
+    entries = await readdir(tdms, { withFileTypes: true });
+  } catch (error) {
+    if (hasCode(error, 'ENOENT') || hasCode(error, 'ENOTDIR')) return false;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    if (/^stream-\d+-\d+x\d+$/.test(entry.name)) return true;
+    try {
+      await lstat(join(tdms, entry.name, TDMS_OWNER_FILE));
+      return true;
+    } catch (error) {
+      if (!hasCode(error, 'ENOENT') && !hasCode(error, 'ENOTDIR')) throw error;
+    }
+  }
+  return false;
+}
+
 export async function validateDrsStationRoot(
   value: unknown,
   captureDirectories: readonly string[],
@@ -93,6 +116,9 @@ export async function validateDrsStationRoot(
         throw error;
       }
       throw new Error('The station root would overlap a capture identified by its files. Choose a separate drsStationRoot.');
+    }
+    if (await hasCaptureTdms(directory)) {
+      throw new Error('The station root would overlap a capture identified by its TDMS series. Choose a separate drsStationRoot.');
     }
     try {
       if (frameFilesInSequence(await readdir(directory)).length > 0) {

@@ -87,10 +87,28 @@ try {
   assert.deepEqual((await readdir(tdmsCapture)).sort(), ['tdms', 'tdms.json']);
   assert.deepEqual(await readdir(path.join(tdmsCapture, 'tdms')), ['part.tdms']);
   assert.deepEqual(await readFile(path.join(tdmsCapture, 'tdms', 'part.tdms')), captureBytes);
+  for (const seriesName of ['stream-1-640x480', 'renamed-owned-series']) {
+    const historical = path.join(root, `only-${seriesName}`);
+    const series = path.join(historical, 'tdms', seriesName);
+    await mkdir(series, { recursive: true });
+    await writeFile(path.join(series, 'images-00000.tdms'), captureBytes);
+    if (seriesName === 'renamed-owned-series') {
+      await writeFile(path.join(series, 'index.owner.json'), '{"Capture":"host-free fixture"}\n');
+    }
+    const listing = (await readdir(series)).sort();
+    assert.deepEqual(await readdir(historical), ['tdms'], 'no top-level capture marker masks the TDMS-series check');
+    for (const stationRoot of [historical, path.join(historical, 'new output'), path.join(series, 'nested output')]) {
+      await assert.rejects(() => runDrs(paths, { ...request, stationRoot, captureDirectories: [] }, noProcess), /overlap/);
+    }
+    assert.deepEqual(await readdir(historical), ['tdms']);
+    assert.deepEqual((await readdir(series)).sort(), listing);
+    assert.deepEqual(await readFile(path.join(series, 'images-00000.tdms')), captureBytes);
+  }
   const existingStation = path.join(root, 'earlier station');
-  await mkdir(existingStation);
-  await writeFile(path.join(existingStation, 'run.tdms'), captureBytes);
+  await mkdir(path.join(existingStation, 'tdms', 'ordinary-output'), { recursive: true });
+  await writeFile(path.join(existingStation, 'tdms', 'ordinary-output', 'run.tdms'), captureBytes);
   assert.equal(await validateDrsStationRoot(existingStation, []), existingStation);
+  assert.equal(await validateDrsStationRoot(path.join(existingStation, 'tdms'), []), path.join(existingStation, 'tdms'));
   const redirected = path.join(root, 'redirected historical');
   await symlink(path.join(root, 'historical-frames.jsonl'), redirected, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(() => validateDrsStationRoot(path.join(redirected, 'new review'), []), /overlap/);
