@@ -15,7 +15,9 @@
 //   Indicator. For each DETT run-close event (26) the latency is that of the first change within [-300, +1000] ms,
 //   the first non-negative one when there is one. The tile chosen automatically matches at least 90 % of the events,
 //   has at least 80 % of its own changes within that window of an event (which leaves out busy tiles), and has the
-//   smallest latency spread; --indicator-tile overrides the choice.
+//   smallest latency spread; --indicator-tile overrides the choice. The choice is refused as ambiguous when it lies in
+//   a strip of 4 or more adjacent tiles in one row or column that meet the rule and change together with it (each
+//   shares at least 90 % of its change times), as a trace tool's scrolling event list does.
 //
 // Only whole seconds and events whose whole window lies inside the frames are expected. #19's thresholds are
 // evaluated at the capture's frame-rate setting (captureMaxFps in 2.0.0, fps in 1.6.7; --fps overrides): clock p50
@@ -27,7 +29,11 @@
 // refuses or cannot measure, the message naming the cause and the remedy: no frame-rate setting (no-frame-rate),
 // no pair of consecutive frames, also inside --window-ms (no-frame-pairs), no whole second (no-whole-second) or
 // run-close event (no-events) inside the frames, or no clock or indicator tile chosen (no-tile, which points at
-// --clock-tile and --indicator-tile and also prints the closest candidates).
+// --clock-tile and --indicator-tile and also prints the closest candidates), or an indicator choice in a strip of
+// tiles that change together (ambiguous-indicator, which points at --indicator-tile and prints the candidates). The
+// indicator candidates rank the tiles that meet the rule as the choice does and the others by the share of events
+// matched, then the near-event share, then the spread; they leave out the tiles that meet the clock rule and those
+// passed with --clock-tile.
 
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -41,6 +47,7 @@ export const CLOCK_LATENCY_MS = Object.freeze({ above: -200, atMost: 800 });
 export const INDICATOR_WINDOW_MS = Object.freeze({ from: -300, to: 1000 });
 export const CLOCK_RULE = Object.freeze({ minChangesPerSecond: 0.8, maxChangesPerSecond: 1.5, minCoverage: 0.9, maxSpreadMs: 500 });
 export const INDICATOR_RULE = Object.freeze({ minMatchedShare: 0.9, minNearEventShare: 0.8 });
+export const STRIP_RULE = Object.freeze({ minTiles: 4, minSharedShare: 0.9 });
 const CANDIDATES_SHOWN = 10;
 
 export class CrosscheckError extends Error {
@@ -188,6 +195,37 @@ const tileKey = (tile) => `${tile[0]},${tile[1]}`;
 const byTile = (a, b) => a.tile[0] - b.tile[0] || a.tile[1] - b.tile[1];
 const nullsLast = (a, b) => (a === null ? (b === null ? 0 : 1) : b === null ? -1 : a - b);
 
+// The share of the larger of two ascending change-time lists that both hold.
+function sharedShare(a, b) {
+  let i = 0;
+  let j = 0;
+  let shared = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      shared += 1;
+      i += 1;
+      j += 1;
+    } else if (a[i] < b[j]) i += 1;
+    else j += 1;
+  }
+  const larger = Math.max(a.length, b.length);
+  return larger > 0 ? shared / larger : 0;
+}
+
+// The strip through tile, in its row or its column, of adjacent tiles that meet the indicator rule (qualifying, a set
+// of tile keys) and change together with it; null when it is shorter than STRIP_RULE.minTiles.
+function indicatorStrip(tile, qualifying, timesOf) {
+  const own = timesOf(tile);
+  const together = (t) => t[0] >= 0 && t[1] >= 0 && qualifying.has(tileKey(t)) && sharedShare(own, timesOf(t)) >= STRIP_RULE.minSharedShare;
+  for (const [dr, dc] of [[1, 0], [0, 1]]) {
+    const strip = [tile];
+    for (let t = [tile[0] - dr, tile[1] - dc]; together(t); t = [t[0] - dr, t[1] - dc]) strip.unshift(t);
+    for (let t = [tile[0] + dr, tile[1] + dc]; together(t); t = [t[0] + dr, t[1] + dc]) strip.push(t);
+    if (strip.length >= STRIP_RULE.minTiles) return strip;
+  }
+  return null;
+}
+
 function statsJson(stats) {
   return { minMs: round3(stats.min), p5Ms: round3(stats.p5), p50Ms: round3(stats.p50), p95Ms: round3(stats.p95), maxMs: round3(stats.max), spreadMs: round3(stats.spread) };
 }
@@ -279,29 +317,42 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
   const indicatorCandidates = [...changeTimes.values()].map(({ tile }) => ({ tile, m: indicatorOf(tile) }));
 
   const autoClock = clockCandidates.filter((c) => c.m.meetsRule).sort(byTile).map((c) => c.tile);
+  // Tiles that meet the rule keep their order, because auto-selection takes the first; the others rank by the share
+  // of events they matched, so that a tile matching one event (a spread of 0) cannot push out one that tracked the runs.
   const indicatorRank = (a, b) => Number(b.m.meetsRule) - Number(a.m.meetsRule)
-    || nullsLast(a.m.stats.spread, b.m.stats.spread) || b.m.matched - a.m.matched || byTile(a, b);
+    || (a.m.meetsRule
+      ? nullsLast(a.m.stats.spread, b.m.stats.spread) || b.m.matched - a.m.matched
+      : b.m.matchedShare - a.m.matchedShare || b.m.nearEventShare - a.m.nearEventShare || nullsLast(a.m.stats.spread, b.m.stats.spread))
+    || byTile(a, b);
   indicatorCandidates.sort(indicatorRank);
   const autoIndicator = indicatorCandidates.length > 0 && indicatorCandidates[0].m.meetsRule ? indicatorCandidates[0].tile : null;
   const clockRank = (a, b) => Number(b.m.meetsRule) - Number(a.m.meetsRule) || b.m.coverage - a.m.coverage
     || nullsLast(a.m.stats.spread, b.m.stats.spread) || byTile(a, b);
+  const clockKeys = new Set([...autoClock, ...(clockTiles ?? [])].map(tileKey));
   const candidates = {
     clock: [...clockCandidates].sort(clockRank).slice(0, CANDIDATES_SHOWN).map(({ tile, m }) => ({
       tile, changes: m.changes, changesPerSecond: round3(m.changesPerSecond), coverage: round3(m.coverage), spreadMs: round3(m.stats.spread), p50Ms: round3(m.stats.p50), meetsRule: m.meetsRule,
     })),
-    indicator: indicatorCandidates.slice(0, CANDIDATES_SHOWN).map(({ tile, m }) => ({
+    indicator: indicatorCandidates.filter(({ tile }) => !clockKeys.has(tileKey(tile))).slice(0, CANDIDATES_SHOWN).map(({ tile, m }) => ({
       tile, changes: m.changes, matched: m.matched, expected: m.expected, nearEventShare: round3(m.nearEventShare), spreadMs: round3(m.stats.spread), p50Ms: round3(m.stats.p50), meetsRule: m.meetsRule,
     })),
   };
 
+  const strip = indicatorTile === null && autoIndicator !== null
+    ? indicatorStrip(autoIndicator, new Set(indicatorCandidates.filter((c) => c.m.meetsRule).map((c) => tileKey(c.tile))), timesOf)
+    : null;
   const clockChosen = clockTiles ?? autoClock;
-  const indicatorChosen = indicatorTile ?? autoIndicator;
+  const indicatorChosen = indicatorTile ?? (strip === null ? autoIndicator : null);
   if (clockChosen.length === 0 || indicatorChosen === null) {
     const missing = [];
     if (clockChosen.length === 0) missing.push('no taskbar-clock tile met the selection rule: pass --clock-tile r,c once per clock');
-    if (indicatorChosen === null) missing.push('no indicator tile met the selection rule: pass --indicator-tile r,c');
-    throw new CrosscheckError('no-tile', `${missing.join('; ')} (tile r,c is the 64-px square at x = 64c, y = 64r of the frame; `
-      + 'candidates lists the closest tiles)', candidates);
+    if (strip !== null) {
+      missing.push(`the best indicator candidate is one of a strip of ${strip.length} tiles, ${tileKey(strip[0])} to `
+        + `${tileKey(strip[strip.length - 1])}, that change together, as a trace tool's scrolling event list does: pass `
+        + "--indicator-tile r,c on the VI's indicator");
+    } else if (indicatorChosen === null) missing.push('no indicator tile met the selection rule: pass --indicator-tile r,c');
+    throw new CrosscheckError(clockChosen.length === 0 || strip === null ? 'no-tile' : 'ambiguous-indicator',
+      `${missing.join('; ')} (tile r,c is the 64-px square at x = 64c, y = 64r of the frame; candidates lists the closest tiles)`, candidates);
   }
 
   const reasons = [];

@@ -6,6 +6,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+### Fixed
+
+- Stage 6 timing check (`experiments/dett-timing`): a `no-tile` refusal lists first the indicator candidates that
+  matched the most run-close events, and no taskbar-clock tile. An automatic indicator choice inside a strip of 4 or
+  more adjacent tiles that change together, as a trace tool's event list does, is refused as `ambiguous-indicator`
+  and asks for `--indicator-tile`. The Windows Sandbox README gives the stage 6 capture checklist (#193).
+
 ## [3.0.0] - 2026-12-06
 
 ### Added
