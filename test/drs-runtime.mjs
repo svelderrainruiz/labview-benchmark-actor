@@ -347,12 +347,31 @@ try {
   const stderrFailure = redacted(Object.assign(new Error(`Command failed: powershell.exe -File ${station}\\tools\\check-traces.ps1`), {
     code: 4, stderr: `The folder ${runFolder} is not a finished run;\r\nsee ${station} or C:\\Other\\x.log or \\\\host\\share\\y Select a run.\r\n`,
   }));
-  assert.equal(stderrFailure, 'The folder <run folder> is not a finished run; see <path> or <path> or <path> Select a run.');
+  assert.equal(stderrFailure, 'The folder <run folder> is not a finished run; see <path> or <path>',
+    'an unquoted path is redacted to the end of its clause');
   assert.match(redacted(Object.assign(new Error('timed out'), { killed: true, stderr: '' })), /did not finish in time/);
   assert.match(redacted(Object.assign(new Error('spawn powershell.exe ENOENT'), { code: 'ENOENT' })), /powershell\.exe\) was not found/);
   assert.match(redacted(Object.assign(new Error('Command failed'), { code: 1, stderr: ' ' })), /exited with code 1 and gave no cause/);
   assert.equal(redacted(new Error(`Cannot read ${runFolder}\nnow`)), 'Cannot read <run folder> now');
-  assert.equal(redacted('D:\\elsewhere refused'), '<path> refused');
+  assert.equal(redacted('D:\\elsewhere refused'), '<path>');
+  // Synthetic paths with spaces: no segment of any of them may reach a notification or tooltip.
+  const spaced = [
+    ['Cannot open "C:\\Trace Files\\Private Session.log" now.', 'Cannot open <path> now.'],
+    ["Cannot open 'C:\\Trace Files\\Private Session.log' now.", 'Cannot open <path> now.'],
+    ['Cannot open C:\\Trace Files\\Private Session.log', 'Cannot open <path>'],
+    ['Cannot open "\\\\trace host\\Shared Traces\\Private Session.log"; retry.', 'Cannot open <path>; retry.'],
+    ['Cannot open \\\\trace host\\Shared Traces\\Private Session.log; retry.', 'Cannot open <path>; retry.'],
+    ['Cannot open C:/Trace Files/Private Session.log | retry.', 'Cannot open <path> | retry.'],
+  ];
+  for (const [message, expected] of spaced) {
+    const text = redacted(new Error(message));
+    assert.equal(text, expected, `redacts ${message}`);
+    for (const segment of ['Trace Files', 'Private', 'Session', 'trace host', 'Shared Traces', '.log']) {
+      assert(!text.includes(segment), `${JSON.stringify(text)} holds no path segment ${segment}`);
+    }
+  }
+  assert.equal(redacted(new Error('The station refused: exit code 3; see its README.')), 'The station refused: exit code 3; see its README.',
+    'a message without a path is unchanged');
 
   const tracesFolder = path.join(root, 'NITraces');
   assert.deepEqual(listTraceFiles(tracesFolder), []);

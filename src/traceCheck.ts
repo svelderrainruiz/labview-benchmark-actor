@@ -228,14 +228,25 @@ export function traceCheckFailure(error: unknown, knownPaths: { runFolder: strin
   const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : '';
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
   let line: string;
-  if (stderr) line = stderr.replace(/[\r\n]+/g, ' ');
+  if (stderr) line = stderr;
   else if (error instanceof Error && 'killed' in error && error.killed) line = 'The station trace check did not finish in time. Retry, and check Node.js 24 on PATH.';
   else if (code === 'ENOENT') line = 'Windows PowerShell (powershell.exe) was not found, so the traces were not checked.';
   else if (typeof code === 'number') line = `The station trace check exited with code ${code} and gave no cause. Reinstall the pinned station release and check Node.js 24 on PATH.`;
-  else line = error instanceof Error ? error.message.replace(/[\r\n]+/g, ' ') : String(error);
-  let redacted = line.split(knownPaths.runFolder).join('<run folder>');
+  else line = error instanceof Error ? error.message : String(error);
+  return redactPaths(line, knownPaths).replace(/[\r\n]+/g, ' ').trim();
+}
+
+/**
+ * Replaces the run folder and the other known paths, then every remaining absolute path: a quoted drive or UNC path
+ * whole, and an unquoted one from its start to the end of its clause (the next quote, `;`, `|` or line end), since a
+ * path may hold spaces. Some words after an unquoted path may go with it; no part of a path stays.
+ */
+export function redactPaths(text: string, knownPaths: { runFolder: string; others: readonly string[] }): string {
+  let redacted = knownPaths.runFolder ? text.split(knownPaths.runFolder).join('<run folder>') : text;
   for (const known of [...knownPaths.others].filter(Boolean).sort((a, b) => b.length - a.length)) redacted = redacted.split(known).join('<path>');
-  return redacted.replace(/(?:\b[A-Za-z]:[\\/]|\\\\[^\\\s]+\\)[^\s"'<>|;,]*/g, '<path>').trim();
+  return redacted
+    .replace(/(["'])(?:[A-Za-z]:[\\/]|\\\\)[^\r\n]*?\1/g, '<path>')
+    .replace(/(?:\b[A-Za-z]:[\\/]|\\\\(?=[^\\\s]))[^"';|\r\n]*/g, (match) => `<path>${/\s$/.test(match) ? ' ' : ''}`);
 }
 
 export interface TraceFile {
