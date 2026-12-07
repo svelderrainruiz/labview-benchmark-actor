@@ -20,15 +20,17 @@
 //   shares at least 90 % of its change times), as a trace tool's scrolling event list does.
 //
 // Only whole seconds and events whose whole window lies inside the frames are expected. #19's thresholds are
-// evaluated at the capture's frame-rate setting (captureMaxFps in 2.0.0, fps in 1.6.7; --fps overrides): clock p50
-// <= 100 ms and p95 <= 1000/fps + 60 ms, indicator p95 <= 1000/fps + 150 ms. --window-ms from,to keeps only the
-// frames with tMs in [from, to], and only pairs of consecutive frames both inside it, as the prototype did.
+// evaluated at a frame interval: clock p50 <= 100 ms and p95 <= frame interval + 60 ms, indicator p95 <= frame
+// interval + 150 ms. --window-ms from,to keeps only the frames with tMs in [from, to], and only pairs of consecutive
+// frames both inside it, as the prototype did.
 //
-// The recorder may deliver fewer frames than its setting (#170). capture.deliveredFps is (frames - 1) x 1000 / span
-// of the frames inside the window, and capture.frameIntervalMs the { min, p50, p95, max } of the intervals between
-// consecutive ones. The thresholds stay on the setting, the stricter basis (thresholds.basis "setting"); when the
-// delivered p50 interval is more than 1.2 times the setting's, the verdict adds a line to warnings, which never
-// changes the verdict.
+// The recorder may deliver fewer frames than its frame-rate setting (captureMaxFps in 2.0.0, fps in 1.6.7; --fps
+// overrides), #170. capture.deliveredFps is (frames - 1) x 1000 / span of the frames inside the window, and
+// capture.frameIntervalMs the { min, p50, p95, max } of the intervals between consecutive ones. The frame interval
+// of the thresholds is the delivered p50 interval when there are at least 2 intervals and their p50 is above 0
+// (thresholds.basis "delivered"); otherwise it is the setting's 1000 / fps (thresholds.basis "setting"), and
+// warnings says why. When the delivered p50 interval is more than 1.2 times the setting's, warnings also says so; no
+// warning changes the verdict.
 //
 // Prints one JSON verdict of aggregates (no per-frame data, absolute times or paths) and exits 0 for PASS and 1 for
 // a measured FAIL. It exits 2 and prints { error: { code, offset, message } } for a usage error and for input it
@@ -55,6 +57,7 @@ export const CLOCK_RULE = Object.freeze({ minChangesPerSecond: 0.8, maxChangesPe
 export const INDICATOR_RULE = Object.freeze({ minMatchedShare: 0.9, minNearEventShare: 0.8 });
 export const STRIP_RULE = Object.freeze({ minTiles: 4, minSharedShare: 0.9 });
 export const DELIVERED_INTERVAL_WARN_RATIO = 1.2;
+export const MIN_DELIVERED_INTERVALS = 2;
 const CANDIDATES_SHOWN = 10;
 
 export class CrosscheckError extends Error {
@@ -67,11 +70,16 @@ export class CrosscheckError extends Error {
   }
 }
 
+/** #19's Stage 6 thresholds at a frame interval in ms, or null without a usable one. */
+export function thresholdsAt(frameIntervalMs) {
+  if (typeof frameIntervalMs !== 'number' || !Number.isFinite(frameIntervalMs) || frameIntervalMs <= 0) return null;
+  return { frameIntervalMs, clockP50Ms: 100, clockP95Ms: frameIntervalMs + 60, indicatorP95Ms: frameIntervalMs + 150 };
+}
+
 /** #19's Stage 6 thresholds at a frame-rate setting, or null without a usable one. */
 export function thresholdsFor(fps) {
   if (typeof fps !== 'number' || !Number.isFinite(fps) || fps <= 0) return null;
-  const frameIntervalMs = 1000 / fps;
-  return { frameIntervalMs, clockP50Ms: 100, clockP95Ms: frameIntervalMs + 60, indicatorP95Ms: frameIntervalMs + 150 };
+  return thresholdsAt(1000 / fps);
 }
 
 function round3(v) {
@@ -267,10 +275,11 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
   }
   const frameRate = fps ?? tilesDoc.fps ?? null;
   const fpsSource = fps !== null ? 'option' : tilesDoc.fps === null || tilesDoc.fps === undefined ? null : tilesDoc.fpsSource ?? null;
-  const thresholds = thresholdsFor(frameRate);
-  if (thresholds === null) {
+  const setting = thresholdsFor(frameRate);
+  if (setting === null) {
     throw new CrosscheckError('no-frame-rate', 'the tiles document has no usable frame-rate setting (captureMaxFps, or fps in '
-      + "1.6.7), and #19's thresholds depend on it: pass --fps n with the setting the capture ran at");
+      + '1.6.7), and the verdict compares the delivered rate with it and falls back to it for the thresholds: pass --fps n '
+      + 'with the setting the capture ran at');
   }
   const { startMs, frames } = tilesDoc;
   const windowText = windowMs === null ? null : `--window-ms ${windowMs[0]},${windowMs[1]}`;
@@ -364,6 +373,26 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
       `${missing.join('; ')} (tile r,c is the 64-px square at x = 64c, y = 64r of the frame; candidates lists the closest tiles)`, candidates);
   }
 
+  const spanMs = lastT - firstT;
+  const deliveredFps = spanMs > 0 ? round3(((framesInWindow - 1) * 1000) / spanMs) : null;
+  const interval = summarize(frameIntervals);
+  const delivered = frameIntervals.length >= MIN_DELIVERED_INTERVALS ? thresholdsAt(interval.p50) : null;
+  const basis = delivered === null ? 'setting' : 'delivered';
+  const thresholds = delivered ?? setting;
+  const warnings = [];
+  // (1.2 x 1000) / fps, because 1.2 x (1000 / fps) is just under 100 at 12 fps and would count a p50 of 100 ms as more.
+  if (interval.p50 !== null && interval.p50 > (DELIVERED_INTERVAL_WARN_RATIO * 1000) / frameRate) {
+    warnings.push(`the recorder delivered ${deliveredFps} fps (frame interval p50 ${round3(interval.p50)} ms), below the `
+      + `${frameRate} fps setting (${round3(setting.frameIntervalMs)} ms)`);
+  }
+  if (basis === 'setting') {
+    const why = frameIntervals.length < MIN_DELIVERED_INTERVALS
+      ? `the capture has ${frameIntervals.length} frame interval${frameIntervals.length === 1 ? '' : 's'}, fewer than the `
+        + `${MIN_DELIVERED_INTERVALS} a delivered p50 needs`
+      : `the delivered frame interval p50 is ${round3(interval.p50)} ms, not above 0`;
+    warnings.push(`${why}, so the thresholds use the ${frameRate} fps setting's frame interval (${round3(setting.frameIntervalMs)} ms)`);
+  }
+
   const reasons = [];
   const clockEntries = clockChosen.map((tile) => clockJson(tile, clockOf(tile), thresholds));
   for (const entry of clockEntries) {
@@ -383,15 +412,6 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
   }
   const indicatorPass = im.matched > 0 && im.stats.p95 <= thresholds.indicatorP95Ms;
 
-  const spanMs = lastT - firstT;
-  const deliveredFps = spanMs > 0 ? round3(((framesInWindow - 1) * 1000) / spanMs) : null;
-  const interval = summarize(frameIntervals);
-  const warnings = [];
-  if (interval.p50 !== null && interval.p50 > DELIVERED_INTERVAL_WARN_RATIO * thresholds.frameIntervalMs) {
-    warnings.push(`the recorder delivered ${deliveredFps} fps (frame interval p50 ${round3(interval.p50)} ms), below the `
-      + `${frameRate} fps setting (${round3(thresholds.frameIntervalMs)} ms); the thresholds stay on the setting, the stricter basis`);
-  }
-
   return {
     schema: VERDICT_SCHEMA,
     verdict: clockPass && indicatorPass ? 'PASS' : 'FAIL',
@@ -401,7 +421,7 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
     fpsSource,
     frameClock: tilesDoc.frameClock ?? null,
     thresholds: {
-      basis: 'setting',
+      basis,
       frameIntervalMs: round3(thresholds.frameIntervalMs),
       clockP50Ms: thresholds.clockP50Ms,
       clockP95Ms: round3(thresholds.clockP95Ms),

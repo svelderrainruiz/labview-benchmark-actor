@@ -656,7 +656,7 @@ try {
     assertEq([clock.everyChange.count, clock.everyChange.p50Ms], [39, 50.25], 'clock every-change phase');
     assertEq(v.indicator.autoTile, [0, 1], 'the indicator tile');
     assertEq([v.indicator.matched, v.indicator.expected, v.indicator.minMs, v.indicator.p50Ms, v.indicator.maxMs, v.indicator.nearEventShare], [10, 10, 150, 150, 150, 1], 'indicator latency');
-    assertEq(v.thresholds, { basis: 'setting', frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 }, 'thresholds at 10 fps');
+    assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 }, 'thresholds at the delivered 100 ms interval, which the 10 fps setting gives too');
     assertEq([v.capture.deliveredFps, v.capture.frameIntervalMs, v.warnings], [10, { min: 100, p50: 100, p95: 100, max: 100 }, []], 'the delivered rate meets the setting: no warning');
     const busy = v.candidates.indicator.find((c) => c.tile[0] === 0 && c.tile[1] === 2);
     assert(busy !== undefined && busy.meetsRule === false && busy.nearEventShare < 0.8, 'the busy tile fails the 80 % rule');
@@ -891,7 +891,7 @@ check('crosscheck: frames without a whole second or a run-close event inside the
   assertEq([run.status, run.out.error.code], [2, 'no-events'], 'overrides cannot measure without events');
 });
 
-check('crosscheck: a 1.6.7-like capture (clock +540 ms, indicator +600 ms) FAILs at 12 fps', () => {
+check('crosscheck: a 1.6.7-like capture (clock +540 ms, indicator +600 ms) FAILs at a 12 fps setting', () => {
   const events = readDettTrace(fixture).events;
   const closes = events.filter((e) => e.eventType === 26);
   const startMs = Math.floor(closes[0].epochMs / 1000) * 1000 - 100000;
@@ -905,11 +905,12 @@ check('crosscheck: a 1.6.7-like capture (clock +540 ms, indicator +600 ms) FAILs
   assertEq([v.verdict, v.clock.autoTiles, v.indicator.autoTile], ['FAIL', [[18, 89]], [6, 65]], 'verdict and tiles');
   assertEq([v.indicator.matched, v.indicator.expected, v.events.runClose], [47, 47, 47], 'indicator counts');
   assert(Math.abs(v.indicator.p95Ms - 600) < 0.001 && Math.abs(v.clock.tiles[0].p50Ms - 540) < 0.001, 'latencies');
-  assert(v.reasons.some((r) => r.includes('p50 540 ms > 100 ms')) && v.reasons.some((r) => r.includes('> 233.333 ms')), `reasons: ${v.reasons.join('; ')}`);
+  assert(v.reasons.some((r) => r.includes('p50 540 ms > 100 ms')) && v.reasons.some((r) => r.includes('> 250 ms')), `reasons: ${v.reasons.join('; ')}`);
+  // The measured values are those before #193; the frames are 100 ms apart, so since #170 the limits are 160 and 250 ms.
   assertKeeps(v, {
     verdict: 'FAIL',
-    reasons: ['clock tile 18,89: p50 540 ms > 100 ms', 'clock tile 18,89: p95 540 ms > 143.333 ms', 'indicator tile 6,65: p95 600 ms > 233.333 ms'],
-    thresholds: { frameIntervalMs: 83.333, clockP50Ms: 100, clockP95Ms: 143.333, indicatorP95Ms: 233.333 },
+    reasons: ['clock tile 18,89: p50 540 ms > 100 ms', 'clock tile 18,89: p95 540 ms > 160 ms', 'indicator tile 6,65: p95 600 ms > 250 ms'],
+    thresholds: { basis: 'delivered', frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 },
     capture: { frames: 1807, framesInWindow: 1807, framesUsed: 1806, windowMs: null, spanMs: 160000 },
     events: { total: 188, runClose: 47, runCloseInFrames: 47 },
     clock: { autoTiles: [[18, 89]], tiles: [{ changes: 159, changesPerSecond: 0.994, matched: 159, expected: 159, coverage: 1, p5Ms: 540, p95Ms: 540, spreadMs: 0, pass: false }] },
@@ -929,20 +930,83 @@ function spacedCapture(intervalMs, fps = 12, spanMs = 20000, events = [3000, 600
   return { doc: tilesDoc(frames, fps), events: events.map((epochMs) => ({ eventType: 26, epochMs })) };
 }
 
-check('crosscheck: frames 117 ms apart at a 12 fps setting give about 8.5 delivered fps and one warning; the thresholds stay on the setting (#170)', () => {
+check('crosscheck: frames 117 ms apart at a 12 fps setting give about 8.5 delivered fps, one warning and thresholds on the delivered interval (#170)', () => {
   const { doc, events } = spacedCapture(117);
   const v = crosscheck(doc, events);
   assertEq([v.verdict, v.fps, v.capture.deliveredFps], ['PASS', 12, 8.547], 'the verdict and both rates');
   assertEq(v.capture.frameIntervalMs, { min: 117, p50: 117, p95: 117, max: 117 }, 'the delivered frame intervals');
-  assertEq(v.thresholds, { basis: 'setting', frameIntervalMs: 83.333, clockP50Ms: 100, clockP95Ms: 143.333, indicatorP95Ms: 233.333 }, 'the thresholds at the setting');
+  assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 117, clockP50Ms: 100, clockP95Ms: 177, indicatorP95Ms: 267 }, 'the thresholds at the delivered p50 interval');
   assertEq(v.warnings.length, 1, `one warning: ${json(v.warnings)}`);
   assert(v.warnings[0].includes('8.547 fps') && v.warnings[0].includes('p50 117 ms') && v.warnings[0].includes('12 fps setting'), `the warning: ${v.warnings[0]}`);
   const windowed = crosscheck(doc, events, { windowMs: [2000, 18000] });
-  assertEq([windowed.capture.deliveredFps, windowed.capture.frameIntervalMs.p50, windowed.warnings.length], [8.547, 117, 1], 'inside --window-ms');
+  assertEq([windowed.capture.deliveredFps, windowed.capture.frameIntervalMs.p50, windowed.thresholds.clockP95Ms, windowed.warnings.length], [8.547, 117, 177, 1], 'inside --window-ms');
   const run = crosscheckCli(doc, events);
-  assertEq([run.status, run.out.capture.deliveredFps, run.out.warnings.length], [0, 8.547, 1], 'the CLI prints both rates and the warning');
+  assertEq([run.status, run.out.capture.deliveredFps, run.out.thresholds.basis, run.out.thresholds.indicatorP95Ms, run.out.warnings.length], [0, 8.547, 'delivered', 267, 1], 'the CLI prints both rates, the delivered thresholds and the warning');
+});
+
+check("crosscheck: frames 83.333 ms apart at a 12 fps setting give the setting's limits on the delivered basis and no warning (#170)", () => {
+  const { doc, events } = spacedCapture(83.333);
+  const v = crosscheck(doc, events);
+  assertEq([v.verdict, v.capture.deliveredFps, v.capture.frameIntervalMs.p50, v.warnings], ['PASS', 12, 83.333, []], 'the verdict, the delivered rate and no warning');
+  assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 83.333, clockP50Ms: 100, clockP95Ms: 143.333, indicatorP95Ms: 233.333 }, 'the same limits as the setting');
+  const ten = crosscheck(spacedCapture(100).doc, events);
+  assertEq([ten.capture.frameIntervalMs.p50, ten.thresholds.clockP95Ms, ten.warnings], [100, 160, []], 'a p50 interval of exactly 1.2 times the setting gives no warning');
   const near = crosscheck(spacedCapture(95).doc, events);
-  assertEq([near.capture.frameIntervalMs.p50, near.warnings], [95, []], 'a p50 interval under 1.2 times the setting gives no warning');
+  assertEq([near.capture.frameIntervalMs.p50, near.thresholds.clockP95Ms, near.warnings], [95, 155, []], 'a p50 interval under 1.2 times the setting gives no warning');
+});
+
+// A capture shaped like the 3.0.0 stage 6 one at its 12 fps setting: in each second s, 8 frames 112.6 ms apart, the
+// first latencies[s] ms into the second, where the clock tile [18, 89] changes; the indicator [6, 65] changes on the
+// first frame at or after each run-close event.
+function shapedCapture(latencies, events = [3400, 6400, 9400, 12400, 15400]) {
+  const frames = [];
+  latencies.forEach((latency, s) => {
+    for (let j = 0; j < 8; j += 1) frames.push({ tMs: s * 1000 + latency + j * 112.6, tiles: j === 0 ? [[18, 89]] : [] });
+  });
+  for (const e of events) frames.find((f) => f.tMs >= e).tiles.push([6, 65]);
+  return { doc: tilesDoc(frames), events: events.map((epochMs) => ({ eventType: 26, epochMs })) };
+}
+
+// Clock latencies of 28 to 88 ms in seconds 1 to 16 and top in seconds 17 to 19, so that the clock p95 is top.
+const shapedLatencies = (top) => range(20).map((s) => (s >= 17 ? top : 24 + 4 * s));
+
+check('crosscheck: a capture shaped like 3.0.0 (frame interval p50 112.6 ms, clock p95 144.911 ms) PASSes on the delivered basis (#170)', () => {
+  const { doc, events } = shapedCapture(shapedLatencies(144.911));
+  const v = crosscheck(doc, events);
+  assertEq([v.verdict, v.reasons, v.clock.autoTiles, v.indicator.autoTile], ['PASS', [], [[18, 89]], [6, 65]], 'verdict and tiles');
+  assertEq([v.capture.frameIntervalMs.p50, v.clock.tiles[0].p50Ms, v.clock.tiles[0].p95Ms], [112.6, 64, 144.911], 'the frame interval p50 and the clock latency');
+  assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 112.6, clockP50Ms: 100, clockP95Ms: 172.6, indicatorP95Ms: 262.6 }, 'the thresholds at the delivered p50 interval');
+  assert(v.clock.tiles[0].p95Ms > thresholdsFor(12).clockP95Ms, 'the same clock p95 is above the 12 fps setting limit of 143.333 ms, the 3.0.0 FAIL');
+  assertEq(v.warnings.length, 1, `the 1.2 times warning: ${json(v.warnings)}`);
+  assert(v.warnings[0].includes('p50 112.6 ms') && v.warnings[0].includes('12 fps setting'), `the warning: ${v.warnings[0]}`);
+});
+
+check('crosscheck: the same capture with a clock p95 above the delivered p50 + 60 ms FAILs (#170)', () => {
+  const { doc, events } = shapedCapture(shapedLatencies(173));
+  const v = crosscheck(doc, events);
+  assertEq([v.verdict, v.reasons, v.thresholds.basis, v.thresholds.clockP95Ms], ['FAIL', ['clock tile 18,89: p95 173 ms > 172.6 ms'], 'delivered', 172.6], 'verdict and reason');
+  assertEq([v.clock.pass, v.indicator.pass], [false, true], 'only the clock fails');
+  assertEq(crosscheckCli(doc, events).status, 1, 'the CLI exits 1 for FAIL');
+});
+
+check('crosscheck: with fewer than 2 frame intervals the thresholds fall back to the setting with a warning (#170)', () => {
+  // A single frame is refused before any threshold applies, so the smallest capture that reaches a verdict with fewer
+  // than 2 intervals has 2 frames (one interval); its tiles are passed as overrides and match nothing.
+  const frames = [{ tMs: 0, tiles: [] }, { tMs: 3000, tiles: [[18, 89], [6, 65]] }];
+  const events = [{ eventType: 26, epochMs: 1500 }];
+  assertThrows(() => crosscheck(tilesDoc(frames.slice(0, 1)), events), CrosscheckError, 'no-frame-pairs', 'a 1-frame capture');
+  const v = crosscheck(tilesDoc(frames), events, { clockTiles: [[18, 89]], indicatorTile: [6, 65] });
+  assertEq([v.verdict, v.capture.frameIntervalMs, v.capture.deliveredFps], ['FAIL', { min: 3000, p50: 3000, p95: 3000, max: 3000 }, 0.333], 'the verdict and the one interval');
+  assertEq(v.thresholds, { basis: 'setting', frameIntervalMs: 83.333, clockP50Ms: 100, clockP95Ms: 143.333, indicatorP95Ms: 233.333 }, 'the thresholds at the setting');
+  const fallback = v.warnings.filter((w) => w.includes('1 frame interval') && w.includes('12 fps setting'));
+  assertEq(fallback.length, 1, `the fallback warning: ${json(v.warnings)}`);
+  const run = crosscheckCli(tilesDoc(frames), events, ['--clock-tile', '18,89', '--indicator-tile', '6,65']);
+  assertEq([run.status, run.out.thresholds.basis, run.out.warnings.length], [1, 'setting', v.warnings.length], 'the CLI states the basis and the warning');
+  const reversed = spacedCapture(100);
+  reversed.doc.frames.reverse();
+  const back = crosscheck(reversed.doc, reversed.events);
+  assertEq([back.capture.frameIntervalMs.p50, back.thresholds.basis, back.thresholds.clockP95Ms], [-100, 'setting', 143.333], 'frames listed backwards give no delivered interval');
+  assert(back.warnings.some((w) => w.includes('p50 is -100 ms, not above 0')), `the warning: ${json(back.warnings)}`);
 });
 
 const failed = results.filter((r) => !r.ok);
