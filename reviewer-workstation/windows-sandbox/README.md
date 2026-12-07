@@ -127,14 +127,19 @@ takes `-Out` (the new results folder), `-WhatIf` and `-Network` (always refused)
    and would otherwise be measured instead of the indicator; the refusal `ambiguous-indicator` reports such a strip.
 2. **Runs.** Start the capture, then click **Run** once per run: at least 40 runs, about one second apart. Do not use
    **Run Continuously**.
-3. **Run folder.** Each capture is a `captures\run-<uuid>` folder under `labviewBenchmarkActor.captureStorageRoot`
+3. **Stop.** After the last run, run **LabVIEW Benchmark Actor: Stop LabVIEW Capture** from the Command Palette and
+   wait for it to finish: the **LabVIEW Benchmark Actor** Output channel shows `capture stopped: <n> frames, …` and
+   the **LabVIEW Launch Frame Correlator** opens on the capture. Stop writes the run folder's `capture.json` as it
+   finishes, and `measure-stage6.ps1` refuses a run folder without it. If Stop reports
+   `Assemble LabVIEW capture failed: …` instead, the run folder may have no `capture.json`: capture again.
+4. **Run folder.** Each capture is a `captures\run-<uuid>` folder under `labviewBenchmarkActor.captureStorageRoot`
    (or the extension's global storage when that setting is empty); take the newest one. Create `NITraces` in it.
-4. **DETT.** Save the trace into `<run folder>\NITraces\`, keeping DETT's default name `Main Application Instance.det`.
+5. **DETT.** Save the trace into `<run folder>\NITraces\`, keeping DETT's default name `Main Application Instance.det`.
    Then use DETT **File » Export** (Ctrl+E) to write the `.txt` into the same `NITraces` folder, with an absolute time
    of day: keep DETT's default time format `HH:mm:ss.fffffff` (24-hour) on the General page of the Options dialog,
    because a 12-hour `hh` format moves an afternoon export 12 hours away from the `.det`. NI describes the steps in
    [Saving or Exporting Trace Data](https://www.ni.com/docs/en-US/bundle/labview-desktop-execution-trace-toolkit/page/saving-or-exporting-trace-data.html).
-5. **NI I/O Trace.** Save the I/O Trace log into the same `NITraces` folder.
+6. **NI I/O Trace.** Save the I/O Trace log into the same `NITraces` folder.
 
 Then, from `reviewer-workstation\windows-sandbox`, run:
 
