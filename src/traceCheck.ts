@@ -338,3 +338,53 @@ export class TraceFolderWatcher {
     this.disposed = true;
   }
 }
+
+/**
+ * Serializes the trace checks of each run. A request while a check of the same run is in flight waits for it, then
+ * runs one fresh check, which every request that waited with it shares; so a caller always gets a result from a
+ * check that started after its request. `apply` gets a result only when its check is the most recently started one
+ * of any run, so an older result that ends late never replaces a newer one.
+ */
+interface QueuedCheck<T> {
+  check: () => Promise<T>;
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(reason: unknown): void;
+}
+
+export class TraceCheckQueue<T> {
+  private readonly runs = new Map<string, { queued?: QueuedCheck<T> }>();
+  private started = 0;
+
+  constructor(private readonly apply: (result: T) => void) {}
+
+  request(key: string, check: () => Promise<T>): Promise<T> {
+    const run = this.runs.get(key);
+    if (!run) return this.start(key, check);
+    if (!run.queued) {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<T>((onResolve, onReject) => { resolve = onResolve; reject = onReject; });
+      run.queued = { check, promise, resolve, reject };
+    }
+    return run.queued.promise;
+  }
+
+  private start(key: string, check: () => Promise<T>): Promise<T> {
+    const sequence = ++this.started;
+    const run: { queued?: QueuedCheck<T> } = {};
+    this.runs.set(key, run);
+    const result = Promise.resolve().then(check).then((value) => {
+      if (sequence === this.started) this.apply(value);
+      return value;
+    });
+    // The next check starts in the same step that ends this one, so no request can slip in between.
+    const settle = (): void => {
+      const { queued } = run;
+      if (!queued) this.runs.delete(key);
+      else this.start(key, queued.check).then(queued.resolve, queued.reject);
+    };
+    result.then(settle, settle);
+    return result;
+  }
+}

@@ -12,7 +12,7 @@ const fsPromises = require('node:fs/promises');
 const { checkDrsTraces, DETT_EXPORT_HINT, detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
 const {
   captureUtcOffset, hasNoTraces, listTraceFiles, parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_STEPS, traceCheckFailure,
-  traceCheckLines, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceStatusText, utcOffsetText,
+  traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceStatusText, utcOffsetText,
 } = require('../out/traceCheck.js');
 const { installPinnedDrs } = require('../out/drsPin.js');
 const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-drs-runtime-')));
@@ -453,6 +453,56 @@ try {
     await tickAt(30000);
     assert.equal(rechecks, 3, 'the re-saved set is checked only once');
     again.dispose();
+  }
+  {
+    // F1: every check of a run goes through one queue; Status and Output take only the newest started check's result.
+    const applied = [];
+    const queue = new TraceCheckQueue((result) => applied.push(result));
+    const pending = [];
+    const stationCheck = (label) => () => new Promise((resolve, reject) => { pending.push({ label, resolve, reject }); });
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    let clock = 0;
+    const auto = new TraceFolderWatcher({ list: () => [{ name: 'f.csv', size: 1, mtimeMs: 1 }], now: () => clock, stableMs: 0,
+      check: async () => { await queue.request('run-f', stationCheck('automatic')); } });
+    auto.tick(); auto.tick();
+    await settle();
+    assert.deepEqual(pending.map((p) => p.label), ['automatic'], 'the watcher\'s automatic check goes through the queue');
+    const onDemand = queue.request('run-f', stationCheck('on demand'));
+    const preOpen = queue.request('run-f', stationCheck('pre-open'));
+    await settle();
+    assert.equal(pending.length, 1, 'a request while a check of the run is in flight waits for it');
+    pending[0].resolve('old files');
+    await settle();
+    assert.deepEqual(pending.map((p) => p.label), ['automatic', 'on demand'], 'then exactly one fresh check runs');
+    pending[1].resolve('current files');
+    assert.deepEqual([await onDemand, await preOpen], ['current files', 'current files'],
+      'requests that waited together share the fresh check, which started after them');
+    assert.deepEqual(applied, ['old files', 'current files'], 'the newer result is the one left applied');
+    await settle();
+    const later = queue.request('run-f', stationCheck('later'));
+    await settle();
+    assert.equal(pending.length, 3, 'an idle run starts its check at once');
+    pending[2].resolve('later files');
+    assert.equal(await later, 'later files');
+
+    const slow = queue.request('run-g', stationCheck('run g'));
+    const fast = queue.request('run-h', stationCheck('run h'));
+    await settle();
+    pending[4].resolve('run h result');
+    await fast;
+    pending[3].resolve('run g result');
+    assert.equal(await slow, 'run g result', 'a stale check still answers its caller');
+    assert.equal(applied.at(-1), 'run h result', 'a stale result that ends last is dropped, so the newer status stays');
+
+    const failed = queue.request('run-i', stationCheck('failing'));
+    const afterFailure = queue.request('run-i', stationCheck('after failure'));
+    await settle();
+    pending[5].reject(new Error('station gone'));
+    await assert.rejects(failed, /station gone/);
+    await settle();
+    pending[6].resolve('recovered');
+    assert.equal(await afterFailure, 'recovered', 'a waiting request still gets its fresh check after a failed one');
+    auto.dispose();
   }
   watcher.dispose();
   files = [];

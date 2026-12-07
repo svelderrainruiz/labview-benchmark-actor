@@ -52,7 +52,13 @@
    times for 2 s (30 s while a `.det` lacks its `.txt` or a `.nitrace` its
    export), LBA checks it once. Any change starts the wait again and makes the
    set due again, so a file saved again in place, or a set removed and saved
-   back, is checked again. Checks never overlap.
+   back, is checked again. Checks never overlap: every check of a run (the
+   automatic one, Check traces, the status bar item, Check Traces for Capture
+   and the gate before DIAdem) goes through one queue. A request while a check
+   of the run is running waits for it, then gets one fresh check, shared by
+   every request that waited, so it judges the files as they are after the
+   request. The Output channel and the status bar take only the result of the
+   most recently started check, so an older result never replaces a newer one.
 4. **The check.** LBA runs the verified pinned install's
    `tools/check-traces.ps1` with `powershell.exe -File`, the run folder and,
    when `capture.json` has a `startMs`, the host's UTC offset at that time as

@@ -45,6 +45,7 @@ import {
   traceCheckFailure,
   traceCheckLines,
   type TraceCheckOutcome,
+  TraceCheckQueue,
   traceFindingsText,
   TraceFolderWatcher,
   traceGate,
@@ -2615,19 +2616,29 @@ function drsPaths(context: vscode.ExtensionContext): DrsPaths {
 
 /**
  * LBA-REQ-129: checks one run's traces with the pinned station, passing the host's UTC offset at the capture start.
- * Output and the status bar get the verdict, the aggregates and each finding with its fix; never a path or trace content.
+ * Every check of a run goes through `traceChecks`: one at a time per run, and a request waits for a running check and
+ * gets a fresh one. Output and the status bar get the verdict, the aggregates and each finding with its fix, from the
+ * most recently started check only; never a path or trace content.
  */
 async function checkRunTraces(
   context: vscode.ExtensionContext, output: vscode.OutputChannel, runFolder: string, runId: string,
 ): Promise<TraceCheckOutcome> {
-  const paths = drsPaths(context);
-  let outcome: TraceCheckOutcome;
-  try {
-    const expectUtcOffset = captureUtcOffset(runFolder);
-    outcome = await checkDrsTraces(paths, expectUtcOffset === undefined ? { runFolder } : { runFolder, expectUtcOffset });
-  } catch (error) {
-    outcome = { status: 'error', message: traceCheckFailure(error, { runFolder, others: [paths.packageDirectory, paths.storageDirectory] }) };
-  }
+  const result = await traceChecks.request(path.resolve(runFolder), async () => {
+    const paths = drsPaths(context);
+    let outcome: TraceCheckOutcome;
+    try {
+      const expectUtcOffset = captureUtcOffset(runFolder);
+      outcome = await checkDrsTraces(paths, expectUtcOffset === undefined ? { runFolder } : { runFolder, expectUtcOffset });
+    } catch (error) {
+      outcome = { status: 'error', message: traceCheckFailure(error, { runFolder, others: [paths.packageDirectory, paths.storageDirectory] }) };
+    }
+    return { output, runId, outcome };
+  });
+  return result.outcome;
+}
+
+/** LBA-REQ-129: writes a check's verdict to Output and the status bar. */
+function showTraceOutcome({ output, runId, outcome }: { output: vscode.OutputChannel; runId: string; outcome: TraceCheckOutcome }): void {
   const label = `[Traces] run ${runId}`;
   if (outcome.status === 'unsupported') output.appendLine(`${label}: ${TRACE_CHECK_UNSUPPORTED}`);
   else if (outcome.status === 'error') output.appendLine(`${label}: the trace check did not run. ${outcome.message}`);
@@ -2638,8 +2649,9 @@ async function checkRunTraces(
   status.tooltip = `Run ${runId}\n${tooltip}`;
   status.command = { command: 'labviewBenchmarkActor.checkTracesForCapture', title: 'Check Traces for Capture', arguments: [runId] };
   status.show();
-  return outcome;
 }
+
+const traceChecks = new TraceCheckQueue(showTraceOutcome);
 
 /** LBA-REQ-129: tells the developer the verdict of a check they asked for. */
 function notifyTraceOutcome(outcome: TraceCheckOutcome, runId: string): void {

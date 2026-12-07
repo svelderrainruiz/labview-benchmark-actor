@@ -4719,6 +4719,10 @@ progressively.
     write times have not changed for 2 s (30 s while a `.det` lacks its `.txt` or a `.nitrace` its export) is
     checked once. Any change starts the wait again and makes the set due again, so a file saved again in place,
     or a set removed and saved back, is checked again; checks never overlap.
+  - Every check of a run (automatic, from the guide, the status bar item, **Check Traces for Capture** or the
+    gate before DIAdem) runs one at a time. A request while a check of the run is running waits for it, then
+    gets one fresh check, shared by every request that waited, so the gate judges the files after its request.
+    The Output channel and the status bar take only the result of the most recently started check.
   - A check runs the verified pinned station's `tools/check-traces.ps1 -RunFolder <run folder>`, with
     `-ExpectUtcOffset` as one argument holding the host's UTC offset at the capture's `startMs` when
     `capture.json` has one. Only one stdout line in the `drs-trace-check@1` shape, whose verdict matches its

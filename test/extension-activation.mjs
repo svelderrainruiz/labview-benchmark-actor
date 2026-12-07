@@ -674,6 +674,27 @@ try {
       quickPickQueue.push(undefined);
       await checkTraces();
       assert(drsTraceChecks.length === asked, 'cancelling the picker checks nothing');
+      // F1: a pre-open check while another check of the run is in flight waits for it, then runs a fresh check, and
+      // the older result never replaces the newer status.
+      const pauseTick = () => new Promise((resolve) => setImmediate(resolve));
+      let releaseOlder;
+      drsTraceCheck = () => new Promise((resolve) => {
+        releaseOlder = () => resolve(stationCheck('fail', [traceFinding('dett-txt', 'fail', 'The old .txt is relative.', 'Export it again.')]));
+      });
+      const checksBefore = drsTraceChecks.length;
+      const launchesBefore = drsLaunches.length;
+      const older = checkTraces(runIds[0]);
+      for (let i = 0; i < 50 && drsTraceChecks.length === checksBefore; i += 1) await pauseTick();
+      drsTraceCheck = async () => stationCheck('pass', []);
+      const gated = capture(runIds[0]);
+      for (let i = 0; i < 20; i += 1) await pauseTick();
+      assert(drsTraceChecks.length === checksBefore + 1, 'the pre-open check waits for the check in flight');
+      releaseOlder();
+      await Promise.all([older, gated]);
+      assert(drsTraceChecks.length === checksBefore + 2 && drsLaunches.length === launchesBefore + 1,
+        'the pre-open check is a fresh check of the current files, and its pass opens DIAdem');
+      assert(statusBarItems.at(-1).text === '$(pass) Traces: pass', 'the older result does not replace the newer status');
+      asked = drsTraceChecks.length;
     } finally {
       restoreTracePlatform();
     }
