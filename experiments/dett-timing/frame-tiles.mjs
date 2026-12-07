@@ -10,7 +10,9 @@
 // plane is kept, so memory does not grow with the capture.
 //
 // The tiles document holds startMs, the frame rate setting and, per frame, tMs and the changed [row, col] tiles:
-// no pixels, file names or paths. With --out it is written there and stdout gets only a summary without per-frame
+// no pixels, file names or paths. It also holds the rate the recorder delivered (#170): deliveredFps, (frames - 1) x
+// 1000 / span over every frame capture.json lists, and frameIntervalMs, the { min, p50, p95, max } of the intervals
+// between consecutive frame times. With --out it is written there and stdout gets only a summary without per-frame
 // data or start time; without --out the document goes to stdout. A refusal prints { error: { code, message } }
 // and exits 1; a usage error exits 2.
 //
@@ -22,6 +24,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { summarize } from './stats.mjs';
 
 export const TILES_SCHEMA = 'labview-benchmark-actor/dett-timing-tiles@1';
 export const TILE_PX = 64;
@@ -297,6 +300,20 @@ function frameRateSetting(capture, meta) {
   return { fps: null, fpsSource: null };
 }
 
+const round3 = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : null);
+
+// The rate the recorder delivered, from every listed frame time (#170).
+function deliveredRate(times) {
+  const sorted = [...times].sort((a, b) => a - b);
+  const intervals = sorted.slice(1).map((t, i) => t - sorted[i]);
+  const spanMs = sorted.length > 1 ? sorted[sorted.length - 1] - sorted[0] : 0;
+  const s = summarize(intervals);
+  return {
+    deliveredFps: spanMs > 0 ? round3(((sorted.length - 1) * 1000) / spanMs) : null,
+    frameIntervalMs: { min: round3(s.min), p50: round3(s.p50), p95: round3(s.p95), max: round3(s.max) },
+  };
+}
+
 /** Run the tile pass over a capture folder and return the tiles document. Throws FrameTilesError. */
 export function frameTiles(runDir, { maxPixels = MAX_PIXELS } = {}) {
   let capture;
@@ -373,6 +390,7 @@ export function frameTiles(runDir, { maxPixels = MAX_PIXELS } = {}) {
     schema: TILES_SCHEMA,
     startMs: capture.startMs,
     ...frameRateSetting(capture, meta),
+    ...deliveredRate(capture.frames.map((frame) => frame.tMs)),
     frameClock,
     tilePx: TILE_PX,
     pixelThreshold: PIXEL_THRESHOLD,

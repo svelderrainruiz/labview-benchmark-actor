@@ -24,6 +24,12 @@
 // <= 100 ms and p95 <= 1000/fps + 60 ms, indicator p95 <= 1000/fps + 150 ms. --window-ms from,to keeps only the
 // frames with tMs in [from, to], and only pairs of consecutive frames both inside it, as the prototype did.
 //
+// The recorder may deliver fewer frames than its setting (#170). capture.deliveredFps is (frames - 1) x 1000 / span
+// of the frames inside the window, and capture.frameIntervalMs the { min, p50, p95, max } of the intervals between
+// consecutive ones. The thresholds stay on the setting, the stricter basis (thresholds.basis "setting"); when the
+// delivered p50 interval is more than 1.2 times the setting's, the verdict adds a line to warnings, which never
+// changes the verdict.
+//
 // Prints one JSON verdict of aggregates (no per-frame data, absolute times or paths) and exits 0 for PASS and 1 for
 // a measured FAIL. It exits 2 and prints { error: { code, offset, message } } for a usage error and for input it
 // refuses or cannot measure, the message naming the cause and the remedy: no frame-rate setting (no-frame-rate),
@@ -48,6 +54,7 @@ export const INDICATOR_WINDOW_MS = Object.freeze({ from: -300, to: 1000 });
 export const CLOCK_RULE = Object.freeze({ minChangesPerSecond: 0.8, maxChangesPerSecond: 1.5, minCoverage: 0.9, maxSpreadMs: 500 });
 export const INDICATOR_RULE = Object.freeze({ minMatchedShare: 0.9, minNearEventShare: 0.8 });
 export const STRIP_RULE = Object.freeze({ minTiles: 4, minSharedShare: 0.9 });
+export const DELIVERED_INTERVAL_WARN_RATIO = 1.2;
 const CANDIDATES_SHOWN = 10;
 
 export class CrosscheckError extends Error {
@@ -270,6 +277,7 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
 
   const inWindow = (t) => windowMs === null || (t >= windowMs[0] && t <= windowMs[1]);
   const changeTimes = new Map();
+  const frameIntervals = [];
   let framesInWindow = 0;
   let framesUsed = 0;
   let firstT = Infinity;
@@ -279,6 +287,7 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
     framesInWindow += 1;
     firstT = Math.min(firstT, frame.tMs);
     lastT = Math.max(lastT, frame.tMs);
+    if (i > 0 && inWindow(frames[i - 1].tMs)) frameIntervals.push(frame.tMs - frames[i - 1].tMs);
     if (i === 0 || frame.baseline === true || !inWindow(frames[i - 1].tMs)) return;
     framesUsed += 1;
     for (const tile of frame.tiles) {
@@ -374,14 +383,25 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
   }
   const indicatorPass = im.matched > 0 && im.stats.p95 <= thresholds.indicatorP95Ms;
 
+  const spanMs = lastT - firstT;
+  const deliveredFps = spanMs > 0 ? round3(((framesInWindow - 1) * 1000) / spanMs) : null;
+  const interval = summarize(frameIntervals);
+  const warnings = [];
+  if (interval.p50 !== null && interval.p50 > DELIVERED_INTERVAL_WARN_RATIO * thresholds.frameIntervalMs) {
+    warnings.push(`the recorder delivered ${deliveredFps} fps (frame interval p50 ${round3(interval.p50)} ms), below the `
+      + `${frameRate} fps setting (${round3(thresholds.frameIntervalMs)} ms); the thresholds stay on the setting, the stricter basis`);
+  }
+
   return {
     schema: VERDICT_SCHEMA,
     verdict: clockPass && indicatorPass ? 'PASS' : 'FAIL',
     reasons,
+    warnings,
     fps: frameRate,
     fpsSource,
     frameClock: tilesDoc.frameClock ?? null,
     thresholds: {
+      basis: 'setting',
       frameIntervalMs: round3(thresholds.frameIntervalMs),
       clockP50Ms: thresholds.clockP50Ms,
       clockP95Ms: round3(thresholds.clockP95Ms),
@@ -392,7 +412,9 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
       framesInWindow,
       framesUsed,
       windowMs: windowMs === null ? null : [windowMs[0], windowMs[1]],
-      spanMs: round3(lastT - firstT),
+      spanMs: round3(spanMs),
+      deliveredFps,
+      frameIntervalMs: { min: round3(interval.min), p50: round3(interval.p50), p95: round3(interval.p95), max: round3(interval.max) },
       tileRows: tilesDoc.tileRows,
       tileCols: tilesDoc.tileCols,
       sizeChanges: isCount(tilesDoc.sizeChanges) ? tilesDoc.sizeChanges : null,

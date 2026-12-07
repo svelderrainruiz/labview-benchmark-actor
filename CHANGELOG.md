@@ -12,6 +12,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   matched the most run-close events, and no taskbar-clock tile. An automatic indicator choice inside a strip of 4 or
   more adjacent tiles that change together, as a trace tool's event list does, is refused as `ambiguous-indicator`
   and asks for `--indicator-tile`. The Windows Sandbox README gives the stage 6 capture checklist (#193).
+- The stage 6 verdict and the tiles document report the frame rate the recorder delivered next to the setting:
+  `deliveredFps` and `frameIntervalMs` (`min`, `p50`, `p95`, `max`). The thresholds stay on the setting, the
+  stricter basis, which the verdict states as `thresholds.basis: "setting"`; a delivered p50 interval more than 1.2
+  times the setting's adds a line to the verdict's new `warnings` list. The README no longer says that capture is
+  exactly 12 FPS: on the operator's laptop a 5760×2160 desktop delivered 8.31 fps at the 12 fps setting (#170).
 
 ## [3.0.0] - 2026-12-06
 
