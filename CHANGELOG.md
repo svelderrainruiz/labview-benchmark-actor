@@ -27,8 +27,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   with the intervals taken between the frames in time order, also when a capture lists them out of order. The
   3.0.0 stage 6 FAIL is not rewritten by this change: that capture's clock p95 of 144.911 ms was over the 143.333 ms
   limit of the 12 fps setting while its frames arrived 112.6 ms apart at p50, and stage 6 is run again on 3.0.1 by
-  the same procedure. The README no longer says that capture is exactly 12 FPS: on the operator's laptop a
-  5760×2160 desktop delivered 8.31 fps at the 12 fps setting.
+  the same procedure. The README no longer says that capture is exactly 12 FPS on a clock shared with the resource
+  counters: on the operator's laptop a 5760×2160 desktop delivered 8.31 fps at the 12 fps setting, and the counters
+  are sampled about every 100 ms on Windows and every 0.1 s plus the read time on Linux.
 
 ## [3.0.0] - 2026-12-06
 
