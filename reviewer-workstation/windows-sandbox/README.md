@@ -136,8 +136,15 @@ takes `-Out` (the new results folder), `-WhatIf` and `-Network` (always refused)
    [Saving or Exporting Trace Data](https://www.ni.com/docs/en-US/bundle/labview-desktop-execution-trace-toolkit/page/saving-or-exporting-trace-data.html).
 5. **NI I/O Trace.** Save the I/O Trace log into the same `NITraces` folder.
 
-Then run `measure-stage6.ps1 -CandidateRepo <checkout> -RunFolder <run folder> -Det "NITraces\Main Application Instance.det"`,
-adding `-IndicatorTile r,c` on the VI's indicator when the refusal asks for it.
+Then, from `reviewer-workstation\windows-sandbox`, run:
+
+```powershell
+.\measure-stage6.ps1 -CandidateRepo <checkout> -RunFolder <run folder> -Det "NITraces\Main Application Instance.det" -Kit <kit> -Out <results folder>
+```
+
+`<checkout>` is the candidate checkout, `<kit>` the station kit folder (it holds the node of the candidate's
+`.nvmrc`; `-NodeDir` may name that node instead), and `<results folder>` a folder that does not exist yet, where
+`stage6-verdict.json` is written. Add `-IndicatorTile r,c` on the VI's indicator when the refusal asks for it.
 
 ## Visual verdict routes
 
