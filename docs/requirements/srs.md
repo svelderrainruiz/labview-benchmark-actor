@@ -4395,10 +4395,14 @@ progressively.
     no file is added.
   - A refusal or a station failure, such as a non-zero exit, gives a one-line cause and a fix hint in a warning
     and in the Output channel.
+  - When the station refuses a run because its DETT `.det` and `.txt` pair is missing (the run has no UTC
+    offset) or its `.txt` was exported in relative time, the fix hint is the DETT export step: File » Export
+    (Ctrl+E) into the same `NITraces` folder, keeping DETT's default time format `HH:mm:ss.fffffff`. It does not
+    suggest `--utc-offset`, which the entry command cannot take (#194).
   - The command sends no capture byte over the network.
 - Verification: Planned. `npm test` with a fake station: a read-only synthetic run folder listed before and
   after the run; station roots that are empty, relative, equal to a run folder and inside one; a non-zero exit
-  with its line of cause; and no network call (T-119). The DIAdem VIEW part is checked by hand on a license
+  with its line of cause; a refusal for a missing DETT pair, whose hint is the export step; and no network call (T-119). The DIAdem VIEW part is checked by hand on a license
   holder's machine and recorded without data, as DRS checks its layouts; no release gate needs DIAdem.
 
 ### LBA-REQ-120: The ecosystem's requirements open in the DIAdem Reviewer Station
