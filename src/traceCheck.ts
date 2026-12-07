@@ -15,7 +15,7 @@ export const NO_TRACES_FINDING = 'no-traces';
 export const NI_TRACE_SAVE_URL = 'https://www.ni.com/docs/en-US/bundle/labview-desktop-execution-trace-toolkit/page/saving-or-exporting-trace-data.html';
 /** The trace kinds the station reads from `NITraces`, at most one file each (DRS ADR-0014). */
 export const TRACE_KINDS = ['.det', '.txt', '.nitrace', '.xml', '.csv'] as const;
-/** How long the trace files must keep their names and sizes before the watcher checks them. */
+/** How long the trace files must keep their names, sizes and write times before the watcher checks them. */
 export const TRACE_STABLE_MS = 2000;
 /** The longer wait for a set that lacks a file the steps make (a `.det` without its `.txt`, a `.nitrace` without its export). */
 export const TRACE_INCOMPLETE_STABLE_MS = 30000;
@@ -252,6 +252,8 @@ export function redactPaths(text: string, knownPaths: { runFolder: string; other
 export interface TraceFile {
   name: string;
   size: number;
+  /** The last write time, so a file saved again with the same size still counts as changed. */
+  mtimeMs: number;
 }
 
 function traceKindOf(name: string): string | undefined {
@@ -259,7 +261,7 @@ function traceKindOf(name: string): string | undefined {
   return TRACE_KINDS.find((kind) => lower.endsWith(kind));
 }
 
-/** The trace files of a `NITraces` folder with their sizes; a folder that is gone has none. */
+/** The trace files of a `NITraces` folder with their sizes and write times; a folder that is gone has none. */
 export function listTraceFiles(folder: string): TraceFile[] {
   let entries;
   try {
@@ -271,7 +273,8 @@ export function listTraceFiles(folder: string): TraceFile[] {
   for (const entry of entries) {
     if (!entry.isFile() || !traceKindOf(entry.name)) continue;
     try {
-      files.push({ name: entry.name, size: statSync(join(folder, entry.name)).size });
+      const stats = statSync(join(folder, entry.name));
+      files.push({ name: entry.name, size: stats.size, mtimeMs: stats.mtimeMs });
     } catch {
       /* removed while listed */
     }
@@ -296,9 +299,10 @@ export interface TraceWatcherOptions {
 }
 
 /**
- * Checks a `NITraces` folder once per stable set of trace files. Each tick lists the files; a set whose names and sizes
- * have not changed for `stableMs` (or `incompleteStableMs` while a file the steps make is missing) is checked once.
- * A change starts the wait again, and a check never overlaps another.
+ * Checks a `NITraces` folder once per stable set of trace files. Each tick lists the files; a set whose names, sizes
+ * and write times have not changed for `stableMs` (or `incompleteStableMs` while a file the steps make is missing) is
+ * checked once. Any change starts the wait again and makes the set due for a check again, even when it returns to a
+ * set already checked. A check never overlaps another.
  */
 export class TraceFolderWatcher {
   private signature: string | undefined;
@@ -313,10 +317,11 @@ export class TraceFolderWatcher {
     if (this.disposed || this.running) return;
     const now = (this.options.now ?? Date.now)();
     const files = this.options.list();
-    const signature = files.map((file) => `${file.name}\u0000${file.size}`).sort().join('\n');
+    const signature = files.map((file) => `${file.name}\u0000${file.size}\u0000${file.mtimeMs}`).sort().join('\n');
     if (signature !== this.signature) {
       this.signature = signature;
       this.since = now;
+      this.checked = undefined;
       return;
     }
     if (files.length === 0 || signature === this.checked) return;

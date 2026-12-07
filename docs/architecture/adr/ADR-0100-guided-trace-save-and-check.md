@@ -48,9 +48,11 @@
    Ctrl+E `.txt` export, the `.nitrace` and its comma-delimited export, all in
    `NITraces`. It links NI's DETT page on saving and exporting trace data.
 3. **Automatic check.** While the guide is open, LBA lists the trace files in
-   `NITraces` each second. Once a set has kept its names and sizes for 2 s
-   (30 s while a `.det` lacks its `.txt` or a `.nitrace` its export), LBA
-   checks it once. A change starts the wait again, and checks never overlap.
+   `NITraces` each second. Once a set has kept its names, sizes and write
+   times for 2 s (30 s while a `.det` lacks its `.txt` or a `.nitrace` its
+   export), LBA checks it once. Any change starts the wait again and makes the
+   set due again, so a file saved again in place, or a set removed and saved
+   back, is checked again. Checks never overlap.
 4. **The check.** LBA runs the verified pinned install's
    `tools/check-traces.ps1` with `powershell.exe -File`, the run folder and,
    when `capture.json` has a `startMs`, the host's UTC offset at that time as

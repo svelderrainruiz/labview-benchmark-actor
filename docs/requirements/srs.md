@@ -4715,9 +4715,10 @@ progressively.
     its default name, then File » Export, Ctrl+E, the `.txt` with an absolute time of day and the Tab
     delimiter) and the NI I/O Trace steps (save the `.nitrace`, then File » Export the comma-delimited export,
     into the same folder). It links NI's page on saving or exporting DETT trace data.
-  - While the guide is open, the extension lists the trace files in `NITraces`. A set whose names and sizes
-    have not changed for 2 s (30 s while a `.det` lacks its `.txt` or a `.nitrace` its export) is checked
-    once; a change starts the wait again, and checks never overlap.
+  - While the guide is open, the extension lists the trace files in `NITraces`. A set whose names, sizes and
+    write times have not changed for 2 s (30 s while a `.det` lacks its `.txt` or a `.nitrace` its export) is
+    checked once. Any change starts the wait again and makes the set due again, so a file saved again in place,
+    or a set removed and saved back, is checked again; checks never overlap.
   - A check runs the verified pinned station's `tools/check-traces.ps1 -RunFolder <run folder>`, with
     `-ExpectUtcOffset` as one argument holding the host's UTC offset at the capture's `startMs` when
     `capture.json` has one. Only one stdout line in the `drs-trace-check@1` shape, whose verdict matches its

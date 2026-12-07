@@ -379,8 +379,10 @@ try {
   await writeFile(path.join(tracesFolder, 'Main Application Instance.det'), 'four');
   await writeFile(path.join(tracesFolder, 'Main Application Instance.TXT'), 'tx');
   await writeFile(path.join(tracesFolder, 'notes.log'), 'ignored');
-  assert.deepEqual(listTraceFiles(tracesFolder).sort((a, b) => a.name.localeCompare(b.name)),
+  const listed = listTraceFiles(tracesFolder).sort((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(listed.map(({ name, size }) => ({ name, size })),
     [{ name: 'Main Application Instance.det', size: 4 }, { name: 'Main Application Instance.TXT', size: 2 }]);
+  assert(listed.every((file) => Number.isFinite(file.mtimeMs) && file.mtimeMs > 0), 'each listed trace file has its write time');
   assert.deepEqual([[], ['a.det'], ['a.det', 'a.txt'], ['a.txt'], ['b.nitrace'], ['b.nitrace', 'b.csv'], ['b.nitrace', 'b.xml'],
     ['b.csv'], ['notes.log']].map(traceSetComplete), [false, false, true, false, false, true, true, true, false]);
 
@@ -425,6 +427,33 @@ try {
   clockWatcher.tick(); clockWatcher.tick();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(checks, 5, 'the watcher keeps the real clock by default');
+  {
+    // A set that changes and comes back, or a file saved again in place, is due for a check again.
+    let clock = 0;
+    let set = [];
+    let rechecks = 0;
+    const setA = [{ name: 'e.det', size: 4, mtimeMs: 1000 }, { name: 'e.txt', size: 2, mtimeMs: 1000 }];
+    const again = new TraceFolderWatcher({ list: () => set, now: () => clock, check: async () => { rechecks += 1; } });
+    const tickAt = async (ms) => { clock = ms; again.tick(); await new Promise((resolve) => setImmediate(resolve)); };
+    set = setA;
+    await tickAt(0); await tickAt(3000);
+    assert.equal(rechecks, 1, 'set A is checked once stable');
+    await tickAt(6000); await tickAt(9000);
+    assert.equal(rechecks, 1, 'an unchanged set is still checked only once');
+    set = [];
+    await tickAt(10000); await tickAt(13000);
+    set = setA;
+    await tickAt(14000); await tickAt(15000);
+    assert.equal(rechecks, 1, 'set A back again waits until it settles');
+    await tickAt(17000);
+    assert.equal(rechecks, 2, 'A, then no files, then A again is checked again');
+    set = [{ ...setA[0], mtimeMs: 20000 }, setA[1]];
+    await tickAt(20000); await tickAt(23000);
+    assert.equal(rechecks, 3, 'a file saved again with the same name and size is checked again');
+    await tickAt(30000);
+    assert.equal(rechecks, 3, 'the re-saved set is checked only once');
+    again.dispose();
+  }
   watcher.dispose();
   files = [];
   at(70000); files = [{ name: 'c.det', size: 1 }, { name: 'c.txt', size: 1 }]; at(71000); at(90000);
