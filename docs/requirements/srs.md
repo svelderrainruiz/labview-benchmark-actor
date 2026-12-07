@@ -4738,7 +4738,8 @@ progressively.
     traces"), the guide still shows, and DIAdem opens as before.
   - The Output channel and a status bar item get the verdict, the trace kinds found, the aggregates and each
     finding with its fix; the item checks the run again when clicked. No path or trace content is shown or
-    logged.
+    logged: the cause of a check that cannot run loses the run folder, the station paths, every quoted drive or
+    UNC path and every unquoted one up to the end of its clause, including paths with spaces.
 - Verification: Planned. `node test/drs-runtime.mjs` (the result's validation, the gate, the text, the UTC
   offset, the folder watcher on a fake clock, and the station call on a package fixture with and without
   `tools/check-traces.ps1`) and `node test/extension-activation.mjs` (the guide's actions and automatic check,

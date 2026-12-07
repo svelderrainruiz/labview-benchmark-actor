@@ -75,7 +75,10 @@
 6. **What is shown.** The verdict, the trace kinds found, the aggregates and
    each finding with its fix go to the Output channel and a status bar item,
    which checks again when clicked. No path or trace content is shown or
-   logged; the causes of a check that cannot run are redacted.
+   logged; the causes of a check that cannot run are redacted: the run
+   folder and the station paths by name, a quoted drive or UNC path whole,
+   and an unquoted one from its start to the end of its clause, since a path
+   may hold spaces.
 7. **Check Traces for Capture** runs the same check on demand for the latest
    or a picked run (Windows).
 
