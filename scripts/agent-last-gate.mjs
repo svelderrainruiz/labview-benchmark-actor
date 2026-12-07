@@ -16,6 +16,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { readZipEntries } from '../src/zip.cjs';
+import { DRS_PIN_PATH, checkPackagedDrsPin, readDrsPin } from './packaged-drs-pin.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -79,26 +81,45 @@ if (skipTests) {
   record('local-gates', ok, m ? m[0] : 'verify-local-gates did not report a pass count');
 }
 
-// --- 3. packaging allow-set (only runtime content ships; #123 leak class) ---
+// The package is built before check 3 is recorded, so check 3 reads the pinned DRS archive from the packaged bytes.
+const ls = runShell('npx vsce ls');
+const packaged = runShell('npm run package');
+const vsixPath = join(root, 'labview-benchmark-actor.vsix');
+const vsixBuilt = packaged.status === 0 && existsSync(vsixPath);
+let vsixEntries = new Map();
+if (vsixBuilt) {
+  try {
+    vsixEntries = readZipEntries(readFileSync(vsixPath));
+  } catch {
+    // An unreadable package leaves no packaged bytes, so check 3 fails on the archive digest.
+  }
+}
+
+// --- 3. packaging allow-set (only runtime content ships; #123 leak class) and the pinned DRS archive (#186) ---
 {
-  const ls = runShell('npx vsce ls');
   const files = String(ls.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const strays = files.filter((f) => !ALLOW_SET.some((rx) => rx.test(f)));
-  const missingRuntimeFiles = ['media/AGENTS.md', 'media/agents.manifest.json', 'drs/drs-pin.json'].filter((file) => !files.includes(file));
-  const ok = ls.status === 0 && files.length > 0 && strays.length === 0 && missingRuntimeFiles.length === 0;
+  const pinOnDisk = join(root, DRS_PIN_PATH);
+  const pinText = vsixEntries.get(`extension/${DRS_PIN_PATH}`)?.toString('utf8')
+    ?? (existsSync(pinOnDisk) ? readFileSync(pinOnDisk, 'utf8') : undefined);
+  const pinnedArchive = readDrsPin(pinText).archive;
+  const drs = checkPackagedDrsPin({ files, pinText, archiveBytes: pinnedArchive ? vsixEntries.get(`extension/${pinnedArchive}`) : undefined });
+  const missingRuntimeFiles = [...new Set([
+    ...['media/AGENTS.md', 'media/agents.manifest.json', 'drs/drs-pin.json'].filter((file) => !files.includes(file)),
+    ...drs.missing,
+  ])];
+  const ok = ls.status === 0 && files.length > 0 && strays.length === 0 && missingRuntimeFiles.length === 0 && drs.ok;
   record('vsix-allow-set', ok,
-    ok ? `${files.length} files, all within the runtime allow-set; embedded AGENTS contract present`
+    ok ? `${files.length} files, all within the runtime allow-set; embedded AGENTS contract present; ${drs.archive} matches the DRS pin SHA-256`
        : (ls.status !== 0
            ? `vsce ls failed: ${lastLine(ls.stderr)}`
-           : [`stray non-runtime files: ${strays.join(', ')}`, `missing runtime files: ${missingRuntimeFiles.join(', ')}`].filter((part) => !part.endsWith(': ')).join('; ')));
+           : [`stray non-runtime files: ${strays.join(', ')}`, `missing runtime files: ${missingRuntimeFiles.join(', ')}`, ...drs.findings].filter((part) => !part.endsWith(': ')).join('; ')));
 }
 
 // --- 4. packaged size (fail closed above the ceiling -- catches a VM-disk/node_modules leak) ---
 {
-  const pkg = runShell('npm run package');
-  const vsixPath = join(root, 'labview-benchmark-actor.vsix');
-  if (pkg.status !== 0 || !existsSync(vsixPath)) {
-    record('vsix-size', false, `vsce package failed: ${lastLine(pkg.stderr) || lastLine(pkg.stdout)}`);
+  if (!vsixBuilt) {
+    record('vsix-size', false, `vsce package failed: ${lastLine(packaged.stderr) || lastLine(packaged.stdout)}`);
   } else {
     const bytes = statSync(vsixPath).size;
     record('vsix-size', bytes <= SIZE_CEILING_BYTES,
