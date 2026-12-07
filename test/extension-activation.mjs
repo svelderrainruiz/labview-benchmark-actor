@@ -683,17 +683,18 @@ try {
         assert(modals === 2 && drsLaunches.length === launches + 1, 'a change that keeps the same warning asks once again, and accepting then opens');
         drsTraceCheck = lateExport;
         modals = 0;
+        // The queue key is lower-cased on win32 only, so the gate and the newer check must share the platform.
         onModal = async () => {
           drsTraceCheck = nowFails;
-          const restore = setPlatform('win32');
-          try {
-            await checkTraces(runIds[0]);
-          } finally {
-            restore();
-          }
+          await checkTraces(runIds[0]);
           return 'Open anyway';
         };
-        await capture(runIds[0]);
+        const restorePlatform = setPlatform('win32');
+        try {
+          await capture(runIds[0]);
+        } finally {
+          restorePlatform();
+        }
         assert(modals === 1 && drsLaunches.length === launches + 1 && /DIAdem was not started: the traces fail the check/.test(warnMessages.at(-1)),
           'a newer check of the run during the warning decides instead of the accepted warning');
       } finally {
