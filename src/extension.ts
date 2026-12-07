@@ -31,7 +31,26 @@ import { CaptureTdmsSink, TDMS_RAM_RESERVE_BYTES, tdmsFailureLines, tdmsStartFai
 import { ffmpegMetadataFilterHelpText, ffmpegRunnable, ffmpegVersionText, resolveFfmpegCommand } from './captureHost';
 import { type FrameClockState, frameGrabMaxAgeMs, FrameGrabStamper, FrameGrabTimesReader } from './frameGrabTimes';
 import { registerHumanTasks } from './humanTasks';
-import { detectDrs, drsFailureMessage, runDrs } from './drsRuntime';
+import { checkDrsTraces, detectDrs, type DrsPaths, drsFailureMessage, runDrs } from './drsRuntime';
+import {
+  captureUtcOffset,
+  hasNoTraces,
+  listTraceFiles,
+  NI_TRACE_SAVE_URL,
+  NITRACES_DIR,
+  TRACE_CHECK_UNSUPPORTED,
+  TRACE_GUIDE_MESSAGE,
+  TRACE_GUIDE_STEPS,
+  TRACE_WATCH_POLL_MS,
+  traceCheckFailure,
+  traceCheckLines,
+  type TraceCheckOutcome,
+  traceFindingsText,
+  TraceFolderWatcher,
+  traceGate,
+  traceInputsText,
+  traceStatusText,
+} from './traceCheck';
 import { resolveLbabusExecutable } from './lbabusPath';
 import { reviewerStationForEnvironment } from './reviewerStation';
 import {
@@ -1368,6 +1387,8 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
   }
   captureStarting = true;
   captureStopRequested = false;
+  // LBA-REQ-129: the last capture's trace guide stops watching its NITraces folder once another capture starts.
+  traceGuide?.dispose();
   try {
     await startCaptureLaunch(context, output, workload);
   } finally {
@@ -1925,6 +1946,7 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
     const achieved = achievedFramesPerSecond(record.frames.map((frame) => Number(frame.tMs)));
     const rate = `${achieved === null ? 'rate unknown' : `${achieved.toFixed(2)} fps achieved`}${cap.maxFps === undefined ? '' : ` (maximum ${cap.maxFps} fps)`}`;
     output.appendLine(`capture stopped: ${record.frameCount} frames, ${rate} -> correlator @ frame ${peakIndex + 1} (peak write; beacon written)`);
+    startTraceGuide(context, output, cap.dir, cap.runId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     writeCaptureSessionState(cap, 'failed', stoppedAt, output);
@@ -2583,11 +2605,166 @@ async function runThroughputLadderCommand(context: vscode.ExtensionContext, outp
   terminal.sendText(`node "${script}" --plane "${plane}" --rungs "${rungs}" --out "${outFile}"`);
 }
 
-function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.OutputChannel): void {
-  const paths = {
-    packageDirectory: path.join(context.extensionUri.fsPath, 'drs'),
-    storageDirectory: context.globalStorageUri.fsPath,
+// LBA-REQ-129: the trace guide of the last stopped capture, and the status bar item of the last trace check.
+let traceGuide: { dispose(): void } | undefined;
+let traceStatus: vscode.StatusBarItem | undefined;
+
+function drsPaths(context: vscode.ExtensionContext): DrsPaths {
+  return { packageDirectory: path.join(context.extensionUri.fsPath, 'drs'), storageDirectory: context.globalStorageUri.fsPath };
+}
+
+/**
+ * LBA-REQ-129: checks one run's traces with the pinned station, passing the host's UTC offset at the capture start.
+ * Output and the status bar get the verdict, the aggregates and each finding with its fix; never a path or trace content.
+ */
+async function checkRunTraces(
+  context: vscode.ExtensionContext, output: vscode.OutputChannel, runFolder: string, runId: string,
+): Promise<TraceCheckOutcome> {
+  const paths = drsPaths(context);
+  let outcome: TraceCheckOutcome;
+  try {
+    const expectUtcOffset = captureUtcOffset(runFolder);
+    outcome = await checkDrsTraces(paths, expectUtcOffset === undefined ? { runFolder } : { runFolder, expectUtcOffset });
+  } catch (error) {
+    outcome = { status: 'error', message: traceCheckFailure(error, { runFolder, others: [paths.packageDirectory, paths.storageDirectory] }) };
+  }
+  const label = `[Traces] run ${runId}`;
+  if (outcome.status === 'unsupported') output.appendLine(`${label}: ${TRACE_CHECK_UNSUPPORTED}`);
+  else if (outcome.status === 'error') output.appendLine(`${label}: the trace check did not run. ${outcome.message}`);
+  else for (const line of traceCheckLines(outcome.check)) output.appendLine(`${label}: ${line}`);
+  const status = traceStatus ??= vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
+  const { text, tooltip } = traceStatusText(outcome);
+  status.text = text;
+  status.tooltip = `Run ${runId}\n${tooltip}`;
+  status.command = { command: 'labviewBenchmarkActor.checkTracesForCapture', title: 'Check Traces for Capture', arguments: [runId] };
+  status.show();
+  return outcome;
+}
+
+/** LBA-REQ-129: tells the developer the verdict of a check they asked for. */
+function notifyTraceOutcome(outcome: TraceCheckOutcome, runId: string): void {
+  if (outcome.status === 'unsupported') {
+    void vscode.window.showInformationMessage(TRACE_CHECK_UNSUPPORTED);
+  } else if (outcome.status === 'error') {
+    void vscode.window.showWarningMessage(`The traces of run ${runId} were not checked. ${outcome.message}`);
+  } else if (outcome.check.verdict === 'pass') {
+    void vscode.window.showInformationMessage(`The traces of run ${runId} pass the check (${traceInputsText(outcome.check)}).`);
+  } else if (hasNoTraces(outcome.check)) {
+    void vscode.window.showInformationMessage(`Run ${runId} has no traces in NITraces yet. Traces are optional; DIAdem opens the capture without them.`);
+  } else {
+    void vscode.window.showWarningMessage(`The traces of run ${runId} ${outcome.check.verdict === 'fail' ? 'fail' : 'have warnings in'} the check. ${traceFindingsText(outcome.check)}`);
+  }
+}
+
+/**
+ * LBA-REQ-129: after Stop, creates the run's NITraces folder and shows the "Save your traces" guide. While the guide is
+ * open, LBA checks the traces each time their files stop changing. The guide closes when it is dismissed, when another
+ * capture starts, or when the extension deactivates.
+ */
+function startTraceGuide(context: vscode.ExtensionContext, output: vscode.OutputChannel, runFolder: string, runId: string): void {
+  if (process.platform !== 'win32') return;
+  traceGuide?.dispose();
+  const folder = path.join(runFolder, NITRACES_DIR);
+  try {
+    mkdirSync(folder, { recursive: true });
+  } catch (error) {
+    output.appendLine(`[Traces] run ${runId}: the NITraces folder was not created. ${traceCheckFailure(error, { runFolder, others: [] })}`);
+    return;
+  }
+  const watcher = new TraceFolderWatcher({
+    list: () => listTraceFiles(folder),
+    check: async () => { await checkRunTraces(context, output, runFolder, runId); },
+  });
+  const timer = setInterval(() => watcher.tick(), TRACE_WATCH_POLL_MS);
+  timer.unref?.();
+  let open = true;
+  const guide = {
+    dispose(): void {
+      open = false;
+      clearInterval(timer);
+      watcher.dispose();
+      if (traceGuide === guide) traceGuide = undefined;
+    },
   };
+  traceGuide = guide;
+  output.appendLine(`[Traces] run ${runId}: save DETT and NI I/O Trace into the run's NITraces folder; LBA checks them when their files stop changing`);
+  void (async () => {
+    while (open) {
+      const choice = await vscode.window.showInformationMessage(
+        TRACE_GUIDE_MESSAGE, 'Copy NITraces path', 'Reveal in File Explorer', 'Show steps', 'Check traces');
+      if (!open) return;
+      if (choice === 'Copy NITraces path') {
+        await vscode.env.clipboard.writeText(folder);
+      } else if (choice === 'Reveal in File Explorer') {
+        await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(folder));
+      } else if (choice === 'Show steps') {
+        const docs = await vscode.window.showInformationMessage(
+          'Save your traces into NITraces', { modal: true, detail: TRACE_GUIDE_STEPS }, 'Open NI documentation');
+        if (docs === 'Open NI documentation') await vscode.env.openExternal(vscode.Uri.parse(NI_TRACE_SAVE_URL));
+      } else if (choice === 'Check traces') {
+        notifyTraceOutcome(await checkRunTraces(context, output, runFolder, runId), runId);
+      } else {
+        guide.dispose();
+      }
+    }
+  })().catch((error: unknown) => {
+    guide.dispose();
+    output.appendLine(`[Traces] run ${runId}: the guide closed. ${traceCheckFailure(error, { runFolder, others: [] })}`);
+  });
+}
+
+/** The capture a DIAdem or trace command acts on: an explicit run ID or "latest", the only capture, or the picked one. */
+async function pickCapture(root: string, runId: unknown, placeHolder: string): Promise<{ dir: string; runId: string } | undefined> {
+  const captures = listCaptureDirs(root);
+  const first = captures[0];
+  if (!first) throw new Error('No completed capture is available. Capture and stop a LabVIEW launch first.');
+  if (runId !== undefined) {
+    if (typeof runId !== 'string') throw new Error('Choose a capture run ID or "latest".');
+    return resolveCaptureDir(root, runId);
+  }
+  if (captures.length === 1) return first;
+  return vscode.window.showQuickPick(captures.map((item, index) => ({
+    ...item, label: item.runId, description: index === 0 ? 'Latest capture' : '',
+  })), { placeHolder });
+}
+
+/**
+ * LBA-REQ-129: the trace check before Open Capture in DIAdem. A fail keeps DIAdem closed and shows the fixes, a warn
+ * asks to open anyway, and a pass or a run without traces opens. A station that cannot check opens as before.
+ */
+async function tracesAllowOpen(
+  context: vscode.ExtensionContext, output: vscode.OutputChannel, capture: { dir: string; runId: string },
+): Promise<boolean> {
+  const outcome = await checkRunTraces(context, output, capture.dir, capture.runId);
+  if (outcome.status === 'unsupported') return true;
+  if (outcome.status === 'error') {
+    const choice = await vscode.window.showWarningMessage(
+      'LBA could not check the traces before DIAdem.',
+      { modal: true, detail: `${outcome.message}\nOpen the capture without the check, or fix the cause and try again.` },
+      'Open anyway');
+    if (choice !== 'Open anyway') output.appendLine('[DIAdem] not started: the traces were not checked');
+    return choice === 'Open anyway';
+  }
+  const { check } = outcome;
+  const gate = traceGate(check);
+  if (gate === 'open') {
+    if (hasNoTraces(check)) output.appendLine(`[Traces] run ${capture.runId}: no traces were saved; traces are optional, so DIAdem opens the capture without them`);
+    return true;
+  }
+  if (gate === 'block') {
+    const message = 'DIAdem was not started: the traces fail the check. Fix them in the run\'s NITraces folder, then open the capture again.';
+    output.appendLine(`[DIAdem] ${message}`);
+    void vscode.window.showWarningMessage(`${message}\n${traceFindingsText(check, 'fail')}`);
+    return false;
+  }
+  const choice = await vscode.window.showWarningMessage(
+    'The traces have warnings. Open the capture in DIAdem anyway?', { modal: true, detail: traceFindingsText(check) }, 'Open anyway');
+  if (choice !== 'Open anyway') output.appendLine('[DIAdem] not started: the trace warnings were not accepted');
+  return choice === 'Open anyway';
+}
+
+function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.OutputChannel): void {
+  const paths = drsPaths(context);
   const key = 'labviewBenchmarkActor.diademAvailable';
   const available = Promise.resolve(vscode.commands.executeCommand('setContext', key, false))
     .then(() => detectDrs(paths))
@@ -2604,7 +2781,6 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     try {
       if (!await available) throw new Error('A supported 64-bit DIAdem installation was not detected. Reload after installing its prerequisites.');
       const root = capturesRoot(context);
-      const captures = listCaptureDirs(root);
       const config = vscode.workspace.getConfiguration('labviewBenchmarkActor');
       const options = {
         stationRoot: config.get<unknown>('drsStationRoot', ''),
@@ -2616,19 +2792,9 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
       };
       let message: string;
       if (kind === 'capture') {
-        const first = captures[0];
-        if (!first) throw new Error('No completed capture is available. Capture and stop a LabVIEW launch first.');
-        let capture = first;
-        if (runId !== undefined) {
-          if (typeof runId !== 'string') throw new Error('Choose a capture run ID or "latest".');
-          capture = resolveCaptureDir(root, runId);
-        } else if (captures.length > 1) {
-          const picked = await vscode.window.showQuickPick(captures.map((item, index) => ({
-            ...item, label: item.runId, description: index === 0 ? 'Latest capture' : '',
-          })), { placeHolder: 'Capture to open in DIAdem Reviewer Station' });
-          if (!picked) return;
-          capture = picked;
-        }
+        const capture = await pickCapture(root, runId, 'Capture to open in DIAdem Reviewer Station');
+        if (!capture) return;
+        if (!await tracesAllowOpen(context, output, capture)) return;
         message = await runDrs(paths, { ...options, kind, runFolder: capture.dir });
       } else {
         message = await runDrs(paths, { ...options, kind, snapshot: config.get<unknown>('requirementsSnapshot', '') });
@@ -2642,9 +2808,27 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     }
   }
 
+  async function checkTraces(runId?: unknown): Promise<void> {
+    try {
+      if (process.platform !== 'win32') {
+        void vscode.window.showWarningMessage('Check Traces for Capture needs Windows, where DETT, NI I/O Trace and the DIAdem Reviewer Station run.');
+        return;
+      }
+      const capture = await pickCapture(capturesRoot(context), runId, 'Capture whose traces to check');
+      if (!capture) return;
+      notifyTraceOutcome(await checkRunTraces(context, output, capture.dir, capture.runId), capture.runId);
+    } catch (error) {
+      const message = traceCheckFailure(error, { runFolder: capturesRoot(context), others: [paths.packageDirectory, paths.storageDirectory] });
+      output.appendLine(`[Traces] ${message}`);
+      void vscode.window.showWarningMessage(message);
+    }
+  }
+
   context.subscriptions.push(
     vscode.commands.registerCommand('labviewBenchmarkActor.openCaptureInDIAdem', (runId?: unknown) => open('capture', runId)),
     vscode.commands.registerCommand('labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem', () => open('requirements')),
+    vscode.commands.registerCommand('labviewBenchmarkActor.checkTracesForCapture', (runId?: unknown) => checkTraces(runId)),
+    { dispose: () => { traceGuide?.dispose(); traceStatus?.dispose(); traceStatus = undefined; } },
   );
 }
 

@@ -35,11 +35,13 @@
 | --- | --- | --- |
 | **Open Capture in DIAdem Reviewer Station** | `openCaptureInDIAdem` | Open the latest completed capture, or choose one when several exist, in the pinned station. A programmatic call may pass `"latest"` or a run ID to open it without the picker. |
 | **Review Ecosystem Requirements in DIAdem** | `reviewEcosystemRequirementsInDIAdem` | Open a local or verified public requirements snapshot in the pinned station. |
+| **Check Traces for Capture** | `checkTracesForCapture` | Check the saved DETT and NI I/O Trace files of the latest completed capture, or of one you choose, with the pinned station's read-only trace check. A programmatic call may pass `"latest"` or a run ID. |
 
-These commands are hidden unless activation detects a supported 64-bit Windows DIAdem
-registration. Install Node.js 24 or newer on PATH, then reload the window after changing
-prerequisites. Detection reads metadata only: it starts no DIAdem and checks no license.
-DIAdem and NI License Manager enforce the holder's license.
+The first two commands are hidden unless activation detects a supported 64-bit Windows DIAdem
+registration. **Check Traces for Capture** shows on Windows and needs no DIAdem. Install Node.js
+24 or newer on PATH, then reload the window after changing prerequisites. Detection reads
+metadata only: it starts no DIAdem and checks no license. DIAdem and NI License Manager enforce
+the holder's license.
 
 Set `labviewBenchmarkActor.drsStationRoot` in User Settings to an absolute output folder
 outside every capture. It must not be the captures folder itself, even before the first
@@ -61,6 +63,29 @@ in DETT and save the `.txt` next to it, keeping DETT's default time format `HH:m
 (a 24-hour time of day). See NI's
 [Saving or Exporting Trace Data](https://www.ni.com/docs/en-US/bundle/labview-desktop-execution-trace-toolkit/page/saving-or-exporting-trace-data.html).
 A run refused for a missing pair says so, with this step as its fix.
+
+When a capture stops on Windows, LBA creates the run's `NITraces` folder and shows **Save your
+traces**, with **Copy NITraces path**, **Reveal in File Explorer**, **Show steps** and **Check
+traces**. Show steps lists the save steps above, then saving the NI I/O Trace `.nitrace` and its
+comma-delimited export (**File » Export**) in the same folder. It also lists a step for before
+each capture: NI I/O Trace keeps only its most recent calls, so with capture stopped, open
+**Tools » Options** in NI I/O Trace and raise **Call history depth** above the calls the capture
+will make, or turn on logging to a file (see "Capture Options" in the NI I/O Trace help). Traces
+are optional.
+
+While the guide is open, LBA checks the saved traces with the pinned station's read-only trace
+check once their files stop changing. **Open Capture in DIAdem Reviewer Station** runs the same
+check first:
+
+- A `fail` keeps DIAdem closed and shows each failing finding with its fix.
+- A `warn` asks, showing each finding with its fix. Choose **Open anyway** to open the capture.
+- A `pass`, or a run without traces, opens without asking.
+- A check that cannot run asks the same way, with its cause.
+
+The Output channel and the **Traces** status bar item show the verdict, the trace kinds found, their
+counts and spans, and each finding with its fix; click the item to check again. They show no path
+or trace content. A pinned station release without the trace check says "The pinned station cannot
+check traces", and DIAdem opens the capture as before.
 
 Set `labviewBenchmarkActor.requirementsSnapshot` to an absolute local file path, or leave
 it empty for `ecosystem-requirements.json` from the latest public ecosystem release. Public

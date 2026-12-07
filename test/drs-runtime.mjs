@@ -9,7 +9,11 @@ import yazl from 'yazl';
 
 const require = createRequire(import.meta.url);
 const fsPromises = require('node:fs/promises');
-const { DETT_EXPORT_HINT, detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
+const { checkDrsTraces, DETT_EXPORT_HINT, detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
+const {
+  captureUtcOffset, hasNoTraces, listTraceFiles, parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_STEPS, traceCheckFailure,
+  traceCheckLines, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceStatusText, utcOffsetText,
+} = require('../out/traceCheck.js');
 const { installPinnedDrs } = require('../out/drsPin.js');
 const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-drs-runtime-')));
 try {
@@ -263,7 +267,196 @@ try {
   } finally {
     fsPromises.writeFile = originalWrite;
   }
+
+  // T-129 (LBA-REQ-129): the trace check's result, gate, text, expected UTC offset, folder watcher and station call.
+  const finding = (id, level, extra = {}) => ({ id, level, reason: null, message: `${id} message.`, fix: `${id} fix.`, ...extra });
+  const allInputs = { dettDet: true, dettTxt: true, ioTraceCapture: true, ioTraceExport: true };
+  const noInputs = { dettDet: false, dettTxt: false, ioTraceCapture: false, ioTraceExport: false };
+  const stationResult = (check) => `${JSON.stringify({ code: 0, check: {
+    schema: 'drs-trace-check@1', verdict: 'pass', inputs: allInputs, utcOffset: { minutes: -300, source: 'dett-pair' },
+    capture: { spanS: 12.5 }, dett: { events: 40, firstS: 0.25, lastS: 11 }, ioTrace: { calls: 9, firstS: 1, lastS: 10.04 },
+    findings: [], ...check,
+  } })}\r\n`;
+  const pass = parseTraceCheck(stationResult({}));
+  assert.deepEqual(pass, {
+    schema: 'drs-trace-check@1', verdict: 'pass', inputs: allInputs, utcOffset: { minutes: -300, source: 'dett-pair' },
+    captureSpanS: 12.5, dett: { count: 40, firstS: 0.25, lastS: 11 }, ioTrace: { count: 9, firstS: 1, lastS: 10.04 }, findings: [],
+  });
+  const bare = parseTraceCheck(stationResult({ utcOffset: undefined, capture: null, dett: null, ioTrace: undefined,
+    verdict: 'warn', findings: [finding('dett-txt-missing', 'warn', { reason: undefined })] }));
+  assert.deepEqual([bare.utcOffset, bare.captureSpanS, bare.dett, bare.ioTrace, bare.findings[0].reason],
+    [{ minutes: null, source: 'none' }, null, { count: null, firstS: null, lastS: null }, { count: null, firstS: null, lastS: null }, null]);
+  for (const invalid of [
+    '', '\n', `${stationResult({})}${stationResult({})}`, 'not json', '[]', JSON.stringify({ code: 1, check: {} }),
+    JSON.stringify({ code: 0 }), stationResult({ schema: 'drs-trace-check@2' }), stationResult({ inputs: { ...allInputs, dettTxt: 'yes' } }),
+    stationResult({ inputs: null }), stationResult({ findings: {} }), stationResult({ verdict: 'warn' }),
+    stationResult({ verdict: 'warn', findings: [finding('x', 'fail')] }), stationResult({ verdict: 'warn', findings: [finding('x', 'info')] }),
+    stationResult({ verdict: 'warn', findings: [finding('', 'warn')] }), stationResult({ verdict: 'warn', findings: [finding('x', 'warn', { fix: 1 })] }),
+    stationResult({ verdict: 'warn', findings: [finding('x', 'warn', { reason: 3 })] }), stationResult({ verdict: 'warn', findings: ['x'] }),
+    stationResult({ dett: { events: '40' } }), stationResult({ ioTrace: { calls: 1, firstS: 7777 } }).replace('7777', '1e999'),
+    stationResult({ dett: [] }), stationResult({ utcOffset: 'dett-pair' }), stationResult({ utcOffset: { source: 1 } }), stationResult({ capture: 12 }),
+  ]) {
+    assert.throws(() => parseTraceCheck(invalid), /invalid trace check result/, `refuses ${JSON.stringify(invalid)}`);
+  }
+  const lone = parseTraceCheck(stationResult({ verdict: 'warn', inputs: noInputs, findings: [finding('no-traces', 'warn')] }));
+  const historyDepth = parseTraceCheck(stationResult({ verdict: 'warn', findings: [finding('iotrace-history-depth', 'warn')] }));
+  const noTracesAndMore = parseTraceCheck(stationResult({ verdict: 'warn', inputs: noInputs, findings: [finding('no-traces', 'warn'), finding('capture-span', 'warn')] }));
+  const failing = parseTraceCheck(stationResult({ verdict: 'fail', findings: [finding('dett-txt', 'fail', { reason: 'relative-time' }), finding('dett-before-start', 'warn')] }));
+  assert.deepEqual([pass, lone, historyDepth, noTracesAndMore, failing].map(traceGate), ['open', 'open', 'confirm', 'confirm', 'block']);
+  assert.deepEqual([pass, lone, historyDepth, noTracesAndMore, failing].map(hasNoTraces), [false, true, false, false, false]);
+
+  assert.deepEqual([60, -300, 330, 0, -570, 840].map(utcOffsetText), ['+01:00', '-05:00', '+05:30', '+00:00', '-09:30', '+14:00']);
+  const offsetRun = path.join(root, 'run-offset');
+  await mkdir(offsetRun);
+  assert.equal(captureUtcOffset(offsetRun), undefined);
+  for (const body of ['not json', '[]', '{}', '{"startMs":"1"}']) {
+    await writeFile(path.join(offsetRun, 'capture.json'), body);
+    assert.equal(captureUtcOffset(offsetRun), undefined);
+  }
+  const startMs = Date.UTC(2025, 6, 1, 12);
+  await writeFile(path.join(offsetRun, 'capture.json'), JSON.stringify({ startMs }));
+  assert.equal(captureUtcOffset(offsetRun), utcOffsetText(-new Date(startMs).getTimezoneOffset()));
+
+  assert.deepEqual(traceCheckLines(failing), [
+    'verdict fail: DETT .det and .txt, NI I/O Trace .nitrace and export; DETT 40 event(s) from 0.3 s to 11 s; '
+      + 'NI I/O Trace 9 call(s) from 1 s to 10 s; capture 12.5 s; UTC offset -05:00 (dett-pair)',
+    'fail dett-txt: dett-txt message. Fix: dett-txt fix.',
+    'warn dett-before-start: dett-before-start message. Fix: dett-before-start fix.',
+  ]);
+  assert.deepEqual(traceCheckLines(bare), ['verdict warn: DETT .det and .txt, NI I/O Trace .nitrace and export',
+    'warn dett-txt-missing: dett-txt-missing message. Fix: dett-txt-missing fix.']);
+  assert.equal(traceInputsText(lone), 'no trace files in NITraces (traces are optional)');
+  assert.equal(traceInputsText(parseTraceCheck(stationResult({ inputs: { ...noInputs, dettDet: true } }))), 'DETT .det');
+  assert.equal(traceInputsText(parseTraceCheck(stationResult({ inputs: { ...noInputs, ioTraceExport: true } }))), 'NI I/O Trace export');
+  assert.equal(traceCheckLines(parseTraceCheck(stationResult({ inputs: { ...noInputs, dettDet: true }, dett: { events: 3 },
+    ioTrace: null, capture: {}, utcOffset: null })))[0], 'verdict pass: DETT .det; DETT 3 event(s)', 'a series without its span');
+  assert.equal(traceFindingsText(failing, 'fail'), 'dett-txt message. dett-txt fix.');
+  assert.equal(traceFindingsText(failing), 'dett-txt message. dett-txt fix.\ndett-before-start message. dett-before-start fix.');
+  assert.deepEqual(traceStatusText({ status: 'unsupported' }), { text: '$(info) Traces: not checked', tooltip: TRACE_CHECK_UNSUPPORTED });
+  assert.match(TRACE_CHECK_UNSUPPORTED, /^The pinned station cannot check traces/);
+  assert.deepEqual(traceStatusText({ status: 'error', message: 'cause.' }), { text: '$(warning) Traces: check failed', tooltip: 'cause.' });
+  assert.equal(traceStatusText({ status: 'checked', check: lone }).text, '$(info) Traces: none');
+  assert.equal(traceStatusText({ status: 'checked', check: pass }).text, '$(pass) Traces: pass');
+  assert.equal(traceStatusText({ status: 'checked', check: historyDepth }).text, '$(warning) Traces: warn (1)');
+  assert.deepEqual(traceStatusText({ status: 'checked', check: failing }), { text: '$(error) Traces: fail (2)', tooltip: traceCheckLines(failing).join('\n') });
+  assert.match(TRACE_GUIDE_STEPS, /Before each capture[^]*Call history depth[^]*"Capture Options"[^]*\.det[^]*File > Export \(Ctrl\+E\)[^]*\.nitrace[^]*\.csv/);
+
+  const runFolder = path.join(root, 'run-00000000-0000-4000-8000-000000000129');
+  const station = path.join(root, 'station root');
+  const redacted = (error) => traceCheckFailure(error, { runFolder, others: [station, ''] });
+  const stderrFailure = redacted(Object.assign(new Error(`Command failed: powershell.exe -File ${station}\\tools\\check-traces.ps1`), {
+    code: 4, stderr: `The folder ${runFolder} is not a finished run;\r\nsee ${station} or C:\\Other\\x.log or \\\\host\\share\\y Select a run.\r\n`,
+  }));
+  assert.equal(stderrFailure, 'The folder <run folder> is not a finished run; see <path> or <path> or <path> Select a run.');
+  assert.match(redacted(Object.assign(new Error('timed out'), { killed: true, stderr: '' })), /did not finish in time/);
+  assert.match(redacted(Object.assign(new Error('spawn powershell.exe ENOENT'), { code: 'ENOENT' })), /powershell\.exe\) was not found/);
+  assert.match(redacted(Object.assign(new Error('Command failed'), { code: 1, stderr: ' ' })), /exited with code 1 and gave no cause/);
+  assert.equal(redacted(new Error(`Cannot read ${runFolder}\nnow`)), 'Cannot read <run folder> now');
+  assert.equal(redacted('D:\\elsewhere refused'), '<path> refused');
+
+  const tracesFolder = path.join(root, 'NITraces');
+  assert.deepEqual(listTraceFiles(tracesFolder), []);
+  await mkdir(path.join(tracesFolder, 'folder.csv'), { recursive: true });
+  await writeFile(path.join(tracesFolder, 'Main Application Instance.det'), 'four');
+  await writeFile(path.join(tracesFolder, 'Main Application Instance.TXT'), 'tx');
+  await writeFile(path.join(tracesFolder, 'notes.log'), 'ignored');
+  assert.deepEqual(listTraceFiles(tracesFolder).sort((a, b) => a.name.localeCompare(b.name)),
+    [{ name: 'Main Application Instance.det', size: 4 }, { name: 'Main Application Instance.TXT', size: 2 }]);
+  assert.deepEqual([[], ['a.det'], ['a.det', 'a.txt'], ['a.txt'], ['b.nitrace'], ['b.nitrace', 'b.csv'], ['b.nitrace', 'b.xml'],
+    ['b.csv'], ['notes.log']].map(traceSetComplete), [false, false, true, false, false, true, true, true, false]);
+
+  let now = 0;
+  let files = [];
+  let checks = 0;
+  let finish;
+  const watcher = new TraceFolderWatcher({ list: () => files, now: () => now, check: () => { checks += 1; return new Promise((resolve) => { finish = resolve; }); } });
+  const at = (ms) => { now = ms; watcher.tick(); };
+  at(0); at(5000);
+  assert.equal(checks, 0, 'an empty folder is never checked');
+  files = [{ name: 'a.det', size: 4 }, { name: 'a.txt', size: 2 }];
+  at(6000); at(7000);
+  assert.equal(checks, 0, 'a new set waits until its files stop changing');
+  at(8000);
+  assert.equal(checks, 1, 'a stable complete set is checked');
+  files = [{ name: 'a.det', size: 4 }, { name: 'a.txt', size: 3 }];
+  at(9000); at(20000);
+  assert.equal(checks, 1, 'no check overlaps a running one');
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  at(21000);
+  assert.equal(checks, 1, 'the set that changed during a check starts its wait again');
+  at(23000);
+  assert.equal(checks, 2, 'the set that changed during a check is checked once it has been stable');
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  at(30000);
+  assert.equal(checks, 2, 'an unchanged set is checked once');
+  files = [...files, { name: 'b.nitrace', size: 1 }];
+  at(31000); at(40000);
+  assert.equal(checks, 2, 'a .nitrace without its export waits longer');
+  at(61000);
+  assert.equal(checks, 3, 'an incomplete set is checked after the longer wait');
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  const failingWatcher = new TraceFolderWatcher({ list: () => files, now: () => now, incompleteStableMs: 20, check: async () => { checks += 1; throw new Error('check failed'); } });
+  failingWatcher.tick(); now += 20; failingWatcher.tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(checks, 4, 'a failed check does not escape the watcher');
+  const clockWatcher = new TraceFolderWatcher({ list: () => [{ name: 'd.csv', size: 1 }], stableMs: 0, check: async () => { checks += 1; } });
+  clockWatcher.tick(); clockWatcher.tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(checks, 5, 'the watcher keeps the real clock by default');
+  watcher.dispose();
+  files = [];
+  at(70000); files = [{ name: 'c.det', size: 1 }, { name: 'c.txt', size: 1 }]; at(71000); at(90000);
+  assert.equal(checks, 5, 'a disposed watcher never checks');
+
+  assert.deepEqual(await checkDrsTraces(paths, { runFolder: capture }, noProcess), { status: 'unsupported' },
+    'the pinned v0.1.0 station has no trace check');
+  await assert.rejects(() => checkDrsTraces(paths, { runFolder: capture, expectUtcOffset: '5:00' }, noProcess), /UTC offset/);
+  const tracePackage = path.join(root, 'trace package');
+  await mkdir(tracePackage);
+  const traceZip = new yazl.ZipFile();
+  for (const name of [
+    'diadem-support.json', 'diadem-support.schema.json', 'diadem/launch.vbs', 'diadem/review.vbs',
+    'diadem/requirements.vbs', 'tools/diadem-registration.ps1', 'tools/drs-entry.mjs', 'tools/drs-entry.ps1',
+    'tools/open-review.ps1', 'tools/open-requirements.ps1', 'src/diadem-support.mjs', 'tools/check-traces.ps1',
+  ]) {
+    traceZip.addBuffer(Buffer.from('Package-only fixture; no DIAdem, capture or trace data.'), name);
+  }
+  traceZip.end();
+  const traceBytes = await buffer(traceZip.outputStream);
+  await writeFile(path.join(tracePackage, 'diadem-reviewer-station-v0.2.0.zip'), traceBytes);
+  await writeFile(path.join(tracePackage, 'drs-pin.json'), JSON.stringify({
+    repository: 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station',
+    version: 'v0.2.0', archive: 'diadem-reviewer-station-v0.2.0.zip', sha256: hash(traceBytes),
+  }));
+  const tracePaths = { packageDirectory: tracePackage, storageDirectory: path.join(root, 'trace storage') };
+  const traceCalls = [];
+  const checked = await checkDrsTraces(tracePaths, { runFolder, expectUtcOffset: '-05:00' }, async (command, argv) => {
+    traceCalls.push({ command, argv });
+    return { stdout: stationResult({ verdict: 'fail', findings: [finding('dett-txt', 'fail')] }), stderr: '' };
+  });
+  assert.equal(checked.status, 'checked');
+  assert.equal(checked.check.verdict, 'fail');
+  assert.equal(traceCalls[0].command, 'powershell.exe');
+  assert.deepEqual(traceCalls[0].argv.slice(0, 6), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File']);
+  assert.match(traceCalls[0].argv[6], /[\\/]tools[\\/]check-traces\.ps1$/);
+  assert.deepEqual(traceCalls[0].argv.slice(7), ['-RunFolder', runFolder, '-ExpectUtcOffset:-05:00'],
+    'the run folder and the offset go as whole arguments');
+  await checkDrsTraces(tracePaths, { runFolder }, async (command, argv) => {
+    assert.deepEqual(argv.slice(7), ['-RunFolder', runFolder]);
+    return { stdout: stationResult({}), stderr: '' };
+  });
+  await assert.rejects(() => checkDrsTraces(tracePaths, { runFolder }, async () => ({ stdout: stationResult({}), stderr: 'warning\n' })), /beside its result/);
+  await assert.rejects(() => checkDrsTraces(tracePaths, { runFolder }, async () => ({ stdout: 'DRS Review opened\n', stderr: '' })), /invalid trace check result/);
+  const stationFailure = await checkDrsTraces(tracePaths, { runFolder }, async (command, argv) => {
+    throw Object.assign(new Error(`Command failed: ${command} ${argv.join(' ')}`), {
+      code: 4, stderr: `The folder ${runFolder} under ${tracePaths.storageDirectory} is not a finished LBA run. Select a finished run.\r\n`,
+    });
+  }).then(() => 'resolved', (error) => error.message);
+  assert.equal(stationFailure, 'The folder <run folder> under <path> is not a finished LBA run. Select a finished run.');
 } finally {
   await rm(root, { recursive: true, force: true });
 }
-console.log('T-118/T-119/T-120 DRS runtime: PASS');
+console.log('T-118/T-119/T-120/T-129 DRS runtime: PASS');

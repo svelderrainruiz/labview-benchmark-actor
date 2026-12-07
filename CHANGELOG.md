@@ -6,6 +6,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+### Added
+
+- A guide and a check for the manual trace save (LBA-REQ-129, ADR-0100). When a capture stops on Windows, LBA creates
+  the run's `NITraces` folder and shows *Save your traces* (Copy NITraces path, Reveal in File Explorer, Show steps,
+  Check traces). Show steps adds a before-capture step for NI I/O Trace's Call history depth to the DETT and NI I/O
+  Trace save steps. While the guide is open, the saved traces are checked with the pinned station's read-only trace
+  check (`drs-trace-check@1`) once their files stop changing, and the new *Check Traces for Capture* command checks a
+  run on demand. *Open Capture in DIAdem Reviewer Station* checks the run first: a `fail` keeps DIAdem closed, a `warn`
+  asks with Open anyway, and a `pass` or a run without traces opens. The Output channel and a status bar item show the
+  verdict, the aggregates and each finding with its fix, with no path or trace content. The pinned DRS v0.1.0 has no
+  trace check, so LBA says so and opens as before until the station pin moves (#196).
+
 ### Fixed
 
 - *Open Capture in DIAdem Reviewer Station*: when the station refuses a run because its DETT `.det` and `.txt` pair is
