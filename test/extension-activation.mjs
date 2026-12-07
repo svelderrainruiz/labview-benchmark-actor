@@ -644,6 +644,63 @@ try {
     assert(drsLaunches.length === beforeGate + 5, 'Open anyway opens the capture when the check could not run');
     assert(traceLines().some((line) => line.includes('The folder <run folder> is not a finished LBA run')) && statusBarItems.at(-1).text === '$(warning) Traces: check failed',
       'a check that cannot run is reported without the run folder');
+    // The verdict that opens DIAdem belongs to the files present at launch: a warning accepted for traces that changed
+    // or were checked again meanwhile never opens DIAdem on its own; the current verdict decides.
+    {
+      const traces = join(runDirs[0], 'NITraces');
+      mkdirSync(traces, { recursive: true });
+      writeFileSync(join(traces, 'trace.det'), 'det');
+      const lateExport = async () => stationCheck('warn', [traceFinding('iotrace-history-depth', 'warn', 'The export starts late.', 'Raise Call history depth.')]);
+      const nowFails = async () => stationCheck('fail', [traceFinding('dett-txt', 'fail', 'The new .txt is relative.', 'Export the .txt again.')]);
+      const savedWarn = mockVscode.window.showWarningMessage;
+      let onModal;
+      let modals = 0;
+      mockVscode.window.showWarningMessage = (message, ...rest) => {
+        const answer = savedWarn(message, ...rest);
+        if (!rest[0]?.modal) return answer;
+        modals += 1;
+        return onModal(modals);
+      };
+      try {
+        drsTraceCheck = lateExport;
+        onModal = () => {
+          writeFileSync(join(traces, 'trace.det'), 'det, saved again');
+          drsTraceCheck = nowFails;
+          return 'Open anyway';
+        };
+        const launches = drsLaunches.length;
+        await capture(runIds[0]);
+        assert(modals === 1 && drsLaunches.length === launches, 'accepting a warning for traces that now fail does not open DIAdem');
+        assert(/DIAdem was not started: the traces fail the check/.test(warnMessages.at(-1)) && /The new \.txt is relative/.test(warnMessages.at(-1)),
+          `the current fail is shown instead (got ${JSON.stringify(warnMessages.at(-1))})`);
+        drsTraceCheck = lateExport;
+        modals = 0;
+        onModal = (count) => {
+          if (count === 1) writeFileSync(join(traces, 'trace.det'), 'det, saved a third time');
+          return 'Open anyway';
+        };
+        await capture(runIds[0]);
+        assert(modals === 2 && drsLaunches.length === launches + 1, 'a change that keeps the same warning asks once again, and accepting then opens');
+        drsTraceCheck = lateExport;
+        modals = 0;
+        onModal = async () => {
+          drsTraceCheck = nowFails;
+          const restore = setPlatform('win32');
+          try {
+            await checkTraces(runIds[0]);
+          } finally {
+            restore();
+          }
+          return 'Open anyway';
+        };
+        await capture(runIds[0]);
+        assert(modals === 1 && drsLaunches.length === launches + 1 && /DIAdem was not started: the traces fail the check/.test(warnMessages.at(-1)),
+          'a newer check of the run during the warning decides instead of the accepted warning');
+      } finally {
+        mockVscode.window.showWarningMessage = savedWarn;
+        rmSync(traces, { recursive: true, force: true });
+      }
+    }
     const restoreTracePlatform = setPlatform('win32');
     try {
       drsTraceCheck = async () => stationCheck('pass', []);

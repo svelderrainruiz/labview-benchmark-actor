@@ -74,7 +74,17 @@
    with their fixes. Any other `warn` asks in a modal, with each finding and
    fix, and opens only on Open anyway. `pass`, and the lone `no-traces` warn,
    open without asking. A check that cannot run asks the same way, with its
-   cause. A station that cannot check opens as before.
+   cause. A station that cannot check opens as before. The verdict that opens
+   DIAdem is bound to the files present at launch: each check records the
+   identity of the set it read (every file under `NITraces`, subfolders
+   included, by sorted relative name with its size and write time). Before
+   DIAdem starts, after Open anyway or a verdict that opens, LBA reads the
+   identity again. If it changed, or a newer check of the run started, the run
+   is checked again through the same queue and the rule applies to the new
+   verdict: `fail` blocks, `pass` and the lone `no-traces` warn open, and any
+   other `warn` asks again with its findings. An accepted warning never opens
+   DIAdem on files it did not judge. After five such checks in a row the gate
+   stops and asks the developer to open the capture once the traces are saved.
 6. **What is shown.** The verdict, the trace kinds found, the aggregates and
    each finding with its fix go to the Output channel and a status bar item,
    which checks again when clicked. No path or trace content is shown or

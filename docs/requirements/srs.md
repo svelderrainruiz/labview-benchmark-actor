@@ -4737,6 +4737,13 @@ progressively.
     that shows each finding with its fix, and opens only on Open anyway. A `pass`, or a `warn` whose only
     finding is `no-traces`, opens without asking and says that traces are optional. A check that cannot run
     asks the same way, with its cause.
+  - The verdict that opens DIAdem is bound to the files present at launch. Each check records the identity of
+    the set it read: every file under `NITraces`, subfolders included, by sorted relative name with its size
+    and write time. Before DIAdem starts, after Open anyway or a verdict that opens, the identity is read again;
+    if it changed, or a newer check of the run started, the run is checked again through the same queue and the
+    rule above applies to the new verdict (a `fail` blocks, a `pass` or the lone `no-traces` warn opens, any
+    other `warn` asks again). After five such checks in a row, DIAdem is not started and the developer is asked
+    to open the capture again once the traces are saved.
   - A pinned station without `tools/check-traces.ps1` (DRS v0.1.0) is named ("The pinned station cannot check
     traces"), the guide still shows, and DIAdem opens as before.
   - The Output channel and a status bar item get the verdict, the trace kinds found, the aggregates and each

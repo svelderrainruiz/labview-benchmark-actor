@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,7 +12,7 @@ const fsPromises = require('node:fs/promises');
 const { checkDrsTraces, DETT_EXPORT_HINT, detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
 const {
   captureUtcOffset, hasNoTraces, listTraceFiles, MAX_CAUSE_LENGTH, parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_STEPS, traceCheckFailure,
-  traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceRunKey, traceStatusText, TRUNCATED_MARKER, utcOffsetText,
+  traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceRunKey, traceSetIdentity, traceStatusText, TRUNCATED_MARKER, utcOffsetText,
 } = require('../out/traceCheck.js');
 const { installPinnedDrs } = require('../out/drsPin.js');
 const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-drs-runtime-')));
@@ -489,6 +489,29 @@ try {
     await tickAt(30000);
     assert.equal(rechecks, 3, 'the re-saved set is checked only once');
     again.dispose();
+  }
+  {
+    // The identity of a run's trace files: sorted relative names under NITraces, subfolders included, with size and write time.
+    const run = await mkdtemp(path.join(tmpdir(), 'lba-trace-identity-'));
+    try {
+      assert.equal(traceSetIdentity(run), '', 'a run without NITraces has the empty identity');
+      await mkdir(path.join(run, 'NITraces', 'DETT'), { recursive: true });
+      await writeFile(path.join(run, 'NITraces', 'b.csv'), 'csv');
+      await writeFile(path.join(run, 'NITraces', 'DETT', 'a.det'), 'det');
+      const first = traceSetIdentity(run);
+      assert.deepEqual(first.split('\n').map((line) => line.split('\u0000')[0]), ['DETT/a.det', 'b.csv'], 'names are relative, sorted and include subfolders');
+      assert.equal(traceSetIdentity(run), first, 'an unchanged set keeps its identity');
+      await utimes(path.join(run, 'NITraces', 'DETT', 'a.det'), 1, 1);
+      const touched = traceSetIdentity(run);
+      assert.notEqual(touched, first, 'a new write time changes the identity');
+      const csv = path.join(run, 'NITraces', 'b.csv');
+      const before = await stat(csv);
+      await writeFile(csv, 'csv, longer');
+      await utimes(csv, before.atime, before.mtime);
+      assert.notEqual(traceSetIdentity(run), touched, 'a new size changes the identity');
+    } finally {
+      await rm(run, { recursive: true, force: true });
+    }
   }
   {
     // A run's queue key is its real path, through a junction and lower-cased on Windows; an unresolvable folder falls back.

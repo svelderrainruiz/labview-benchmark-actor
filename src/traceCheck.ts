@@ -389,6 +389,41 @@ export function listTraceFiles(folder: string): TraceFile[] {
   return files;
 }
 
+const TRACE_IDENTITY_DEPTH = 8;
+
+/**
+ * The identity of the files a check of a run reads: every file under the run's `NITraces` folder, its subfolders
+ * included, by sorted relative name with its size and write time. A verdict holds only while this is unchanged;
+ * a folder that is gone has the empty identity.
+ */
+export function traceSetIdentity(runFolder: string): string {
+  const files: string[] = [];
+  const walk = (folder: string, prefix: string, depth: number): void => {
+    let entries;
+    try {
+      entries = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < TRACE_IDENTITY_DEPTH) walk(full, relative, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          const stats = statSync(full);
+          files.push(`${relative}\u0000${stats.size}\u0000${stats.mtimeMs}`);
+        } catch {
+          /* removed while listed */
+        }
+      }
+    }
+  };
+  walk(join(runFolder, NITRACES_DIR), '', 0);
+  return files.sort().join('\n');
+}
+
 /** True when the set holds a trace and every file the steps make with it: a `.det` with its `.txt`, a `.nitrace` with its export. */
 export function traceSetComplete(names: readonly string[]): boolean {
   const kinds = new Set(names.map(traceKindOf).filter((kind) => kind !== undefined));
