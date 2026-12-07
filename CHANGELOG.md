@@ -8,6 +8,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ### Fixed
 
+- *Open Capture in DIAdem Reviewer Station*: when the station refuses a run because its DETT `.det` and `.txt` pair is
+  missing (the run has no UTC offset), or its `.txt` was exported in relative time, the warning and the Output line now
+  give the DETT export step (File » Export, Ctrl+E, the `.txt` next to the `.det` in `NITraces`, keeping the default
+  time format `HH:mm:ss.fffffff`) instead of the generic station hint, and no longer suggest the `--utc-offset` that
+  the one-command entry cannot pass. The README and the command reference show the export step (#194).
 - Stage 6 timing check (`experiments/dett-timing`): a `no-tile` refusal lists first the indicator candidates that
   matched the most run-close events, and no taskbar-clock tile. An automatic indicator choice inside a strip of 4 or
   more adjacent tiles that change together, as a trace tool's event list does, is refused as `ambiguous-indicator`

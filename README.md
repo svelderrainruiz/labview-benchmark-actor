@@ -29,6 +29,15 @@ Install **LabVIEW Benchmark Actor** from the VS Code Marketplace (publisher `sve
 
 Full walkthroughs: the [getting-started guide](https://github.com/svelderrainruiz/labview-benchmark-actor/blob/main/docs/information-for-users/getting-started.md), the [user guide](https://github.com/svelderrainruiz/labview-benchmark-actor/blob/main/docs/information-for-users/user-guide.md), and the [command reference](https://github.com/svelderrainruiz/labview-benchmark-actor/blob/main/docs/information-for-users/command-reference.md).
 
+## Open a capture in DIAdem
+
+On Windows with a supported 64-bit DIAdem, **Open Capture in DIAdem Reviewer Station** opens a finished capture in the pinned [DIAdem Reviewer Station](https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station). The station puts the NI traces saved in the run folder's `NITraces` folder on the capture's time base. A Desktop Execution Trace Toolkit (DETT) trace needs its `.det` and a `.txt` export:
+
+1. Save the trace as a `.det` in `NITraces`, keeping its default name.
+2. In DETT, choose **File » Export** (Ctrl+E) and save the `.txt` next to it. Keep DETT's default time format `HH:mm:ss.fffffff`, a 24-hour time of day. NI describes the export in [Saving or Exporting Trace Data](https://www.ni.com/docs/en-US/bundle/labview-desktop-execution-trace-toolkit/page/saving-or-exporting-trace-data.html).
+
+Without the `.txt` the station cannot date the capture's local times and refuses the run; LBA then shows this export step as the fix. The whole capture procedure for the release timing check is the stage 6 capture checklist in the [Windows Sandbox reviewer README](https://github.com/svelderrainruiz/labview-benchmark-actor/blob/develop/reviewer-workstation/windows-sandbox/README.md).
+
 ## Principles
 
 - **Reproducibility over telemetry** — the mesh coordinates *runs*, not a central results database; evidence is a portable receipt owned by whoever produced it.
