@@ -11,8 +11,8 @@ const require = createRequire(import.meta.url);
 const fsPromises = require('node:fs/promises');
 const { checkDrsTraces, DETT_EXPORT_HINT, detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
 const {
-  captureUtcOffset, hasNoTraces, listTraceFiles, parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_STEPS, traceCheckFailure,
-  traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceStatusText, utcOffsetText,
+  captureUtcOffset, hasNoTraces, listTraceFiles, MAX_CAUSE_LENGTH, parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_STEPS, traceCheckFailure,
+  traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceStatusText, TRUNCATED_MARKER, utcOffsetText,
 } = require('../out/traceCheck.js');
 const { installPinnedDrs } = require('../out/drsPin.js');
 const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-drs-runtime-')));
@@ -394,6 +394,20 @@ try {
     'a known path alone is still replaced by its token');
   const url = 'See https://www.ni.com/docs/en-US/bundle/save-traces.html for the steps.';
   assert.equal(known(url), url, 'a URL is not a host path and stays as it is');
+  // A quote inside a quoted path does not close it; only a quote followed by whitespace, punctuation or the end does.
+  const obrien = known("ENOENT: no such file or directory, open 'C:\\Users\\me\\captures\\run-1\\NITraces\\O'Brien Trace.det'");
+  assert.equal(obrien, 'ENOENT: no such file or directory, open <run folder>');
+  for (const segment of ['Brien', 'Trace.det', 'NITraces']) assert(!obrien.includes(segment), `${JSON.stringify(obrien)} holds no ${segment}`);
+  assert.equal(known("Cannot open 'D:\\O'Brien\\x.det': denied"), 'Cannot open <path>: denied', 'a quote followed by a colon closes the path');
+  // The redaction is linear and bounded: long causes finish at once and are cut, marked, at MAX_CAUSE_LENGTH.
+  for (const unit of ['/', '"//a', "'C:\\", '\\\\a ']) {
+    const started = performance.now();
+    const text = known(unit.repeat(100000));
+    const elapsed = performance.now() - started;
+    assert(elapsed < 250, `${JSON.stringify(unit)} x 100000 is redacted in ${elapsed.toFixed(1)} ms`);
+    assert(text.length <= MAX_CAUSE_LENGTH + TRUNCATED_MARKER.length && text.endsWith('(truncated)'), 'a long cause is cut and marked');
+  }
+  assert.equal(known('x'.repeat(MAX_CAUSE_LENGTH)), 'x'.repeat(MAX_CAUSE_LENGTH), 'a cause of exactly the maximum is not cut');
 
   const tracesFolder = path.join(root, 'NITraces');
   assert.deepEqual(listTraceFiles(tracesFolder), []);

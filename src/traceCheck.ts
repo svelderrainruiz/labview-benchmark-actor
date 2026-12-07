@@ -236,38 +236,124 @@ export function traceCheckFailure(error: unknown, knownPaths: { runFolder: strin
   return redactPaths(line, knownPaths).replace(/[\r\n]+/g, ' ').trim();
 }
 
-const CLAUSE_END = String.raw`[^"';|\r\n]*`;
-/** Keeps the space that ended an unquoted path's clause, so the next word does not run into the token. */
-const keepSpace = (token: string) => (match: string) => `${token}${/\s$/.test(match) ? ' ' : ''}`;
+/** The longest cause that is redacted and shown; a longer one is cut there and marked `(truncated)`. */
+export const MAX_CAUSE_LENGTH = 2000;
+export const TRUNCATED_MARKER = ' (truncated)';
+
+const isSpace = (ch: string | undefined): boolean => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v';
+const isWord = (ch: string | undefined): boolean => ch !== undefined && /^[A-Za-z0-9_]$/.test(ch);
+const isSeparator = (ch: string | undefined): boolean => ch === '\\' || ch === '/';
+const isLineEnd = (ch: string | undefined): boolean => ch === '\r' || ch === '\n';
+/** The characters that end an unquoted path's clause (besides the line end). */
+const isClauseEnd = (ch: string | undefined): boolean => ch === '"' || ch === "'" || ch === ';' || ch === '|' || isLineEnd(ch);
+/** A quote closes a quoted path only when whitespace, `,` `;` `:` `.` `)` `|` or the end of the text follows it. */
+const closesQuote = (next: string | undefined): boolean => next === undefined || isSpace(next) || ',;:.)|'.includes(next);
+
+function trimSeparators(path: string): string {
+  let end = path.length;
+  while (end > 0 && isSeparator(path[end - 1])) end -= 1;
+  return path.slice(0, end);
+}
 
 /**
- * Replaces every path in a check's cause. A known path (the run folder, or one of the other known paths), matched
- * without regard to case, takes whatever follows it after a `\` or `/` as part of it: quoted, the whole quoted path
- * becomes its token; unquoted, everything up to the end of its clause (the next quote, `;`, `|` or line end) does.
- * Then every other absolute path goes the same way: a quoted drive or UNC path (`\\host\share` or `//host/share`)
- * whole, and an unquoted one from its start to the end of its clause, since a path may hold spaces. A URL such as
- * `https://host/page` is not a host path and stays. Some words after an unquoted path may go with it; no part of a
- * path stays.
+ * Replaces every path in a check's cause, in one left-to-right pass (linear in the text, which is first cut to
+ * `MAX_CAUSE_LENGTH` characters and then marked `(truncated)`).
+ *
+ * A path starts at a known path (the run folder, `<run folder>`, or one of the other known paths, `<path>`; matched
+ * without regard to case), a drive (`C:\` or `C:/`), or a UNC path (`\\host\share`, or `//host/share` at the start
+ * of the text or after whitespace, a quote, `(`, `=` or `,`, so `https://host/page` is not a path and stays). Any
+ * other path is `<path>`.
+ * - Quoted (`"` or `'` just before it), the path and its quotes become the token, up to the first matching quote on
+ *   the same line that whitespace, `,` `;` `:` `.` `)` `|` or the end of the text follows; with no such quote, up to
+ *   the line end.
+ * - Unquoted, a known path followed by `\` or `/`, and every other path, runs to the end of its clause: the next
+ *   quote, `;`, `|` or line end. A known path followed by anything else is replaced alone.
+ * Some words after an unquoted path may go with it; no part of a path stays.
  */
 export function redactPaths(text: string, knownPaths: { runFolder: string; others: readonly string[] }): string {
+  const truncated = text.length > MAX_CAUSE_LENGTH;
+  const input = truncated ? text.slice(0, MAX_CAUSE_LENGTH) : text;
+  const lower = input.toLowerCase();
+  const n = input.length;
   const known = [
     { path: knownPaths.runFolder, token: '<run folder>' },
     ...knownPaths.others.map((path) => ({ path, token: '<path>' })),
-  ].map(({ path, token }) => ({ path: path.replace(/[\\/]+$/, ''), token }))
+  ].map(({ path, token }) => ({ path: trimSeparators(path).toLowerCase(), token }))
     .filter(({ path }) => path !== '')
     .sort((a, b) => b.path.length - a.path.length);
-  let redacted = text;
-  for (const { path, token } of known) {
-    const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    redacted = redacted
-      .replace(new RegExp(String.raw`(["'])${escaped}(?:[\\/][^\r\n]*?)?\1`, 'gi'), token)
-      .replace(new RegExp(String.raw`${escaped}[\\/]${CLAUSE_END}`, 'gi'), keepSpace(token))
-      .replace(new RegExp(String.raw`${escaped}(?![\w-])`, 'gi'), token);
+
+  // For each position, the next quote of each kind that closes a quoted path, and the next end of a clause; -1 for none.
+  const nextClose: Record<'"' | "'", Int32Array> = { '"': new Int32Array(n + 1), "'": new Int32Array(n + 1) };
+  const nextClauseEnd = new Int32Array(n + 1);
+  nextClose['"'][n] = -1;
+  nextClose["'"][n] = -1;
+  nextClauseEnd[n] = n;
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const ch = input[i];
+    for (const quote of ['"', "'"] as const) {
+      nextClose[quote][i] = isLineEnd(ch) ? -1 : ch === quote && closesQuote(input[i + 1]) ? i : nextClose[quote][i + 1];
+    }
+    nextClauseEnd[i] = isClauseEnd(ch) ? i : nextClauseEnd[i + 1];
   }
-  const start = String.raw`(?:\b[A-Za-z]:[\\/]|\\\\(?=[^\\\s])|(?<=^|[\s"'(=,])//(?=[^/\s"';|]))`;
-  return redacted
-    .replace(/(["'])(?:[A-Za-z]:[\\/]|\\\\|\/\/(?=[^/\s]))[^\r\n]*?\1/g, '<path>')
-    .replace(new RegExp(`${start}${CLAUSE_END}`, 'g'), keepSpace('<path>'));
+  const lineEnd = (from: number): number => {
+    let i = from;
+    while (i < n && !isLineEnd(input[i])) i += 1;
+    return i;
+  };
+
+  /** The path that starts at `i`: its token and whether it runs on (to its clause end or closing quote). */
+  const pathAt = (i: number): { token: string; length: number; runsOn: boolean } | undefined => {
+    for (const { path, token } of known) {
+      if (!lower.startsWith(path, i)) continue;
+      const next = input[i + path.length];
+      if (isSeparator(next)) return { token, length: path.length, runsOn: true };
+      if (!isWord(next) && next !== '-') return { token, length: path.length, runsOn: false };
+    }
+    const ch = input[i];
+    if (/^[A-Za-z]$/.test(ch) && input[i + 1] === ':' && isSeparator(input[i + 2]) && !isWord(input[i - 1])) {
+      return { token: '<path>', length: 3, runsOn: true };
+    }
+    const third = input[i + 2];
+    if (ch === '\\' && input[i + 1] === '\\' && third !== undefined && third !== '\\' && !isSpace(third)) {
+      return { token: '<path>', length: 2, runsOn: true };
+    }
+    const before = input[i - 1];
+    if (ch === '/' && input[i + 1] === '/' && third !== undefined && third !== '/' && !isSpace(third) && !isClauseEnd(third)
+      && (before === undefined || isSpace(before) || `"'(=,`.includes(before))) {
+      return { token: '<path>', length: 2, runsOn: true };
+    }
+    return undefined;
+  };
+
+  let out = '';
+  let i = 0;
+  while (i < n) {
+    const ch = input[i];
+    if (ch === '"' || ch === "'") {
+      const quoted = pathAt(i + 1);
+      if (quoted) {
+        const close = nextClose[ch][i + 1];
+        out += quoted.token;
+        i = close >= 0 ? close + 1 : lineEnd(i + 1);
+        continue;
+      }
+    }
+    const path = pathAt(i);
+    if (!path) {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    out += path.token;
+    if (!path.runsOn) {
+      i += path.length;
+      continue;
+    }
+    const end = Math.max(nextClauseEnd[i + path.length], i + path.length);
+    if (isSpace(input[end - 1]) && end - 1 >= i + path.length) out += ' ';
+    i = end;
+  }
+  return truncated ? `${out}${TRUNCATED_MARKER}` : out;
 }
 
 export interface TraceFile {

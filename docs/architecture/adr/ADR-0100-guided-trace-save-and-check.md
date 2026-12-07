@@ -82,7 +82,13 @@
    next quote, `;`, `|` or line end) does. Every other drive or UNC path
    (`\\host\share` or `//host/share`) is redacted the same way, quoted
    whole and unquoted to the end of its clause, since a path may hold spaces.
-   A URL such as `https://host/page` is not a host path and stays.
+   A URL such as `https://host/page` is not a host path and stays. A quote
+   closes a quoted path only when whitespace, `,`, `;`, `:`, `.`, `)`, `|` or
+   the end of the text follows it, so `O'Brien` stays inside the path; a
+   quoted path that never closes is redacted to the end of its line. A cause
+   longer than 2,000 characters is cut there and marked ` (truncated)` before
+   it is redacted, and the redaction is a single left-to-right scan, linear in
+   the length of the cause.
 7. **Check Traces for Capture** runs the same check on demand for the latest
    or a picked run (Windows).
 

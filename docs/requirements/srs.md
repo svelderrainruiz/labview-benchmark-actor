@@ -4741,7 +4741,10 @@ progressively.
     logged: in the cause of a check that cannot run, the run folder and the station paths (matched without regard
     to case, with whatever follows them after `\` or `/`) and every other drive or UNC path (`\\host\share` or
     `//host/share`) are redacted, a quoted one whole and an unquoted one up to the end of its clause (the next
-    quote, `;`, `|` or line end), including paths with spaces. A URL such as `https://host/page` stays.
+    quote, `;`, `|` or line end), including paths with spaces. A URL such as `https://host/page` stays. A quote
+    closes a quoted path only when whitespace, `,`, `;`, `:`, `.`, `)`, `|` or the end of the text follows it (so
+    `O'Brien` stays inside the path), and a quoted path that never closes is redacted to the end of its line. A
+    cause longer than 2,000 characters is cut there and marked ` (truncated)` before a single linear scan redacts it.
 - Verification: Planned. `node test/drs-runtime.mjs` (the result's validation, the gate, the text, the UTC
   offset, the folder watcher on a fake clock, and the station call on a package fixture with and without
   `tools/check-traces.ps1`) and `node test/extension-activation.mjs` (the guide's actions and automatic check,
