@@ -362,6 +362,8 @@ const workerThreadsMock = new Proxy(realWorkerThreads, {
 let drsDetection = async () => false;
 let drsLaunchError;
 const drsLaunches = [];
+// The station's preparation (root validation, package verification) before runDrs calls its beforeLaunch hook.
+let drsPrepare;
 // LBA-REQ-129: the fake station trace check. By default the pinned station (DRS v0.1.0) cannot check traces.
 let drsTraceCheck = async () => ({ status: 'unsupported' });
 const drsTraceChecks = [];
@@ -381,6 +383,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
       ...originalLoad.call(this, request, parent, isMain),
       detectDrs: (...args) => drsDetection(...args),
       runDrs: async (paths, request) => {
+        await drsPrepare?.(request);
+        if (request.beforeLaunch && !await request.beforeLaunch()) return undefined;
         drsLaunches.push({ paths, request });
         if (drsLaunchError) throw drsLaunchError;
         return request.kind === 'capture' ? 'DRS Review opened' : 'DRS Requirements opened';
@@ -697,7 +701,43 @@ try {
         }
         assert(modals === 1 && drsLaunches.length === launches + 1 && /DIAdem was not started: the traces fail the check/.test(warnMessages.at(-1)),
           'a newer check of the run during the warning decides instead of the accepted warning');
+        // The station's preparation awaits work after the gate; traces replaced meanwhile are judged right before launch.
+        const pass = async () => stationCheck('pass', []);
+        drsTraceCheck = pass;
+        modals = 0;
+        drsPrepare = () => {
+          writeFileSync(join(traces, 'trace.det'), 'det, replaced during preparation');
+          drsTraceCheck = nowFails;
+        };
+        let checks = drsTraceChecks.length;
+        await capture(runIds[0]);
+        assert(drsTraceChecks.length === checks + 2 && modals === 0 && drsLaunches.length === launches + 1
+          && /DIAdem was not started: the traces fail the check/.test(warnMessages.at(-1)) && /The new \.txt is relative/.test(warnMessages.at(-1)),
+        'traces replaced during the station\'s preparation that now fail do not open DIAdem');
+        assert(/^\[DIAdem\] DIAdem was not started: the traces fail/.test(outputLines.at(-1)), 'a launch declined before the station starts is not reported as opened');
+        for (const [answer, opened] of [['Open anyway', 1], [undefined, 0]]) {
+          drsTraceCheck = pass;
+          modals = 0;
+          drsPrepare = () => {
+            writeFileSync(join(traces, 'trace.det'), `det, replaced during preparation (${answer})`);
+            drsTraceCheck = lateExport;
+          };
+          onModal = () => answer;
+          const before = drsLaunches.length;
+          await capture(runIds[0]);
+          assert(modals === 1 && drsLaunches.length === before + opened,
+            `traces replaced during preparation that now warn ask again; ${answer ? 'accepting opens once' : 'cancelling opens none'}`);
+        }
+        drsPrepare = undefined;
+        drsTraceCheck = pass;
+        modals = 0;
+        checks = drsTraceChecks.length;
+        const before = drsLaunches.length;
+        await capture(runIds[0]);
+        assert(drsLaunches.length === before + 1 && drsTraceChecks.length === checks + 1 && modals === 0,
+          'traces unchanged during preparation open DIAdem once with a single check');
       } finally {
+        drsPrepare = undefined;
         mockVscode.window.showWarningMessage = savedWarn;
         rmSync(traces, { recursive: true, force: true });
       }

@@ -2766,60 +2766,72 @@ async function pickCapture(root: string, runId: unknown, placeHolder: string): P
 /**
  * LBA-REQ-129: the trace check before Open Capture in DIAdem. A fail keeps DIAdem closed and shows the fixes, a warn
  * asks to open anyway, and a pass or a run without traces opens. A station that cannot check opens as before. The
- * verdict that opens DIAdem belongs to the files present at launch: when they changed after the check, or a newer
- * check of the run started, the run is checked again and the rule applies to the new verdict, so an accepted warning
- * never opens files that now fail.
+ * verdict that opens DIAdem belongs to the files present at launch: `settle` resolves true only while the files are
+ * those of the deciding check and no newer check of the run started; otherwise it checks again and applies the rule
+ * to the new verdict, so an accepted warning never opens files that now fail. The gate settles before DIAdem's
+ * preparation and again as `runDrs`'s `beforeLaunch`, immediately before the station starts, sharing one limit of
+ * re-checks.
  */
-async function tracesAllowOpen(
+function traceLaunchGate(
   context: vscode.ExtensionContext, output: vscode.OutputChannel, capture: { dir: string; runId: string },
-): Promise<boolean> {
+): { settle: () => Promise<boolean> } {
   const key = traceRunKey(capture.dir);
-  let record = await checkRunTracesRecorded(context, output, capture.dir, capture.runId);
-  for (let rechecks = 0; ; rechecks += 1) {
-    const { outcome } = record;
-    if (outcome.status === 'unsupported') return true;
-    if (outcome.status === 'error') {
-      const choice = await vscode.window.showWarningMessage(
-        'LBA could not check the traces before DIAdem.',
-        { modal: true, detail: `${outcome.message}\nOpen the capture without the check, or fix the cause and try again.` },
-        'Open anyway');
-      if (choice !== 'Open anyway') {
-        output.appendLine('[DIAdem] not started: the traces were not checked');
-        return false;
-      }
-    } else {
-      const { check } = outcome;
-      const gate = traceGate(check);
-      if (gate === 'block') {
-        const message = 'DIAdem was not started: the traces fail the check. Fix them in the run\'s NITraces folder, then open the capture again.';
-        output.appendLine(`[DIAdem] ${message}`);
-        void vscode.window.showWarningMessage(`${message}\n${traceFindingsText(check, 'fail')}`);
-        return false;
-      }
-      if (gate === 'confirm') {
-        const choice = await vscode.window.showWarningMessage(
-          'The traces have warnings. Open the capture in DIAdem anyway?', { modal: true, detail: traceFindingsText(check) }, 'Open anyway');
-        if (choice !== 'Open anyway') {
-          output.appendLine('[DIAdem] not started: the trace warnings were not accepted');
+  let record: TraceCheckRecord | undefined;
+  let rechecks = 0;
+  let announced = false;
+  const current = (checked: TraceCheckRecord): boolean =>
+    latestTraceChecks.get(key) === checked.started && traceSetIdentity(capture.dir) === checked.identity;
+  async function settle(): Promise<boolean> {
+    for (;;) {
+      if (record) {
+        const { outcome } = record;
+        if (outcome.status === 'unsupported' || current(record)) {
+          if (outcome.status === 'checked' && hasNoTraces(outcome.check) && !announced) {
+            announced = true;
+            output.appendLine(`[Traces] run ${capture.runId}: no traces were saved; traces are optional, so DIAdem opens the capture without them`);
+          }
+          return true;
+        }
+        if (rechecks >= TRACE_GATE_MAX_RECHECKS) {
+          const message = 'DIAdem was not started: the traces kept changing while they were checked. Open the capture again once they are saved.';
+          output.appendLine(`[DIAdem] ${message}`);
+          void vscode.window.showWarningMessage(message);
           return false;
         }
+        rechecks += 1;
+        output.appendLine(`[Traces] run ${capture.runId}: the traces changed after their check; checking them again before DIAdem`);
       }
+      record = await checkRunTracesRecorded(context, output, capture.dir, capture.runId);
+      if (!await traceVerdictAllowsOpen(output, record.outcome)) return false;
     }
-    if (latestTraceChecks.get(key) === record.started && traceSetIdentity(capture.dir) === record.identity) {
-      if (outcome.status === 'checked' && hasNoTraces(outcome.check)) {
-        output.appendLine(`[Traces] run ${capture.runId}: no traces were saved; traces are optional, so DIAdem opens the capture without them`);
-      }
-      return true;
-    }
-    if (rechecks >= TRACE_GATE_MAX_RECHECKS) {
-      const message = 'DIAdem was not started: the traces kept changing while they were checked. Open the capture again once they are saved.';
-      output.appendLine(`[DIAdem] ${message}`);
-      void vscode.window.showWarningMessage(message);
-      return false;
-    }
-    output.appendLine(`[Traces] run ${capture.runId}: the traces changed after their check; checking them again before DIAdem`);
-    record = await checkRunTracesRecorded(context, output, capture.dir, capture.runId);
   }
+  return { settle };
+}
+
+/** Applies the gate's rule to one verdict: fail blocks, a warn other than the lone no-traces one asks, the rest opens. */
+async function traceVerdictAllowsOpen(output: vscode.OutputChannel, outcome: TraceCheckOutcome): Promise<boolean> {
+  if (outcome.status === 'unsupported') return true;
+  if (outcome.status === 'error') {
+    const choice = await vscode.window.showWarningMessage(
+      'LBA could not check the traces before DIAdem.',
+      { modal: true, detail: `${outcome.message}\nOpen the capture without the check, or fix the cause and try again.` },
+      'Open anyway');
+    if (choice !== 'Open anyway') output.appendLine('[DIAdem] not started: the traces were not checked');
+    return choice === 'Open anyway';
+  }
+  const { check } = outcome;
+  const gate = traceGate(check);
+  if (gate === 'block') {
+    const message = 'DIAdem was not started: the traces fail the check. Fix them in the run\'s NITraces folder, then open the capture again.';
+    output.appendLine(`[DIAdem] ${message}`);
+    void vscode.window.showWarningMessage(`${message}\n${traceFindingsText(check, 'fail')}`);
+    return false;
+  }
+  if (gate === 'open') return true;
+  const choice = await vscode.window.showWarningMessage(
+    'The traces have warnings. Open the capture in DIAdem anyway?', { modal: true, detail: traceFindingsText(check) }, 'Open anyway');
+  if (choice !== 'Open anyway') output.appendLine('[DIAdem] not started: the trace warnings were not accepted');
+  return choice === 'Open anyway';
 }
 
 /** How many times the gate checks again for traces that changed after their check before it gives up. */
@@ -2856,10 +2868,15 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
       if (kind === 'capture') {
         const capture = await pickCapture(root, runId, 'Capture to open in DIAdem Reviewer Station');
         if (!capture) return;
-        if (!await tracesAllowOpen(context, output, capture)) return;
-        message = await runDrs(paths, { ...options, kind, runFolder: capture.dir });
+        const traces = traceLaunchGate(context, output, capture);
+        if (!await traces.settle()) return;
+        const opened = await runDrs(paths, { ...options, kind, runFolder: capture.dir, beforeLaunch: traces.settle });
+        if (opened === undefined) return;
+        message = opened;
       } else {
-        message = await runDrs(paths, { ...options, kind, snapshot: config.get<unknown>('requirementsSnapshot', '') });
+        const opened = await runDrs(paths, { ...options, kind, snapshot: config.get<unknown>('requirementsSnapshot', '') });
+        if (opened === undefined) return;
+        message = opened;
       }
       output.appendLine(`[DIAdem] ${message}`);
       output.show(true);

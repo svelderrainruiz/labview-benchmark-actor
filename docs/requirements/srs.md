@@ -4742,8 +4742,11 @@ progressively.
     and write time. Before DIAdem starts, after Open anyway or a verdict that opens, the identity is read again;
     if it changed, or a newer check of the run started, the run is checked again through the same queue and the
     rule above applies to the new verdict (a `fail` blocks, a `pass` or the lone `no-traces` warn opens, any
-    other `warn` asks again). After five such checks in a row, DIAdem is not started and the developer is asked
-    to open the capture again once the traces are saved.
+    other `warn` asks again). This guard runs again after the station's preparation (station root validation and
+    the pinned package's hash verification), immediately before the station starts, with nothing awaited between
+    it and the launch; when it declines, nothing is started. After five such checks in a row, counted over both
+    runs of the guard, DIAdem is not started and the developer is asked to open the capture again once the traces
+    are saved.
   - A pinned station without `tools/check-traces.ps1` (DRS v0.1.0) is named ("The pinned station cannot check
     traces"), the guide still shows, and DIAdem opens as before.
   - The Output channel and a status bar item get the verdict, the trace kinds found, the aggregates and each

@@ -83,8 +83,14 @@
    is checked again through the same queue and the rule applies to the new
    verdict: `fail` blocks, `pass` and the lone `no-traces` warn open, and any
    other `warn` asks again with its findings. An accepted warning never opens
-   DIAdem on files it did not judge. After five such checks in a row the gate
-   stops and asks the developer to open the capture once the traces are saved.
+   DIAdem on files it did not judge. The same guard runs again after the
+   station's preparation (station root validation and the pinned package's
+   hash verification), immediately before the station is started: `runDrs`
+   calls its `beforeLaunch` hook there and awaits nothing between the hook
+   resolving true and the launch, and a hook resolving false starts nothing.
+   Both runs of the guard share one rule and one count: after five such
+   checks in a row the gate stops and asks the developer to open the capture
+   once the traces are saved.
 6. **What is shown.** The verdict, the trace kinds found, the aggregates and
    each finding with its fix go to the Output channel and a status bar item,
    which checks again when clicked. No path or trace content is shown or

@@ -151,6 +151,25 @@ try {
     'DRS Review opened\n\n', 'DRS Review opened\r\n\r\n', 'DRS Review opened\r', 'DRS Review opened\nunexpected output']) {
     await assert.rejects(() => runDrs(paths, request, async () => ({ stdout, stderr: '' })), /open confirmation/);
   }
+  {
+    // LBA-REQ-129: beforeLaunch runs after the station root and the package are checked, right before the spawn.
+    const order = [];
+    const spawn = async () => { order.push('spawn'); return { stdout: 'DRS Review opened', stderr: '' }; };
+    assert.equal(await runDrs(paths, { ...request, beforeLaunch: async () => { order.push('hook'); return true; } }, spawn), 'DRS Review opened');
+    assert.deepEqual(order, ['hook', 'spawn'], 'a hook resolving true is followed by the launch');
+    order.length = 0;
+    assert.equal(await runDrs(paths, { ...request, beforeLaunch: async () => { order.push('hook'); return false; } }, spawn), undefined);
+    assert.deepEqual(order, ['hook'], 'a hook resolving false never spawns the station');
+    assert.deepEqual(await readdir(capture), ['capture.json'], 'a declined launch leaves the run as it was');
+    await writeFile(entry, 'changed');
+    await assert.rejects(() => runDrs(paths, { ...request, beforeLaunch: async () => { order.push('early'); return true; } }, noProcess),
+      /does not match the pinned archive/);
+    await writeFile(entry, originalEntry);
+    assert(!order.includes('early'), 'the hook runs only after the package is verified');
+    order.length = 0;
+    assert.equal(await runDrs(paths, request, spawn), 'DRS Review opened');
+    assert.deepEqual(order, ['spawn'], 'without the hook the launch is unchanged');
+  }
   const failure = drsFailureMessage(Object.assign(new Error('process failed'), { stderr: 'Policy refused\nContact the administrator' }));
   assert.match(failure, /Policy refused Contact the administrator/);
   assert.doesNotMatch(failure, /[\r\n]/);

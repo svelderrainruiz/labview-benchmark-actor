@@ -17,6 +17,11 @@ type DrsRequest = {
   stationRoot: unknown;
   captureDirectories: readonly string[];
   captureRoots: readonly string[];
+  /**
+   * LBA-REQ-129: called after the station root is validated and the pinned package verified, immediately before the
+   * station starts; nothing is awaited between it resolving true and the launch. False means: do not launch.
+   */
+  beforeLaunch?: () => Promise<boolean>;
 } & (
   { kind: 'capture'; runFolder: string }
   | { kind: 'requirements'; snapshot: unknown }
@@ -256,12 +261,13 @@ export async function resolveDrsSnapshot(
   return file;
 }
 
+/** Opens the station's review or requirements entry; its confirmation, or undefined when `beforeLaunch` declined. */
 export async function runDrs(
   paths: DrsPaths,
   request: DrsRequest,
   run: ClipRunner = execFileRunner,
   readPublic: PublicReader = readPublicFile,
-): Promise<string> {
+): Promise<string | undefined> {
   const captures = request.kind === 'capture'
     ? [...new Set([...request.captureDirectories, request.runFolder])] : request.captureDirectories;
   const stationRoot = await validateDrsStationRoot(request.stationRoot, captures, request.captureRoots);
@@ -269,10 +275,12 @@ export async function runDrs(
   const input = capture ? request.runFolder : await resolveDrsSnapshot(request.snapshot, paths.storageDirectory, readPublic);
   const root = await installed(paths);
   const script = join(root, 'tools', capture ? 'open-review.ps1' : 'open-requirements.ps1');
-  const result = await run('powershell.exe', [
+  const args = [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
     '-File', script, capture ? '-RunFolder' : '-Snapshot', input, '-StationRoot', stationRoot,
-  ]);
+  ];
+  if (request.beforeLaunch && !await request.beforeLaunch()) return undefined;
+  const result = await run('powershell.exe', args);
   const expected = capture ? 'DRS Review opened' : 'DRS Requirements opened';
   if (![expected, `${expected}\n`, `${expected}\r\n`].includes(result.stdout) || result.stderr.trim()) {
     throw new Error('The station did not return its one-line open confirmation. Check the DRS entrypoint and its local diagnostics.');
