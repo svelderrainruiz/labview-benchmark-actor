@@ -39,6 +39,10 @@
       "title": "LabVIEW Benchmark Actor: Review Ecosystem Requirements in DIAdem"
     },
     {
+      "command": "labviewBenchmarkActor.checkTracesForCapture",
+      "title": "LabVIEW Benchmark Actor: Check Traces for Capture"
+    },
+    {
       "command": "labviewBenchmarkActor.openCrossPlaneTrend",
       "title": "LabVIEW Benchmark Actor: Open Cross-Plane Benchmark Trend"
     },
@@ -315,6 +319,10 @@
       {
         "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
         "when": "labviewBenchmarkActor.diademAvailable"
+      },
+      {
+        "command": "labviewBenchmarkActor.checkTracesForCapture",
+        "when": "isWindows"
       }
     ]
   },

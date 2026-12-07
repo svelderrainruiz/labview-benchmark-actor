@@ -38,6 +38,12 @@ On Windows with a supported 64-bit DIAdem, **Open Capture in DIAdem Reviewer Sta
 
 Without the `.txt` the station cannot date the capture's local times and refuses the run; LBA then shows this export step as the fix. The whole capture procedure for the release timing check is the stage 6 capture checklist in the [Windows Sandbox reviewer README](https://github.com/svelderrainruiz/labview-benchmark-actor/blob/develop/reviewer-workstation/windows-sandbox/README.md).
 
+When a capture stops on Windows, LBA creates the run's `NITraces` folder and shows **Save your traces**. It copies the folder's path, reveals the folder and lists the steps: the DETT steps above, then the NI I/O Trace `.nitrace` and its comma-delimited export (**File » Export**) in the same folder.
+
+Before each capture, stop capture in NI I/O Trace, open **Tools » Options** and raise **Call history depth** above the calls the capture will make, or turn on logging to a file. NI I/O Trace keeps only its most recent calls, so a longer capture loses its first ones (see "Capture Options" in the NI I/O Trace help).
+
+LBA checks the saved traces with the station's read-only trace check, and again before it opens DIAdem: a `fail` keeps DIAdem closed and shows each fix, a `warn` asks (**Open anyway**), and a `pass` or a run without traces opens. **Check Traces for Capture** checks a run on demand. A pinned station release without the trace check says so, and DIAdem opens as before.
+
 ## Principles
 
 - **Reproducibility over telemetry** — the mesh coordinates *runs*, not a central results database; evidence is a portable receipt owned by whoever produced it.

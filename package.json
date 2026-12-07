@@ -58,6 +58,10 @@
         {
           "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
           "when": "labviewBenchmarkActor.diademAvailable"
+        },
+        {
+          "command": "labviewBenchmarkActor.checkTracesForCapture",
+          "when": "isWindows"
         }
       ]
     },
@@ -99,6 +103,10 @@
         "command": "labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem",
         "title": "LabVIEW Benchmark Actor: Review Ecosystem Requirements in DIAdem",
         "enablement": "labviewBenchmarkActor.diademAvailable"
+      },
+      {
+        "command": "labviewBenchmarkActor.checkTracesForCapture",
+        "title": "LabVIEW Benchmark Actor: Check Traces for Capture"
       },
       {
         "command": "labviewBenchmarkActor.openCrossPlaneTrend",

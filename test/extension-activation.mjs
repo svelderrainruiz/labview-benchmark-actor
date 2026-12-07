@@ -8,7 +8,7 @@
 // Usage: npm test   (== npm run compile && node test/extension-activation.mjs)
 
 import Module, { createRequire } from 'node:module';
-import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, statSync, copyFileSync, chmodSync, utimesSync, readlinkSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, statSync, copyFileSync, chmodSync, utimesSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, posix, relative as relativePath, resolve as resolvePath, sep, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -56,6 +56,13 @@ const quickPickCalls = [];
 const quickPickQueue = [];
 const errorResponseQueue = [];
 const openedExternal = [];
+// LBA-REQ-129: every message with its options and buttons, the commands with their arguments, the clipboard and the
+// status bar items, so the trace guide and gate can be followed.
+const infoCalls = [];
+const warnCalls = [];
+const commandCalls = [];
+const clipboardWrites = [];
+const statusBarItems = [];
 // LBA-REQ-110: what the extension tells the reviewer in its Output channel.
 const outputLines = [];
 // The host's free disk space must not decide unrelated capture tests; the LBA-REQ-108 tests set their own minimum.
@@ -76,8 +83,9 @@ const mockVscode = {
       }
       return value;
     },
-    showInformationMessage: (message) => {
+    showInformationMessage: (message, ...rest) => {
       infoMessages.push(message);
+      infoCalls.push({ message, rest });
       return Promise.resolve(infoResponseQueue.length ? infoResponseQueue.shift() : undefined);
     },
     showQuickPick: async (items, options) => {
@@ -87,12 +95,17 @@ const mockVscode = {
       return typeof answer === 'function' ? answer(resolved) : answer;
     },
     withProgress: async (_options, task) => task({ report() {} }),
-    showWarningMessage: (message) => {
+    showWarningMessage: (message, ...rest) => {
       warnMessages.push(message);
+      warnCalls.push({ message, rest });
       return warnResponseQueue.length ? warnResponseQueue.shift() : undefined;
     },
     showTextDocument: async () => undefined,
-    createStatusBarItem: () => ({ show() {}, dispose() {} }),
+    createStatusBarItem: () => {
+      const item = { visible: false, disposed: false, show() { item.visible = true; }, dispose() { item.disposed = true; } };
+      statusBarItems.push(item);
+      return item;
+    },
     createTerminal: (options) => ({
       name: options && options.name,
       show() {},
@@ -153,6 +166,7 @@ const mockVscode = {
     },
     executeCommand: async (id, ...args) => {
       executedCommands.push(id);
+      commandCalls.push({ id, args });
       if (id === 'setContext') contextUpdates.push(args);
       return undefined;
     },
@@ -176,6 +190,7 @@ const mockVscode = {
   },
   env: {
     openExternal: (uri) => { openedExternal.push(uri && uri.toString ? uri.toString() : String(uri)); return Promise.resolve(true); },
+    clipboard: { writeText: async (text) => { clipboardWrites.push(text); } },
   },
   workspace: {
     registerTextDocumentContentProvider: (_scheme, provider) => {
@@ -347,6 +362,11 @@ const workerThreadsMock = new Proxy(realWorkerThreads, {
 let drsDetection = async () => false;
 let drsLaunchError;
 const drsLaunches = [];
+// The station's preparation (root validation, package verification) before runDrs calls its beforeLaunch hook.
+let drsPrepare;
+// LBA-REQ-129: the fake station trace check. By default the pinned station (DRS v0.1.0) cannot check traces.
+let drsTraceCheck = async () => ({ status: 'unsupported' });
+const drsTraceChecks = [];
 const originalLoad = Module._load;
 Module._load = function patchedLoad(request, parent, isMain) {
   if (request === 'vscode') {
@@ -363,9 +383,15 @@ Module._load = function patchedLoad(request, parent, isMain) {
       ...originalLoad.call(this, request, parent, isMain),
       detectDrs: (...args) => drsDetection(...args),
       runDrs: async (paths, request) => {
+        await drsPrepare?.(request);
+        if (request.beforeLaunch && !await request.beforeLaunch()) return undefined;
         drsLaunches.push({ paths, request });
         if (drsLaunchError) throw drsLaunchError;
         return request.kind === 'capture' ? 'DRS Review opened' : 'DRS Requirements opened';
+      },
+      checkDrsTraces: async (paths, request) => {
+        drsTraceChecks.push({ paths, request });
+        return drsTraceCheck(paths, request);
       },
     };
   }
@@ -383,6 +409,17 @@ try {
   const ext = require(compiled);
   assert(typeof ext.activate === 'function', 'the extension exports activate()');
   assert(typeof ext.deactivate === 'function', 'the extension exports deactivate()');
+  // LBA-REQ-129: the fake station's trace check result, written as drs-trace-check@1 and read by LBA's own parser.
+  const { parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_MESSAGE, TRACE_GUIDE_STEPS, NI_TRACE_SAVE_URL } = require(join(dirname(compiled), 'traceCheck.js'));
+  const allTraces = { dettDet: true, dettTxt: true, ioTraceCapture: true, ioTraceExport: true };
+  const stationCheck = (verdict, findings, inputs = allTraces) => ({
+    status: 'checked',
+    check: parseTraceCheck(`${JSON.stringify({ code: 0, check: {
+      schema: 'drs-trace-check@1', verdict, inputs, utcOffset: { minutes: 60, source: 'dett-pair' }, capture: { spanS: 12.5 },
+      dett: { events: 40, firstS: 0.5, lastS: 11 }, ioTrace: { calls: 1000, firstS: 3, lastS: 12 }, findings,
+    } })}\n`),
+  });
+  const traceFinding = (id, level, message, fix) => ({ id, level, reason: null, message, fix });
 
   const subscriptions = [];
   ext.activate({ subscriptions, extensionUri: { path: repoRoot, fsPath: repoRoot }, globalStorageUri: { fsPath: gsRoot }, extension: { packageJSON: { version: '0.1.0' } } });
@@ -397,6 +434,7 @@ try {
     'labviewBenchmarkActor.openFrameCorrelator',
     'labviewBenchmarkActor.openCaptureInDIAdem',
     'labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem',
+    'labviewBenchmarkActor.checkTracesForCapture',
     'labviewBenchmarkActor.openCrossPlaneTrend',
     'labviewBenchmarkActor.openResourceProfile',
     'labviewBenchmarkActor.openCrossPlaneResource',
@@ -490,11 +528,33 @@ try {
       'the captures root is protected before any completed capture exists');
     const runIds = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
     const runDirs = runIds.map((id) => join(drsTestRoot, 'captures', `run-${id}`));
+    const checkTraces = commands.find((r) => r.id === 'labviewBenchmarkActor.checkTracesForCapture').handler;
+    const restoreNoCapture = setPlatform('win32');
+    try {
+      const checksBefore = drsTraceChecks.length;
+      await checkTraces();
+      assert(drsTraceChecks.length === checksBefore && /No completed capture is available/.test(warnMessages.at(-1)),
+        'Check Traces for Capture needs a completed capture');
+    } finally {
+      restoreNoCapture();
+    }
     for (const [i, dir] of runDirs.entries()) {
       mkdirSync(dir, { recursive: true });
       const file = join(dir, 'capture.json');
       writeFileSync(file, '{}');
       utimesSync(file, i + 1, i + 1);
+      if (i === 0) {
+        const restoreOneCapture = setPlatform('win32');
+        try {
+          const picksBefore = quickPickCalls.length;
+          await checkTraces();
+          assert(quickPickCalls.length === picksBefore && drsTraceChecks.at(-1).request.runFolder === dir
+            && drsTraceChecks.at(-1).request.expectUtcOffset === undefined && infoMessages.at(-1) === TRACE_CHECK_UNSUPPORTED,
+          'the only capture is checked without a picker, and a pinned station without the check says so');
+        } finally {
+          restoreOneCapture();
+        }
+      }
     }
     quickPickQueue.push((items) => items.find((item) => item.runId === runIds[0]));
     await capture();
@@ -527,6 +587,245 @@ try {
       assert(/File > Export \(Ctrl\+E\)/.test(shown) && /NITraces/.test(shown) && !/utc-offset|station settings/i.test(shown),
         `a missing DETT pair gives the DETT export step and no --utc-offset (got ${JSON.stringify(shown)})`);
     }
+    // T-129 (LBA-REQ-129): Open Capture in DIAdem checks the traces first. DIAdem stays closed on fail, a warn asks,
+    // and a pass or a run without traces opens. The fake station check follows drs-trace-check@1.
+    drsLaunchError = undefined;
+    const traceLines = () => outputLines.filter((line) => line.startsWith('[Traces]'));
+    const startMs = Date.UTC(2025, 11, 7, 8, 0, 0);
+    writeFileSync(join(runDirs[0], 'capture.json'), JSON.stringify({ startMs }));
+    utimesSync(join(runDirs[0], 'capture.json'), 1, 1);
+    const offsetMinutes = -new Date(startMs).getTimezoneOffset();
+    const expectedOffset = `${offsetMinutes < 0 ? '-' : '+'}${String(Math.floor(Math.abs(offsetMinutes) / 60)).padStart(2, '0')}:${String(Math.abs(offsetMinutes) % 60).padStart(2, '0')}`;
+    drsTraceCheck = async () => stationCheck('fail', [
+      traceFinding('dett-txt', 'fail', 'The DETT .txt export has relative times, not absolute times of day.', 'Export the .txt again with an absolute time of day.'),
+      traceFinding('dett-before-start', 'warn', 'DETT starts 4 s before the capture.', 'Start DETT closer to the capture.'),
+    ]);
+    const beforeGate = drsLaunches.length;
+    await capture(runIds[0]);
+    assert(drsLaunches.length === beforeGate, 'a fail verdict never starts DIAdem');
+    assert(/DIAdem was not started/.test(warnMessages.at(-1)) && /relative times/.test(warnMessages.at(-1))
+      && /absolute time of day/.test(warnMessages.at(-1)) && !/4 s before/.test(warnMessages.at(-1)),
+    `a fail shows its fail findings with their fixes (got ${JSON.stringify(warnMessages.at(-1))})`);
+    assert(drsTraceChecks.at(-1).request.runFolder === runDirs[0] && drsTraceChecks.at(-1).request.expectUtcOffset === expectedOffset,
+      'the check reads the chosen run and expects the host\'s UTC offset at the capture start');
+    assert(traceLines().some((line) => line.includes('fail dett-txt: The DETT .txt export has relative times') && line.includes('Fix: Export the .txt again'))
+      && traceLines().some((line) => /verdict fail: DETT \.det and \.txt, NI I\/O Trace \.nitrace and export; DETT 40 event\(s\) from 0\.5 s to 11 s/.test(line)),
+    'Output gives the verdict, the aggregates and each finding with its fix');
+    assert(statusBarItems.at(-1).visible && statusBarItems.at(-1).text === '$(error) Traces: fail (2)'
+      && statusBarItems.at(-1).command.command === 'labviewBenchmarkActor.checkTracesForCapture', 'the status bar shows the verdict and re-checks on click');
+    drsTraceCheck = async () => stationCheck('warn', [traceFinding('iotrace-history-depth', 'warn',
+      'The I/O Trace export holds exactly 1000 calls and starts late.', 'Raise Call history depth before the next capture.')]);
+    await capture(runIds[0]);
+    const warnModal = warnCalls.at(-1);
+    assert(drsLaunches.length === beforeGate && warnModal.rest[0]?.modal === true && warnModal.rest.includes('Open anyway')
+      && /1000 calls/.test(warnModal.rest[0].detail) && /Call history depth/.test(warnModal.rest[0].detail),
+    'a warn asks with its findings and fixes, and declining keeps DIAdem closed');
+    warnResponseQueue.push('Open anyway');
+    await capture(runIds[0]);
+    assert(drsLaunches.length === beforeGate + 1 && drsLaunches.at(-1).request.runFolder === runDirs[0], 'Open anyway opens the capture after a warn');
+    let asked = warnCalls.length;
+    drsTraceCheck = async () => stationCheck('pass', []);
+    await capture(runIds[0]);
+    assert(drsLaunches.length === beforeGate + 2 && warnCalls.length === asked, 'a pass opens without asking');
+    drsTraceCheck = async () => stationCheck('warn', [traceFinding('no-traces', 'warn',
+      'The run has no DETT or NI I/O Trace files, so the review has no trace channels.', 'Continue without traces.')],
+    { dettDet: false, dettTxt: false, ioTraceCapture: false, ioTraceExport: false });
+    await capture(runIds[0]);
+    assert(drsLaunches.length === beforeGate + 3 && warnCalls.length === asked && /traces are optional/.test(traceLines().at(-1)),
+      'a run without traces opens without asking and says that traces are optional');
+    drsTraceCheck = async () => ({ status: 'unsupported' });
+    await capture(runIds[0]);
+    assert(drsLaunches.length === beforeGate + 4 && warnCalls.length === asked && traceLines().at(-1).includes('The pinned station cannot check traces'),
+      'a pinned station without the trace check says so and opens the capture as before');
+    drsTraceCheck = async () => {
+      throw Object.assign(new Error('Command failed'), { code: 4, stderr: `The folder ${runDirs[0]} is not a finished LBA run. Select a finished run.\r\n` });
+    };
+    await capture(runIds[0]);
+    assert(drsLaunches.length === beforeGate + 4 && warnCalls.at(-1).rest.includes('Open anyway') && warnCalls.length === asked + 1,
+      'a check that cannot run asks before opening, and declining keeps DIAdem closed');
+    warnResponseQueue.push('Open anyway');
+    await capture(runIds[0]);
+    assert(drsLaunches.length === beforeGate + 5, 'Open anyway opens the capture when the check could not run');
+    assert(traceLines().some((line) => line.includes('The folder <run folder> is not a finished LBA run')) && statusBarItems.at(-1).text === '$(warning) Traces: check failed',
+      'a check that cannot run is reported without the run folder');
+    // The verdict that opens DIAdem belongs to the files present at launch: a warning accepted for traces that changed
+    // or were checked again meanwhile never opens DIAdem on its own; the current verdict decides.
+    {
+      const traces = join(runDirs[0], 'NITraces');
+      mkdirSync(traces, { recursive: true });
+      writeFileSync(join(traces, 'trace.det'), 'det');
+      const lateExport = async () => stationCheck('warn', [traceFinding('iotrace-history-depth', 'warn', 'The export starts late.', 'Raise Call history depth.')]);
+      const nowFails = async () => stationCheck('fail', [traceFinding('dett-txt', 'fail', 'The new .txt is relative.', 'Export the .txt again.')]);
+      const savedWarn = mockVscode.window.showWarningMessage;
+      let onModal;
+      let modals = 0;
+      mockVscode.window.showWarningMessage = (message, ...rest) => {
+        const answer = savedWarn(message, ...rest);
+        if (!rest[0]?.modal) return answer;
+        modals += 1;
+        return onModal(modals);
+      };
+      try {
+        drsTraceCheck = lateExport;
+        onModal = () => {
+          writeFileSync(join(traces, 'trace.det'), 'det, saved again');
+          drsTraceCheck = nowFails;
+          return 'Open anyway';
+        };
+        const launches = drsLaunches.length;
+        await capture(runIds[0]);
+        assert(modals === 1 && drsLaunches.length === launches, 'accepting a warning for traces that now fail does not open DIAdem');
+        assert(/DIAdem was not started: the traces fail the check/.test(warnMessages.at(-1)) && /The new \.txt is relative/.test(warnMessages.at(-1)),
+          `the current fail is shown instead (got ${JSON.stringify(warnMessages.at(-1))})`);
+        drsTraceCheck = lateExport;
+        modals = 0;
+        onModal = (count) => {
+          if (count === 1) writeFileSync(join(traces, 'trace.det'), 'det, saved a third time');
+          return 'Open anyway';
+        };
+        await capture(runIds[0]);
+        assert(modals === 2 && drsLaunches.length === launches + 1, 'a change that keeps the same warning asks once again, and accepting then opens');
+        drsTraceCheck = lateExport;
+        modals = 0;
+        // The queue key is lower-cased on win32 only, so the gate and the newer check must share the platform.
+        onModal = async () => {
+          drsTraceCheck = nowFails;
+          await checkTraces(runIds[0]);
+          return 'Open anyway';
+        };
+        const restorePlatform = setPlatform('win32');
+        try {
+          await capture(runIds[0]);
+        } finally {
+          restorePlatform();
+        }
+        assert(modals === 1 && drsLaunches.length === launches + 1 && /DIAdem was not started: the traces fail the check/.test(warnMessages.at(-1)),
+          'a newer check of the run during the warning decides instead of the accepted warning');
+        // The station's preparation awaits work after the gate; traces replaced meanwhile are judged right before launch.
+        const pass = async () => stationCheck('pass', []);
+        drsTraceCheck = pass;
+        modals = 0;
+        drsPrepare = () => {
+          writeFileSync(join(traces, 'trace.det'), 'det, replaced during preparation');
+          drsTraceCheck = nowFails;
+        };
+        let checks = drsTraceChecks.length;
+        await capture(runIds[0]);
+        assert(drsTraceChecks.length === checks + 2 && modals === 0 && drsLaunches.length === launches + 1
+          && /DIAdem was not started: the traces fail the check/.test(warnMessages.at(-1)) && /The new \.txt is relative/.test(warnMessages.at(-1)),
+        'traces replaced during the station\'s preparation that now fail do not open DIAdem');
+        assert(/^\[DIAdem\] DIAdem was not started: the traces fail/.test(outputLines.at(-1)), 'a launch declined before the station starts is not reported as opened');
+        for (const [answer, opened] of [['Open anyway', 1], [undefined, 0]]) {
+          drsTraceCheck = pass;
+          modals = 0;
+          drsPrepare = () => {
+            writeFileSync(join(traces, 'trace.det'), `det, replaced during preparation (${answer})`);
+            drsTraceCheck = lateExport;
+          };
+          onModal = () => answer;
+          const before = drsLaunches.length;
+          await capture(runIds[0]);
+          assert(modals === 1 && drsLaunches.length === before + opened,
+            `traces replaced during preparation that now warn ask again; ${answer ? 'accepting opens once' : 'cancelling opens none'}`);
+        }
+        drsPrepare = undefined;
+        drsTraceCheck = pass;
+        modals = 0;
+        checks = drsTraceChecks.length;
+        const before = drsLaunches.length;
+        await capture(runIds[0]);
+        assert(drsLaunches.length === before + 1 && drsTraceChecks.length === checks + 1 && modals === 0,
+          'traces unchanged during preparation open DIAdem once with a single check');
+      } finally {
+        drsPrepare = undefined;
+        mockVscode.window.showWarningMessage = savedWarn;
+        rmSync(traces, { recursive: true, force: true });
+      }
+    }
+    const restoreTracePlatform = setPlatform('win32');
+    try {
+      drsTraceCheck = async () => stationCheck('pass', []);
+      await checkTraces('latest');
+      assert(drsTraceChecks.at(-1).request.runFolder === runDirs[1] && /pass the check/.test(infoMessages.at(-1)) && statusBarItems.at(-1).text === '$(pass) Traces: pass',
+        'Check Traces for Capture checks the chosen run and reports a pass');
+      drsTraceCheck = async () => stationCheck('warn', [traceFinding('no-traces', 'warn', 'The run has no traces.', 'Continue without traces.')],
+        { dettDet: false, dettTxt: false, ioTraceCapture: false, ioTraceExport: false });
+      await checkTraces('latest');
+      assert(/has no traces in NITraces yet\. Traces are optional/.test(infoMessages.at(-1)) && statusBarItems.at(-1).text === '$(info) Traces: none',
+        'Check Traces for Capture says that a run without traces is fine');
+      drsTraceCheck = async () => stationCheck('warn', [traceFinding('iotrace-history-depth', 'warn', 'The export starts late.', 'Raise Call history depth.')]);
+      await checkTraces('latest');
+      assert(/have warnings in the check\. The export starts late\. Raise Call history depth\./.test(warnMessages.at(-1)),
+        'Check Traces for Capture shows each warning with its fix');
+      drsTraceCheck = async () => { throw Object.assign(new Error('Command failed'), { code: 2, stderr: `Cannot read ${runDirs[1]}.\r\n` }); };
+      await checkTraces('latest');
+      assert(/were not checked\. Cannot read <run folder>\./.test(warnMessages.at(-1)) && !warnMessages.at(-1).includes(drsTestRoot),
+        'Check Traces for Capture reports a check that cannot run without its path');
+      await checkTraces(42);
+      assert(/Choose a capture run ID or "latest"/.test(warnMessages.at(-1)), 'Check Traces for Capture refuses a run ID that is not text');
+      drsTraceCheck = async () => stationCheck('fail', [traceFinding('iotrace-no-calls', 'fail', 'The I/O Trace export holds no calls.', 'Export the .csv again.')]);
+      quickPickQueue.push((items) => items.find((item) => item.runId === runIds[0]));
+      await checkTraces();
+      assert(drsTraceChecks.at(-1).request.runFolder === runDirs[0] && /fail the check/.test(warnMessages.at(-1)) && /Export the \.csv again/.test(warnMessages.at(-1)),
+        'Check Traces for Capture picks a run and shows each fail with its fix');
+      asked = drsTraceChecks.length;
+      quickPickQueue.push(undefined);
+      await checkTraces();
+      assert(drsTraceChecks.length === asked, 'cancelling the picker checks nothing');
+      // F1: a pre-open check while another check of the run is in flight waits for it, then runs a fresh check, and
+      // the older result never replaces the newer status.
+      const pauseTick = () => new Promise((resolve) => setImmediate(resolve));
+      let releaseOlder;
+      drsTraceCheck = () => new Promise((resolve) => {
+        releaseOlder = () => resolve(stationCheck('fail', [traceFinding('dett-txt', 'fail', 'The old .txt is relative.', 'Export it again.')]));
+      });
+      const checksBefore = drsTraceChecks.length;
+      const launchesBefore = drsLaunches.length;
+      const older = checkTraces(runIds[0]);
+      for (let i = 0; i < 50 && drsTraceChecks.length === checksBefore; i += 1) await pauseTick();
+      drsTraceCheck = async () => stationCheck('pass', []);
+      const gated = capture(runIds[0]);
+      for (let i = 0; i < 20; i += 1) await pauseTick();
+      assert(drsTraceChecks.length === checksBefore + 1, 'the pre-open check waits for the check in flight');
+      releaseOlder();
+      await Promise.all([older, gated]);
+      assert(drsTraceChecks.length === checksBefore + 2 && drsLaunches.length === launchesBefore + 1,
+        'the pre-open check is a fresh check of the current files, and its pass opens DIAdem');
+      assert(statusBarItems.at(-1).text === '$(pass) Traces: pass', 'the older result does not replace the newer status');
+      asked = drsTraceChecks.length;
+      // An invalid captureStorageRoot is reported by the setting's name, never its value, without the command rejecting.
+      const savedStorageRoot = configStore.captureStorageRoot;
+      try {
+        for (const [invalid, secret] of [['\\Private Captures', 'Private Captures'], ['C:relative\\x', 'relative'], ['rel\\dir', 'rel\\dir']]) {
+          configStore.captureStorageRoot = invalid;
+          const warnsBefore = warnMessages.length;
+          const linesBefore = outputLines.length;
+          const rejected = await checkTraces('latest').then(() => false, () => true);
+          assert(!rejected, `Check Traces for Capture does not reject on the invalid captureStorageRoot ${JSON.stringify(invalid)}`);
+          const diagnostic = outputLines.slice(linesBefore).find((line) => line.startsWith('[Traces] '));
+          assert(diagnostic && diagnostic.includes('labviewBenchmarkActor.captureStorageRoot is not an absolute folder path')
+            && !outputLines.slice(linesBefore).some((line) => line.includes(secret)),
+          `the invalid captureStorageRoot ${JSON.stringify(invalid)} is named by its setting, not its value (got ${JSON.stringify(diagnostic)})`);
+          assert(warnMessages.length === warnsBefore + 1 && warnMessages.at(-1) === diagnostic.slice('[Traces] '.length)
+            && !warnMessages.at(-1).includes(secret), `the invalid captureStorageRoot ${JSON.stringify(invalid)} shows its warning without its value`);
+          assert(drsTraceChecks.length === asked, 'an invalid captureStorageRoot checks nothing');
+        }
+      } finally {
+        if (savedStorageRoot === undefined) delete configStore.captureStorageRoot;
+        else configStore.captureStorageRoot = savedStorageRoot;
+      }
+    } finally {
+      restoreTracePlatform();
+    }
+    const restoreLinux = setPlatform('linux');
+    try {
+      await checkTraces('latest');
+      assert(drsTraceChecks.length === asked && /needs Windows/.test(warnMessages.at(-1)), 'Check Traces for Capture explains that it needs Windows');
+    } finally {
+      restoreLinux();
+    }
+    assert(!traceLines().some((line) => line.includes(drsTestRoot)), 'no [Traces] Output line holds a path');
+    drsTraceCheck = async () => ({ status: 'unsupported' });
     drsDetection = async () => { throw new Error('Metadata probe refused'); };
     ext.activate(drsContext);
     await registered.findLast((r) => r.id === 'labviewBenchmarkActor.openCaptureInDIAdem').handler();
@@ -536,6 +835,7 @@ try {
     for (const subscription of drsContext.subscriptions) subscription?.dispose?.();
     drsDetection = async () => false;
     drsLaunchError = undefined;
+    drsTraceCheck = async () => ({ status: 'unsupported' });
     delete configStore.drsStationRoot;
     delete configStore.requirementsSnapshot;
     rmSync(drsTestRoot, { recursive: true, force: true });
@@ -1197,11 +1497,118 @@ try {
       }
       writeFileSync(join(directory, 'frame-00001.png'), image);
       writeFileSync(join(directory, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
-      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      // T-129 (LBA-REQ-129): Stop creates the run's NITraces folder and shows the "Save your traces" guide. Its actions
+      // copy the path, reveal the folder, show the steps with NI's page and check the traces. While it is open, a set of
+      // saved traces is checked once its files stop changing; dismissing it closes it.
+      const savedGuideInfo = mockVscode.window.showInformationMessage;
+      const guideAnswers = ['Copy NITraces path', 'Reveal in File Explorer', 'Show steps', 'Check traces'];
+      const guideShown = [];
+      let releaseGuide;
+      mockVscode.window.showInformationMessage = (message, ...rest) => {
+        infoMessages.push(message);
+        infoCalls.push({ message, rest });
+        if (message !== TRACE_GUIDE_MESSAGE) return Promise.resolve(rest[0]?.modal ? 'Open NI documentation' : undefined);
+        guideShown.push(rest);
+        return guideAnswers.length ? Promise.resolve(guideAnswers.shift()) : new Promise((resolve) => { releaseGuide = resolve; });
+      };
+      const tracesBefore = drsTraceChecks.length;
+      const traceOutputBefore = outputLines.length;
+      drsTraceCheck = async () => stationCheck('pass', []);
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      try {
+        await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+        for (let i = 0; i < 200 && !releaseGuide; i += 1) await pause(10);
+        const traces = join(directory, 'NITraces');
+        assert(releaseGuide && existsSync(traces) && statSync(traces).isDirectory(), 'Stop creates the run\'s NITraces folder and keeps the guide open');
+        assert(guideShown[0].join('|') === 'Copy NITraces path|Reveal in File Explorer|Show steps|Check traces' && guideShown.length === 5,
+          'the guide offers its four actions and shows again after each');
+        assert(clipboardWrites.at(-1) === traces, 'Copy NITraces path copies the folder');
+        assert(commandCalls.findLast((call) => call.id === 'revealFileInOS')?.args[0].fsPath === traces, 'Reveal in File Explorer reveals the folder');
+        const steps = infoCalls.find((call) => call.rest[0]?.detail === TRACE_GUIDE_STEPS);
+        assert(steps?.rest[0].modal && /Call history depth/.test(TRACE_GUIDE_STEPS) && /File > Export \(Ctrl\+E\)/.test(TRACE_GUIDE_STEPS)
+          && openedExternal.at(-1) === NI_TRACE_SAVE_URL, 'Show steps lists the before-capture and save steps and opens NI\'s page');
+        assert(drsTraceChecks.length === tracesBefore + 1 && drsTraceChecks.at(-1).request.runFolder === directory
+          && /pass the check/.test(infoMessages.findLast((message) => /the check/.test(message))), 'Check traces checks the run and reports its verdict');
+        writeFileSync(join(traces, 'trace.det'), 'det');
+        writeFileSync(join(traces, 'trace.txt'), 'txt');
+        for (let i = 0; i < 100 && drsTraceChecks.length === tracesBefore + 1; i += 1) await pause(100);
+        assert(drsTraceChecks.length === tracesBefore + 2 && drsTraceChecks.at(-1).request.runFolder === directory,
+          'while the guide is open, saved traces are checked automatically once their files stop changing');
+        await pause(1500);
+        assert(drsTraceChecks.length === tracesBefore + 2, 'an unchanged set of traces is checked once');
+        releaseGuide(undefined);
+        await pause(10);
+        assert(guideShown.length === 5, 'dismissing the guide closes it');
+        assert(!outputLines.slice(traceOutputBefore).some((line) => line.startsWith('[Traces]') && line.includes(directory)), 'the guide\'s Output lines hold no path');
+      } finally {
+        mockVscode.window.showInformationMessage = savedGuideInfo;
+        drsTraceCheck = async () => ({ status: 'unsupported' });
+      }
       const finalized = JSON.parse(readFileSync(join(directory, 'capture.json'), 'utf8'));
       const stopped = JSON.parse(readFileSync(join(directory, 'active-capture-session.json'), 'utf8'));
       assert(finalized.workload === 'desktop-capture' && finalized.fps === 1 / 60, 'desktop finalization preserves truthful workload and cadence');
       assert(stopped.state === 'stopped' && stopped.workload === 'desktop-capture', 'desktop capture uses the shared stop lifecycle');
+      // T-129: the guide checks the run under the configured captureStorageRoot, the picker under its real path. With a
+      // junction or a case-different spelling as the root, both routes still share the run's one check in flight.
+      {
+        const realStorage = realpathSync(mkdtempSync(join(tmpdir(), 'lba-trace-key-')));
+        const spellings = [];
+        try {
+          symlinkSync(realStorage, `${realStorage}-alias`, 'junction');
+          spellings.push(`${realStorage}-alias`);
+        } catch (error) {
+          console.log(`  skip  the junction spelling of captureStorageRoot: ${error.code ?? error.message}`);
+        }
+        if (sep === '\\') spellings.push(realStorage.toUpperCase());
+        const checkTracesCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.checkTracesForCapture').handler;
+        const savedRoot = configStore.captureStorageRoot;
+        const savedInfo = mockVscode.window.showInformationMessage;
+        try {
+          for (const spelling of spellings) {
+            configStore.captureStorageRoot = spelling;
+            const captureRoot = join(spelling, 'captures');
+            const previous = new Set(existsSync(captureRoot) ? readdirSync(captureRoot) : []);
+            await desktopCommand.handler();
+            const name = readdirSync(captureRoot).find((entry) => !previous.has(entry));
+            writeFileSync(join(captureRoot, name, 'frame-00001.png'), image);
+            writeFileSync(join(captureRoot, name, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+            let guideAnswered = false;
+            let closeGuide;
+            mockVscode.window.showInformationMessage = (message, ...rest) => {
+              infoMessages.push(message);
+              if (message !== TRACE_GUIDE_MESSAGE) return Promise.resolve(undefined);
+              if (!guideAnswered) { guideAnswered = true; return Promise.resolve('Check traces'); }
+              return new Promise((resolve) => { closeGuide = resolve; });
+            };
+            let releaseGuideCheck;
+            drsTraceCheck = () => new Promise((resolve) => { releaseGuideCheck = () => resolve(stationCheck('pass', [])); });
+            const checksBefore = drsTraceChecks.length;
+            await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+            for (let i = 0; i < 200 && !releaseGuideCheck; i += 1) await pause(10);
+            assert(releaseGuideCheck && drsTraceChecks.length === checksBefore + 1 && drsTraceChecks.at(-1).request.runFolder === join(captureRoot, name),
+              `the guide checks the run under the configured spelling ${spelling === realStorage.toUpperCase() ? '(case-different)' : '(junction)'}`);
+            drsTraceCheck = async () => stationCheck('pass', []);
+            const picked = checkTracesCommand(name.replace(/^run-/, ''));
+            await pause(50);
+            assert(drsTraceChecks.length === checksBefore + 1,
+              `the picker's check of the same run waits for the guide's check in flight (${spelling === realStorage.toUpperCase() ? 'case-different' : 'junction'} root)`);
+            releaseGuideCheck();
+            await picked;
+            for (let i = 0; i < 200 && !closeGuide; i += 1) await pause(10);
+            assert(drsTraceChecks.length === checksBefore + 2 && drsTraceChecks.at(-1).request.runFolder.toLowerCase() === join(realStorage, 'captures', name).toLowerCase(),
+              'the picker then runs one fresh check under the real path');
+            closeGuide?.(undefined);
+            await pause(10);
+          }
+        } finally {
+          mockVscode.window.showInformationMessage = savedInfo;
+          drsTraceCheck = async () => ({ status: 'unsupported' });
+          if (savedRoot === undefined) delete configStore.captureStorageRoot;
+          else configStore.captureStorageRoot = savedRoot;
+          rmSync(`${realStorage}-alias`, { force: true });
+          rmSync(realStorage, { recursive: true, force: true });
+        }
+      }
       // #134 slice 2: no nvidia-smi (execFile is mocked to ENOENT) => the GPU series is unavailable WITH the reason.
       assert(finalized.gpu && finalized.gpu.available === false && /nvidia-smi not found/.test(finalized.gpu.reason) && finalized.gpu.samples.length === 0, 'a capture without nvidia-smi records an unavailable GPU series with the reason, never zeros');
       assert(finalized.frames.every((frame) => frame.gpus === undefined), 'an unavailable GPU series adds no GPU readings to frames');

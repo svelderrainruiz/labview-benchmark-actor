@@ -368,7 +368,7 @@ MCP orchestration surface (LBA-REQ-029, ADR-0020) complete it. Provenance is pub
 append-only Merkle transparency log (RFC 6962) and the reviewer station verifies a release's corroboration
 chain is attested and logged before installing it (verify-before-install, LBA-REQ-031, ADR-0022).
 
-### 3.10 DIAdem Reviewer Station entry view — addresses LBA-REQ-118, LBA-REQ-119, LBA-REQ-120, LBA-REQ-121
+### 3.10 DIAdem Reviewer Station entry view — addresses LBA-REQ-118, LBA-REQ-119, LBA-REQ-120, LBA-REQ-121, LBA-REQ-129
 
 Planned for 3.0.0 under the operator's grant G25 (ADR-0097, Proposed; nothing is built yet). On Windows the
 extension detects an installed 64-bit DIAdem release that the pinned DIAdem Reviewer Station (DRS) supports,
@@ -379,6 +379,14 @@ Only then does it show two commands. One opens a capture in the station, which c
 (LBA-REQ-120). The VSIX carries one DRS release, pinned by version and SHA-256 in `drs-pin.json` and checked
 before each run (LBA-REQ-121). Data flows one way, from LBA to DRS (DRS ADR-0016). DRS is not one of the §3.9
 reviewer stations, and no gate needs DIAdem.
+
+When a capture stops on Windows, LBA creates the run's `NITraces` folder and guides the developer to save the
+manual DETT and NI I/O Trace files there, including the NI I/O Trace call history setting to make before the
+next capture. While the guide is open, each stable set of trace files is checked with the pinned station's
+read-only trace check (`drs-trace-check@1`, DRS-REQ-024), and Open Capture in DIAdem checks the run first: a
+`fail` keeps DIAdem closed, a `warn` asks, and a `pass` or a run without traces opens. Only the verdict, the
+aggregates and the findings with their fixes are shown. A pinned station without the check says so and opens
+as before (LBA-REQ-129, ADR-0100).
 
 ## 4. Architecture decisions (42010 §5.7)
 
@@ -529,6 +537,7 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0097](adr/ADR-0097-diadem-reviewer-station-entry.md) | Reach the DIAdem Reviewer Station from LBA 3.0.0 for DIAdem license holders | WIN |
 | [ADR-0098](adr/ADR-0098-dett-workload-tracing.md) | Optional DETT tracing of an instrumented LabVIEW workload | WIN |
 | [ADR-0099](adr/ADR-0099-ni-io-trace-beside-dett.md) | Record an NI I/O Trace capture beside the DETT trace | WIN |
+| [ADR-0100](adr/ADR-0100-guided-trace-save-and-check.md) | Guide the manual trace save and check the traces before DIAdem | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |

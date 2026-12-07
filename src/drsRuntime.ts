@@ -6,6 +6,7 @@ import { execFileRunner, type ClipRunner } from './captureClip';
 import { frameFilesInSequence } from './captureAssemble';
 import { installPinnedDrs } from './drsPin';
 import { TDMS_OWNER_FILE } from './tdms';
+import { parseTraceCheck, TRACE_CHECK_SCRIPT, traceCheckFailure, type TraceCheck } from './traceCheck';
 
 export interface DrsPaths {
   packageDirectory: string;
@@ -16,6 +17,11 @@ type DrsRequest = {
   stationRoot: unknown;
   captureDirectories: readonly string[];
   captureRoots: readonly string[];
+  /**
+   * LBA-REQ-129: called after the station root is validated and the pinned package verified, immediately before the
+   * station starts; nothing is awaited between it resolving true and the launch. False means: do not launch.
+   */
+  beforeLaunch?: () => Promise<boolean>;
 } & (
   { kind: 'capture'; runFolder: string }
   | { kind: 'requirements'; snapshot: unknown }
@@ -255,12 +261,13 @@ export async function resolveDrsSnapshot(
   return file;
 }
 
+/** Opens the station's review or requirements entry; its confirmation, or undefined when `beforeLaunch` declined. */
 export async function runDrs(
   paths: DrsPaths,
   request: DrsRequest,
   run: ClipRunner = execFileRunner,
   readPublic: PublicReader = readPublicFile,
-): Promise<string> {
+): Promise<string | undefined> {
   const captures = request.kind === 'capture'
     ? [...new Set([...request.captureDirectories, request.runFolder])] : request.captureDirectories;
   const stationRoot = await validateDrsStationRoot(request.stationRoot, captures, request.captureRoots);
@@ -268,15 +275,51 @@ export async function runDrs(
   const input = capture ? request.runFolder : await resolveDrsSnapshot(request.snapshot, paths.storageDirectory, readPublic);
   const root = await installed(paths);
   const script = join(root, 'tools', capture ? 'open-review.ps1' : 'open-requirements.ps1');
-  const result = await run('powershell.exe', [
+  const args = [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
     '-File', script, capture ? '-RunFolder' : '-Snapshot', input, '-StationRoot', stationRoot,
-  ]);
+  ];
+  if (request.beforeLaunch && !await request.beforeLaunch()) return undefined;
+  const result = await run('powershell.exe', args);
   const expected = capture ? 'DRS Review opened' : 'DRS Requirements opened';
   if (![expected, `${expected}\n`, `${expected}\r\n`].includes(result.stdout) || result.stderr.trim()) {
     throw new Error('The station did not return its one-line open confirmation. Check the DRS entrypoint and its local diagnostics.');
   }
   return expected;
+}
+
+/**
+ * LBA-REQ-129: runs the pinned station's read-only trace check (DRS-REQ-024) on a finished run, passing the host's UTC
+ * offset at the capture start when it is known. A pinned station without `tools/check-traces.ps1` (DRS v0.1.0) cannot
+ * check traces, and the result says so instead of failing. A check that cannot run gives a cause without paths.
+ */
+export async function checkDrsTraces(
+  paths: DrsPaths,
+  request: { runFolder: string; expectUtcOffset?: string },
+  run: ClipRunner = execFileRunner,
+): Promise<{ status: 'unsupported' } | { status: 'checked'; check: TraceCheck }> {
+  if (request.expectUtcOffset !== undefined && !/^[+-]\d{2}:\d{2}$/.test(request.expectUtcOffset)) {
+    throw new Error('The expected UTC offset must be +hh:mm or -hh:mm.');
+  }
+  const root = await installed(paths);
+  const script = join(root, 'tools', TRACE_CHECK_SCRIPT);
+  // The installation matches the pinned archive, so the script is a regular file whenever the release has one.
+  if (!await stat(script).then(() => true, () => false)) return { status: 'unsupported' };
+  // PowerShell -File splits -05:00 into two arguments; the station takes -ExpectUtcOffset:-05:00 whole.
+  const offset = request.expectUtcOffset === undefined ? [] : [`-ExpectUtcOffset:${request.expectUtcOffset}`];
+  let result: { stdout: string; stderr: string };
+  try {
+    result = await run('powershell.exe', [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+      '-File', script, '-RunFolder', request.runFolder, ...offset,
+    ]);
+  } catch (error) {
+    throw new Error(traceCheckFailure(error, { runFolder: request.runFolder, others: [root, paths.storageDirectory, paths.packageDirectory] }));
+  }
+  if (result.stderr.trim()) {
+    throw new Error('The station trace check wrote a cause beside its result. Reinstall the pinned station release.');
+  }
+  return { status: 'checked', check: parseTraceCheck(result.stdout) };
 }
 
 export const DETT_EXPORT_HINT = 'Save the DETT trace as a .det and .txt pair in the run\'s NITraces folder: after saving the .det, '
