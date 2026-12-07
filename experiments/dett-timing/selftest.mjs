@@ -955,6 +955,19 @@ check("crosscheck: frames 83.333 ms apart at a 12 fps setting give the setting's
   assertEq([near.capture.frameIntervalMs.p50, near.thresholds.clockP95Ms, near.warnings], [95, 155, []], 'a p50 interval under 1.2 times the setting gives no warning');
 });
 
+check('crosscheck: frames listed out of time order give the frame intervals in time order (#170)', () => {
+  const swapped = spacedCapture(100);
+  const { frames } = swapped.doc;
+  [frames[52].tMs, frames[53].tMs] = [frames[53].tMs, frames[52].tMs];
+  const v = crosscheck(swapped.doc, swapped.events);
+  assertEq([v.capture.deliveredFps, v.capture.frameIntervalMs], [10, { min: 100, p50: 100, p95: 100, max: 100 }], 'two adjacent timestamps swapped');
+  assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 }, 'the thresholds at the delivered p50 interval');
+  const reversed = spacedCapture(100);
+  reversed.doc.frames.reverse();
+  const back = crosscheck(reversed.doc, reversed.events);
+  assertEq([back.capture.frameIntervalMs, back.thresholds.basis, back.thresholds.clockP95Ms], [{ min: 100, p50: 100, p95: 100, max: 100 }, 'delivered', 160], 'frames listed backwards');
+});
+
 // A capture shaped like the 3.0.0 stage 6 one at its 12 fps setting: in each second s, 8 frames 112.6 ms apart, the
 // first latencies[s] ms into the second, where the clock tile [18, 89] changes; the indicator [6, 65] changes on the
 // first frame at or after each run-close event.
@@ -1002,11 +1015,12 @@ check('crosscheck: with fewer than 2 frame intervals the thresholds fall back to
   assertEq(fallback.length, 1, `the fallback warning: ${json(v.warnings)}`);
   const run = crosscheckCli(tilesDoc(frames), events, ['--clock-tile', '18,89', '--indicator-tile', '6,65']);
   assertEq([run.status, run.out.thresholds.basis, run.out.warnings.length], [1, 'setting', v.warnings.length], 'the CLI states the basis and the warning');
-  const reversed = spacedCapture(100);
-  reversed.doc.frames.reverse();
-  const back = crosscheck(reversed.doc, reversed.events);
-  assertEq([back.capture.frameIntervalMs.p50, back.thresholds.basis, back.thresholds.clockP95Ms], [-100, 'setting', 143.333], 'frames listed backwards give no delivered interval');
-  assert(back.warnings.some((w) => w.includes('p50 is -100 ms, not above 0')), `the warning: ${json(back.warnings)}`);
+  // Every frame time listed twice: in time order the intervals alternate 0 and 100 ms, and the zeros are the majority.
+  const doubled = spacedCapture(100);
+  doubled.doc.frames = doubled.doc.frames.flatMap((frame) => [frame, { tMs: frame.tMs, tiles: [] }]);
+  const twice = crosscheck(doubled.doc, doubled.events);
+  assertEq([twice.capture.frameIntervalMs, twice.thresholds.basis, twice.thresholds.clockP95Ms], [{ min: 0, p50: 0, p95: 100, max: 100 }, 'setting', 143.333], 'duplicate frame times give no delivered interval');
+  assert(twice.warnings.some((w) => w.includes('p50 is 0 ms, not above 0')), `the warning: ${json(twice.warnings)}`);
 });
 
 const failed = results.filter((r) => !r.ok);

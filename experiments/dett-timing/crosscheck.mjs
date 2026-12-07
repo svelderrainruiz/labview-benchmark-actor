@@ -26,11 +26,12 @@
 //
 // The recorder may deliver fewer frames than its frame-rate setting (captureMaxFps in 2.0.0, fps in 1.6.7; --fps
 // overrides), #170. capture.deliveredFps is (frames - 1) x 1000 / span of the frames inside the window, and
-// capture.frameIntervalMs the { min, p50, p95, max } of the intervals between consecutive ones. The frame interval
-// of the thresholds is the delivered p50 interval when there are at least 2 intervals and their p50 is above 0
-// (thresholds.basis "delivered"); otherwise it is the setting's 1000 / fps (thresholds.basis "setting"), and
-// warnings says why. When the delivered p50 interval is more than 1.2 times the setting's, warnings also says so; no
-// warning changes the verdict.
+// capture.frameIntervalMs the { min, p50, p95, max } of the intervals between consecutive ones in time order (the
+// frames may be listed out of order; the change detection keeps their listed order). The frame interval of the
+// thresholds is the delivered p50 interval when there are at least 2 intervals and their p50 is above 0, which it is
+// not when most frames share a time (thresholds.basis "delivered"); otherwise it is the setting's 1000 / fps
+// (thresholds.basis "setting"), and warnings says why. When the delivered p50 interval is more than 1.2 times the
+// setting's, warnings also says so; no warning changes the verdict.
 //
 // Prints one JSON verdict of aggregates (no per-frame data, absolute times or paths) and exits 0 for PASS and 1 for
 // a measured FAIL. It exits 2 and prints { error: { code, offset, message } } for a usage error and for input it
@@ -286,7 +287,7 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
 
   const inWindow = (t) => windowMs === null || (t >= windowMs[0] && t <= windowMs[1]);
   const changeTimes = new Map();
-  const frameIntervals = [];
+  const windowTimes = [];
   let framesInWindow = 0;
   let framesUsed = 0;
   let firstT = Infinity;
@@ -294,9 +295,9 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
   frames.forEach((frame, i) => {
     if (!inWindow(frame.tMs)) return;
     framesInWindow += 1;
+    windowTimes.push(frame.tMs);
     firstT = Math.min(firstT, frame.tMs);
     lastT = Math.max(lastT, frame.tMs);
-    if (i > 0 && inWindow(frames[i - 1].tMs)) frameIntervals.push(frame.tMs - frames[i - 1].tMs);
     if (i === 0 || frame.baseline === true || !inWindow(frames[i - 1].tMs)) return;
     framesUsed += 1;
     for (const tile of frame.tiles) {
@@ -375,6 +376,10 @@ export function crosscheck(tilesDoc, events, { fps = null, windowMs = null, cloc
 
   const spanMs = lastT - firstT;
   const deliveredFps = spanMs > 0 ? round3(((framesInWindow - 1) * 1000) / spanMs) : null;
+  // In time order, as frame-tiles' deliveredRate takes them: the frames may be listed out of order (framesOutOfOrder),
+  // and the change detection above keeps their listed order.
+  windowTimes.sort((a, b) => a - b);
+  const frameIntervals = windowTimes.slice(1).map((t, i) => t - windowTimes[i]);
   const interval = summarize(frameIntervals);
   const delivered = frameIntervals.length >= MIN_DELIVERED_INTERVALS ? thresholdsAt(interval.p50) : null;
   const basis = delivered === null ? 'setting' : 'delivered';
