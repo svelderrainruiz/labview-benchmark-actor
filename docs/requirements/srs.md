@@ -4728,7 +4728,8 @@ progressively.
     `capture.json` has one. Only one stdout line in the `drs-trace-check@1` shape, whose verdict matches its
     findings, with an empty stderr is accepted.
   - **Check Traces for Capture** (Windows) checks the latest or a picked run, or the run ID or `"latest"` that
-    a programmatic call passes.
+    a programmatic call passes. When `labviewBenchmarkActor.captureStorageRoot` is not an absolute folder path,
+    it says so by the setting's name, never with the rejected value.
   - **Open Capture in DIAdem Reviewer Station** checks the chosen run first. A `fail` keeps DIAdem closed and
     shows each failing finding with its fix. A `warn` other than the lone `no-traces` finding asks in a modal
     that shows each finding with its fix, and opens only on Open anyway. A `pass`, or a `warn` whose only

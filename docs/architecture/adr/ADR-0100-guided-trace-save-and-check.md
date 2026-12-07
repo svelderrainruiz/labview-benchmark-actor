@@ -90,7 +90,9 @@
    it is redacted, and the redaction is a single left-to-right scan, linear in
    the length of the cause.
 7. **Check Traces for Capture** runs the same check on demand for the latest
-   or a picked run (Windows).
+   or a picked run (Windows). When `labviewBenchmarkActor.captureStorageRoot`
+   is not an absolute folder path, it says so by the setting's name and never
+   shows the rejected value.
 
 ## Consequences
 

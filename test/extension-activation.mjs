@@ -695,20 +695,23 @@ try {
         'the pre-open check is a fresh check of the current files, and its pass opens DIAdem');
       assert(statusBarItems.at(-1).text === '$(pass) Traces: pass', 'the older result does not replace the newer status');
       asked = drsTraceChecks.length;
-      // An invalid captureStorageRoot is reported once, redacted, without the command rejecting.
+      // An invalid captureStorageRoot is reported by the setting's name, never its value, without the command rejecting.
       const savedStorageRoot = configStore.captureStorageRoot;
-      configStore.captureStorageRoot = 'relative-captures';
       try {
-        const warnsBefore = warnMessages.length;
-        const linesBefore = outputLines.length;
-        const rejected = await checkTraces('latest').then(() => false, () => true);
-        assert(!rejected, 'Check Traces for Capture does not reject on an invalid captureStorageRoot');
-        const diagnostic = outputLines.slice(linesBefore).find((line) => line.startsWith('[Traces] '));
-        assert(diagnostic && /captureStorageRoot must be an absolute path/.test(diagnostic) && !diagnostic.includes(drsTestRoot),
-          `an invalid captureStorageRoot writes its redacted diagnostic (got ${JSON.stringify(diagnostic)})`);
-        assert(warnMessages.length === warnsBefore + 1 && warnMessages.at(-1) === diagnostic.slice('[Traces] '.length),
-          'an invalid captureStorageRoot shows its warning');
-        assert(drsTraceChecks.length === asked, 'an invalid captureStorageRoot checks nothing');
+        for (const [invalid, secret] of [['\\Private Captures', 'Private Captures'], ['C:relative\\x', 'relative'], ['rel\\dir', 'rel\\dir']]) {
+          configStore.captureStorageRoot = invalid;
+          const warnsBefore = warnMessages.length;
+          const linesBefore = outputLines.length;
+          const rejected = await checkTraces('latest').then(() => false, () => true);
+          assert(!rejected, `Check Traces for Capture does not reject on the invalid captureStorageRoot ${JSON.stringify(invalid)}`);
+          const diagnostic = outputLines.slice(linesBefore).find((line) => line.startsWith('[Traces] '));
+          assert(diagnostic && diagnostic.includes('labviewBenchmarkActor.captureStorageRoot is not an absolute folder path')
+            && !outputLines.slice(linesBefore).some((line) => line.includes(secret)),
+          `the invalid captureStorageRoot ${JSON.stringify(invalid)} is named by its setting, not its value (got ${JSON.stringify(diagnostic)})`);
+          assert(warnMessages.length === warnsBefore + 1 && warnMessages.at(-1) === diagnostic.slice('[Traces] '.length)
+            && !warnMessages.at(-1).includes(secret), `the invalid captureStorageRoot ${JSON.stringify(invalid)} shows its warning without its value`);
+          assert(drsTraceChecks.length === asked, 'an invalid captureStorageRoot checks nothing');
+        }
       } finally {
         if (savedStorageRoot === undefined) delete configStore.captureStorageRoot;
         else configStore.captureStorageRoot = savedStorageRoot;

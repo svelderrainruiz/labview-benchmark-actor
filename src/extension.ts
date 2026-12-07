@@ -24,7 +24,7 @@ import {
 } from './captureMarkers';
 import { GpuSampler, gpuSeriesReport, nvidiaSmiRunner, startGpuSampler } from './gpuSamples';
 import { assembleCaptureFromDir, CaptureBuilder, frameFilesInSequence, LaunchCaptureRecord, readResourceSamples } from './captureAssemble';
-import { CaptureStorage, captureMinFreeBytes, DEFAULT_CAPTURE_MIN_FREE_GIB, preflightCaptureStorage, resolveCaptureStorage } from './captureStorage';
+import { CAPTURE_STORAGE_ROOT_SETTING, CaptureStorage, captureMinFreeBytes, DEFAULT_CAPTURE_MIN_FREE_GIB, preflightCaptureStorage, resolveCaptureStorage } from './captureStorage';
 import { admitCaptureRing, CaptureRing, captureRingBytes, DEFAULT_CAPTURE_RING_MIB, type RecorderExit, recorderExitFailure, stopRecorder } from './captureRing';
 import { frameSourceReport, frameSourceStallMs, FrameSourceWatch, type FrameSourceStatus } from './frameSourceWatch';
 import { CaptureTdmsSink, TDMS_RAM_RESERVE_BYTES, tdmsFailureLines, tdmsStartFailureStatus, tdmsStateLine, type CaptureTdmsStatus } from './captureTdms';
@@ -2821,19 +2821,26 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
   }
 
   async function checkTraces(runId?: unknown): Promise<void> {
-    // Resolved once: an invalid captureStorageRoot throws here, and the handler must not throw it again.
-    let root: string | undefined;
+    if (process.platform !== 'win32') {
+      void vscode.window.showWarningMessage('Check Traces for Capture needs Windows, where DETT, NI I/O Trace and the DIAdem Reviewer Station run.');
+      return;
+    }
+    let root: string;
     try {
-      if (process.platform !== 'win32') {
-        void vscode.window.showWarningMessage('Check Traces for Capture needs Windows, where DETT, NI I/O Trace and the DIAdem Reviewer Station run.');
-        return;
-      }
       root = capturesRoot(context);
+    } catch {
+      // The rejected value may be a private path the redaction cannot recognize, so only the setting is named.
+      const message = `${CAPTURE_STORAGE_ROOT_SETTING} is not an absolute folder path. Set it to one, or leave it empty for the extension's storage.`;
+      output.appendLine(`[Traces] ${message}`);
+      void vscode.window.showWarningMessage(message);
+      return;
+    }
+    try {
       const capture = await pickCapture(root, runId, 'Capture whose traces to check');
       if (!capture) return;
       notifyTraceOutcome(await checkRunTraces(context, output, capture.dir, capture.runId), capture.runId);
     } catch (error) {
-      const message = traceCheckFailure(error, { runFolder: root ?? '', others: [paths.packageDirectory, paths.storageDirectory] });
+      const message = traceCheckFailure(error, { runFolder: root, others: [paths.packageDirectory, paths.storageDirectory] });
       output.appendLine(`[Traces] ${message}`);
       void vscode.window.showWarningMessage(message);
     }
