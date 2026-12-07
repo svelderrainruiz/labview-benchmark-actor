@@ -9,7 +9,7 @@ import yazl from 'yazl';
 
 const require = createRequire(import.meta.url);
 const fsPromises = require('node:fs/promises');
-const { detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
+const { DETT_EXPORT_HINT, detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
 const { installPinnedDrs } = require('../out/drsPin.js');
 const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-drs-runtime-')));
 try {
@@ -150,6 +150,24 @@ try {
   const failure = drsFailureMessage(Object.assign(new Error('process failed'), { stderr: 'Policy refused\nContact the administrator' }));
   assert.match(failure, /Policy refused Contact the administrator/);
   assert.doesNotMatch(failure, /[\r\n]/);
+  // #194: the one-command entry cannot pass --utc-offset, so a missing DETT pair gets the DETT export step instead.
+  const exportStep = /File > Export \(Ctrl\+E\).*\.txt.*NITraces|NITraces.*File > Export \(Ctrl\+E\)/;
+  const noOffset = 'The run was not converted: Capture.xml holds local times of day and the run has no UTC offset: add the DETT '
+    + '.det and .txt pair to <NITraces>, or pass --utc-offset <+hh:mm> (ADR-0005). Select a finished LBA run folder and check '
+    + 'the station root; DIAdem was not contacted.';
+  const missingPair = drsFailureMessage(Object.assign(new Error('process failed'), { stderr: `${noOffset}\r\n` }));
+  assert.equal(missingPair, 'The run was not converted: Capture.xml holds local times of day and the run has no UTC offset. '
+    + `DIAdem was not contacted. ${DETT_EXPORT_HINT}`);
+  assert.match(missingPair, exportStep);
+  assert.match(missingPair, /HH:mm:ss\.fffffff/);
+  assert.doesNotMatch(missingPair, /utc-offset|station settings|station root/i);
+  const relative = drsFailureMessage(new Error('the first row of Main Application Instance.txt is at 00:00:00, as an export in '
+    + 'relative time is, so the DETT pair\'s offset (+01:00) may be only the time of the first event; export it again with '
+    + 'DETT\'s absolute time format, or confirm the run\'s offset with --utc-offset (ADR-0005)'));
+  assert.equal(relative, 'the first row of Main Application Instance.txt is at 00:00:00, as an export in relative time is, so '
+    + `the DETT pair's offset (+01:00) may be only the time of the first event. ${DETT_EXPORT_HINT}`);
+  assert.match(drsFailureMessage(new Error('The run was not converted: the capture has no frames.')), /Check the station settings/,
+    'other refusals keep the generic hint');
 
   // T-120: LBA checks the schema identifier; the full schema remains DRS's boundary.
   const snapshot = Buffer.from(JSON.stringify({ schema: 'ecosystem-requirements@1' }));

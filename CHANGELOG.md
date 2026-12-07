@@ -6,6 +6,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+### Fixed
+
+- *Open Capture in DIAdem Reviewer Station*: when the station refuses a run because its DETT `.det` and `.txt` pair is
+  missing (the run has no UTC offset), or its `.txt` was exported in relative time, the warning and the Output line now
+  give the DETT export step (File » Export, Ctrl+E, the `.txt` next to the `.det` in `NITraces`, keeping the default
+  time format `HH:mm:ss.fffffff`) instead of the generic station hint, and no longer suggest the `--utc-offset` that
+  the one-command entry cannot pass. The README and the command reference show the export step (#194).
+
 ## [3.0.0] - 2026-12-06
 
 ### Added

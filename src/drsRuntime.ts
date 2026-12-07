@@ -279,8 +279,28 @@ export async function runDrs(
   return expected;
 }
 
+export const DETT_EXPORT_HINT = 'Save the DETT trace as a .det and .txt pair in the run\'s NITraces folder: after saving the .det, '
+  + 'choose File > Export (Ctrl+E) in DETT and save the .txt next to it, keeping DETT\'s default time format HH:mm:ss.fffffff '
+  + '(a 24-hour time of day); then open the capture again.';
+
+// The station dates a capture's local times from the DETT .det and .txt pair, or from an --utc-offset that its
+// one-command entry cannot take (DRS ADR-0005). A cause that names a missing offset, or a .txt exported in relative
+// time, keeps its first clause and gets the DETT export step instead of the station's remedies (#194).
+const DETT_PAIR_CAUSES = [/\bthe run has no UTC offset\b/i, /\bas an export in relative time is\b/i];
+
+function dettPairFailure(line: string): string | undefined {
+  const match = DETT_PAIR_CAUSES.map((cause) => cause.exec(line)).find((found) => found !== null);
+  if (!match) return undefined;
+  const end = match.index + match[0].length;
+  const rest = line.slice(end);
+  const stop = rest.search(/[;:]\s|\.\s|\.?$/);
+  const contacted = /\bDIAdem was not contacted\b/i.test(line) ? ' DIAdem was not contacted.' : '';
+  return `${line.slice(0, end + stop)}.${contacted} ${DETT_EXPORT_HINT}`;
+}
+
 export function drsFailureMessage(error: unknown): string {
   const cause = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' && error.stderr.trim()
     ? error.stderr : error instanceof Error ? error.message : String(error);
-  return `${cause.replace(/[\r\n]+/g, ' ').trim()} Check the station settings, Node.js 24 on PATH, and the supported DIAdem installation.`;
+  const line = cause.replace(/[\r\n]+/g, ' ').trim();
+  return dettPairFailure(line) ?? `${line} Check the station settings, Node.js 24 on PATH, and the supported DIAdem installation.`;
 }

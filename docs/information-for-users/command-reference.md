@@ -54,6 +54,14 @@ The capture is read-only; all station output stays on this machine. Neither comm
 capture data over the network. An open succeeds only on the station's exact one-line
 confirmation; extra whitespace or output is refused.
 
+The station puts the capture's NI traces on its time base from the run folder's `NITraces`
+folder. For a Desktop Execution Trace Toolkit (DETT) trace it needs the `.det` and its `.txt`
+export: after saving the `.det` there with its default name, choose **File » Export** (Ctrl+E)
+in DETT and save the `.txt` next to it, keeping DETT's default time format `HH:mm:ss.fffffff`
+(a 24-hour time of day). See NI's
+[Saving or Exporting Trace Data](https://www.ni.com/docs/en-US/bundle/labview-desktop-execution-trace-toolkit/page/saving-or-exporting-trace-data.html).
+A run refused for a missing pair says so, with this step as its fix.
+
 Set `labviewBenchmarkActor.requirementsSnapshot` to an absolute local file path, or leave
 it empty for `ecosystem-requirements.json` from the latest public ecosystem release. Public
 downloads are anonymous, limited to 16 MiB each, and checked against that release's

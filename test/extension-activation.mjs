@@ -516,6 +516,17 @@ try {
     drsLaunchError = new Error('Station refused the request');
     await capture(runIds[0]);
     assert(/Station refused the request/.test(warnMessages.at(-1)), 'station refusal is surfaced to the user');
+    // #194: a run refused for its missing DETT pair gets the DETT export step, not the --utc-offset the entry cannot pass.
+    drsLaunchError = Object.assign(new Error('Command failed'), {
+      stderr: 'The run was not converted: Capture.xml holds local times of day and the run has no UTC offset: add the DETT .det '
+        + 'and .txt pair to <NITraces>, or pass --utc-offset <+hh:mm> (ADR-0005). Select a finished LBA run folder and check '
+        + 'the station root; DIAdem was not contacted.\r\n',
+    });
+    await capture(runIds[0]);
+    for (const shown of [warnMessages.at(-1), outputLines.at(-1)]) {
+      assert(/File > Export \(Ctrl\+E\)/.test(shown) && /NITraces/.test(shown) && !/utc-offset|station settings/i.test(shown),
+        `a missing DETT pair gives the DETT export step and no --utc-offset (got ${JSON.stringify(shown)})`);
+    }
     drsDetection = async () => { throw new Error('Metadata probe refused'); };
     ext.activate(drsContext);
     await registered.findLast((r) => r.id === 'labviewBenchmarkActor.openCaptureInDIAdem').handler();
