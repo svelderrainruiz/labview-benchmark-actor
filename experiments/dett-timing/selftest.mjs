@@ -557,6 +557,59 @@ function cli(script, args) {
   return { status: run.status, stdout: run.stdout ?? '', stderr: run.stderr ?? '' };
 }
 
+// Every key of expected, recursively, holds the same value in actual; actual may hold more (fields added later).
+function assertKeeps(actual, expected, message) {
+  if (expected === null || typeof expected !== 'object') {
+    assertEq(actual, expected, message);
+    return;
+  }
+  if (Array.isArray(expected)) {
+    assert(Array.isArray(actual) && actual.length === expected.length, `${message}: got ${json(actual)}, expected ${expected.length} items`);
+    expected.forEach((value, i) => assertKeeps(actual[i], value, `${message}[${i}]`));
+    return;
+  }
+  assert(actual !== null && typeof actual === 'object', `${message}: not an object`);
+  for (const [key, value] of Object.entries(expected)) assertKeeps(actual[key], value, `${message}.${key}`);
+}
+
+// The synthetic run's verdict and candidates before #193: the chosen tiles and every measured value must not move.
+const SYNTHETIC_VERDICT = {
+  schema: 'labview-benchmark-actor/dett-timing-verdict@1', verdict: 'PASS', reasons: [], fps: 10, fpsSource: 'fps', frameClock: 'recorder',
+  thresholds: { frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 },
+  capture: { frames: 400, framesInWindow: 400, framesUsed: 399, windowMs: null, spanMs: 39900, tileRows: 2, tileCols: 3, sizeChanges: 0 },
+  events: { total: 40, byType: { 25: 10, 26: 10, 27: 10, 28: 10 }, runClose: 10, runCloseInFrames: 10 },
+  clock: {
+    selection: 'auto',
+    autoTiles: [[0, 0]],
+    tiles: [{
+      tile: [0, 0], changes: 39, changesPerSecond: 0.977, matched: 39, expected: 39, coverage: 1,
+      minMs: 50.25, p5Ms: 50.25, p50Ms: 50.25, p95Ms: 50.25, maxMs: 50.25, spreadMs: 0,
+      everyChange: { count: 39, minMs: 50.25, p50Ms: 50.25, p95Ms: 50.25, maxMs: 50.25 }, meetsRule: true, pass: true,
+    }],
+    pass: true,
+  },
+  indicator: {
+    selection: 'auto', autoTile: [0, 1], tile: [0, 1], changes: 10, matched: 10, expected: 10, nearEventShare: 1,
+    minMs: 150, p5Ms: 150, p50Ms: 150, p95Ms: 150, maxMs: 150, spreadMs: 0, pass: true,
+  },
+};
+const SYNTHETIC_CLOCK_CANDIDATES = [
+  { tile: [0, 0], changes: 39, changesPerSecond: 0.977, coverage: 1, spreadMs: 0, p50Ms: 50.25, meetsRule: true },
+  { tile: [0, 2], changes: 399, changesPerSecond: 10, coverage: 1, spreadMs: 0, p50Ms: -149.75, meetsRule: false },
+  { tile: [1, 0], changes: 39, changesPerSecond: 0.977, coverage: 1, spreadMs: 700, p50Ms: 450.25, meetsRule: false },
+  { tile: [0, 1], changes: 10, changesPerSecond: 0.251, coverage: 0.256, spreadMs: 1035, p50Ms: 350.25, meetsRule: false },
+  { tile: [1, 1], changes: 8, changesPerSecond: 0.201, coverage: 0.205, spreadMs: 1065, p50Ms: 250.25, meetsRule: false },
+  { tile: [1, 2], changes: 3, changesPerSecond: 0.075, coverage: 0.051, spreadMs: 0, p50Ms: 50.25, meetsRule: false },
+];
+const SYNTHETIC_INDICATOR_CANDIDATES = [
+  { tile: [0, 1], changes: 10, matched: 10, expected: 10, nearEventShare: 1, spreadMs: 0, p50Ms: 150, meetsRule: true },
+  { tile: [0, 2], changes: 399, matched: 10, expected: 10, nearEventShare: 0.326, spreadMs: 0, p50Ms: 50, meetsRule: false },
+  { tile: [1, 1], changes: 8, matched: 8, expected: 10, nearEventShare: 1, spreadMs: 0, p50Ms: 250, meetsRule: false },
+  { tile: [0, 0], changes: 39, matched: 10, expected: 10, nearEventShare: 0.333, spreadMs: 945, p50Ms: 500, meetsRule: false },
+  { tile: [1, 0], changes: 39, matched: 10, expected: 10, nearEventShare: 0.41, spreadMs: 990, p50Ms: 550, meetsRule: false },
+  { tile: [1, 2], changes: 3, matched: 0, expected: 10, nearEventShare: 0, spreadMs: null, p50Ms: null, meetsRule: false },
+];
+
 let userName = null;
 try {
   userName = userInfo().username;
@@ -586,6 +639,7 @@ try {
     assertEq([doc.fps, doc.fpsSource, doc.frameClock], [10, 'fps', 'recorder'], 'frame-rate setting and clock');
     assertEq([doc.width, doc.height, doc.tileRows, doc.tileCols], [WIDTH, HEIGHT, 2, 3], 'grid');
     assertEq([doc.framesListed, doc.framesDecoded, doc.framesMissing, doc.framesWithoutImage, doc.framesOutOfOrder, doc.sizeChanges], [400, 400, 0, 1, 0, 0], 'counts');
+    assertEq([doc.deliveredFps, doc.frameIntervalMs], [10.012, { min: 50.5, p50: 100, p95: 100, max: 100 }], 'the delivered rate over every listed frame time, also without an image (#170)');
     assertEq(doc.frames.map((f) => f.tMs), range(FRAMES).map((i) => 50 + 100 * i), 'frames in number order, not text order');
     doc.frames.forEach((f, i) => assertEq(f.tiles, expectedTiles[i], `frame ${i} tiles`));
     assert(!json(doc).includes('frame-'), 'the tiles document names no frame');
@@ -602,7 +656,8 @@ try {
     assertEq([clock.everyChange.count, clock.everyChange.p50Ms], [39, 50.25], 'clock every-change phase');
     assertEq(v.indicator.autoTile, [0, 1], 'the indicator tile');
     assertEq([v.indicator.matched, v.indicator.expected, v.indicator.minMs, v.indicator.p50Ms, v.indicator.maxMs, v.indicator.nearEventShare], [10, 10, 150, 150, 150, 1], 'indicator latency');
-    assertEq(v.thresholds, { frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 }, 'thresholds at 10 fps');
+    assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 }, 'thresholds at the delivered 100 ms interval, which the 10 fps setting gives too');
+    assertEq([v.capture.deliveredFps, v.capture.frameIntervalMs, v.warnings], [10, { min: 100, p50: 100, p95: 100, max: 100 }, []], 'the delivered rate meets the setting: no warning');
     const busy = v.candidates.indicator.find((c) => c.tile[0] === 0 && c.tile[1] === 2);
     assert(busy !== undefined && busy.meetsRule === false && busy.nearEventShare < 0.8, 'the busy tile fails the 80 % rule');
     assertEq(v.candidates.clock.filter((c) => c.meetsRule).map((c) => c.tile), [[0, 0]], 'only the clock meets the clock rule');
@@ -610,6 +665,16 @@ try {
     assert(spread.coverage === 1 && spread.spreadMs > 500 && !spread.meetsRule, 'a 1 Hz tile with a wide spread is left out by the spread rule alone');
     const eight = v.candidates.indicator.find((c) => c.tile[0] === 1 && c.tile[1] === 1);
     assert(eight.matched === 8 && !eight.meetsRule, 'a tile matching 8 of 10 events is left out');
+  });
+
+  check('synthetic run: the chosen tiles and every measured value are unchanged; only the candidates differ (#193)', () => {
+    const v = crosscheck(doc, readDettTrace(readFileSync(join(runDir, 'synthetic.det'))).events);
+    assertKeeps(v, SYNTHETIC_VERDICT, 'the synthetic verdict');
+    assertEq(v.candidates.clock, SYNTHETIC_CLOCK_CANDIDATES, 'the clock candidates');
+    assertEq(v.candidates.indicator.map((c) => c.tile), [[0, 1], [1, 0], [0, 2], [1, 1], [1, 2]], 'the indicator candidates: the chosen tile first, the others by matched share, no clock tile');
+    for (const c of v.candidates.indicator) {
+      assertEq(c, SYNTHETIC_INDICATOR_CANDIDATES.find((b) => b.tile[0] === c.tile[0] && b.tile[1] === c.tile[1]), `indicator candidate ${c.tile}`);
+    }
   });
 
   check('synthetic run: the CLIs agree and print no path, frame name or user name', () => {
@@ -767,6 +832,74 @@ check('crosscheck: no clock or indicator tile meeting the selection rule is refu
   assertEq([v.verdict, v.indicator.matched, v.reasons], ['FAIL', 0, ['indicator tile 6,65: no run-close event matched']], 'an override tile is measured');
 });
 
+const TEN_EVENTS = [2000, 3500, 5000, 6500, 8000, 9500, 11000, 12500, 14000, 15500];
+
+check('crosscheck: no-tile candidates list the tile matching 90 % of the events first and no clock tile (#193)', () => {
+  // [3, 3] matches one event (a spread of 0); [4, 4] matches 9 of 10 at a spread above 0 and has 14 of its 20 changes
+  // near an event (0.7, under the 80 % rule); the clock tile [18, 89] matches every event at a near-event share of 0.5.
+  const extra = [[TEN_EVENTS[0] + 200, [3, 3]]];
+  TEN_EVENTS.slice(0, 9).forEach((e, k) => extra.push([e + 100 + 10 * k, [4, 4]]));
+  TEN_EVENTS.slice(0, 5).forEach((e) => extra.push([e + 600, [4, 4]]));
+  TEN_EVENTS.slice(0, 6).forEach((e) => extra.push([e + 1100, [4, 4]]));
+  const { doc, events } = measurable({ events: TEN_EVENTS, indicatorLag: null, extra });
+  const error = assertThrows(() => crosscheck(doc, events), CrosscheckError, 'no-tile', 'no indicator tile');
+  const listed = error.candidates.indicator;
+  assertEq(listed.map((c) => c.tile), [[4, 4], [3, 3]], 'the 90 % tile first, then the single-match tile, and no clock tile');
+  assertEq([listed[0].matched, listed[0].expected, listed[0].nearEventShare, listed[0].meetsRule], [9, 10, 0.7, false], 'the 90 % tile');
+  assert(listed[0].spreadMs > 0 && listed[1].spreadMs === 0, 'the single-match tile has the smaller spread');
+  assertEq(error.candidates.clock[0].tile, [18, 89], 'the clock tile is still a clock candidate');
+  const passed = assertThrows(() => crosscheck(doc, events, { clockTiles: [[3, 3]] }), CrosscheckError, 'no-tile', 'a --clock-tile override');
+  assertEq(passed.candidates.indicator.map((c) => c.tile), [[4, 4]], 'a tile passed with --clock-tile is not an indicator candidate');
+  const run = crosscheckCli(doc, events);
+  assertEq([run.status, run.out.error.code, run.out.candidates.indicator[0].tile], [2, 'no-tile', [4, 4]], 'the CLI lists the same candidates');
+});
+
+// The strip [2, 80] to [5, 80] changes 120 ms after each event ([5, 80] misses the last one); the VI's indicator [6, 65]
+// changes 150 ms after it. Ranked by tile, the strip comes first.
+function stripCapture(rows) {
+  const extra = [];
+  rows.forEach((r, k) => TEN_EVENTS.forEach((e, i) => {
+    if (k < 3 || i < 9) extra.push([e + 120, [r, 80]]);
+  }));
+  return measurable({ events: TEN_EVENTS, extra });
+}
+
+check('crosscheck: an indicator choice in a strip of 4 tiles that change together is refused as ambiguous-indicator (#193)', () => {
+  const { doc, events } = stripCapture([2, 3, 4, 5]);
+  const error = assertThrows(() => crosscheck(doc, events), CrosscheckError, 'ambiguous-indicator', 'a strip of 4');
+  assert(error.message.includes('strip of 4 tiles, 2,80 to 5,80') && error.message.includes("--indicator-tile r,c on the VI's indicator"), `the remedy: ${error.message}`);
+  assertEq(error.candidates.indicator.slice(0, 5).map((c) => c.tile), [[2, 80], [3, 80], [4, 80], [6, 65], [5, 80]], 'the candidates');
+  const v = crosscheck(doc, events, { indicatorTile: [6, 65] });
+  assertEq([v.verdict, v.indicator.tile, v.indicator.p50Ms], ['PASS', [6, 65], 150], 'an --indicator-tile override is measured');
+  const three = stripCapture([2, 3, 4]);
+  assertEq(crosscheck(three.doc, three.events).indicator.autoTile, [2, 80], 'a strip of 3 is not refused');
+  const across = measurable({ events: TEN_EVENTS, extra: [20, 21, 22, 23].flatMap((c) => TEN_EVENTS.map((e) => [e + 120, [1, c]])) });
+  assertThrows(() => crosscheck(across.doc, across.events), CrosscheckError, 'ambiguous-indicator', 'a strip along a row');
+  const run = crosscheckCli(doc, events);
+  assertEq([run.status, run.out.error.code, run.out.candidates.indicator[0].tile], [2, 'ambiguous-indicator', [2, 80]], 'the CLI refuses it (exit 2)');
+});
+
+// [2, 80] to [5, 80] change 120 ms after each of the 10 events; ownExtra[r] more changes 300 ms after the first events.
+function strip4WithExtras(ownExtra) {
+  const extra = [2, 3, 4, 5].flatMap((r) => TEN_EVENTS.map((e) => [e + 120, [r, 80]]));
+  for (const [r, n] of Object.entries(ownExtra)) TEN_EVENTS.slice(0, n).forEach((e) => extra.push([e + 300, [Number(r), 80]]));
+  return measurable({ events: TEN_EVENTS, extra });
+}
+
+check("crosscheck: the strip share is over each neighbour's own changes, so the choice's extra changes do not hide a strip (#193)", () => {
+  // The choice [2, 80] has 2 changes more than its neighbours (12), and each neighbour shares all 10 of its own.
+  const busy = strip4WithExtras({ 2: 2 });
+  const error = assertThrows(() => crosscheck(busy.doc, busy.events), CrosscheckError, 'ambiguous-indicator', 'a choice with 2 extra changes');
+  assert(error.message.includes('strip of 4 tiles, 2,80 to 5,80'), `the strip: ${error.message}`);
+  // [3, 80] has 3 changes of its own, so it shares 10 of its 13 (under 90 %) and breaks the strip next to the choice;
+  // [4, 80] and [5, 80] beyond it are only 2. It still meets the indicator rule, so the share alone breaks the strip.
+  const broken = strip4WithExtras({ 3: 3 });
+  const v = crosscheck(broken.doc, broken.events);
+  assertEq([v.indicator.selection, v.indicator.autoTile, v.indicator.tile], ['auto', [2, 80], [2, 80]], 'the choice is accepted');
+  const neighbour = v.candidates.indicator.find((c) => c.tile[0] === 3 && c.tile[1] === 80);
+  assertEq([neighbour.changes, neighbour.meetsRule], [13, true], 'the neighbour with its own changes meets the indicator rule');
+});
+
 check('crosscheck: frames without a whole second or a run-close event inside them are refused (exit 2)', () => {
   const { doc, events } = measurable();
   const short = { ...doc, frames: doc.frames.filter((f) => f.tMs <= 1500) };
@@ -779,7 +912,7 @@ check('crosscheck: frames without a whole second or a run-close event inside the
   assertEq([run.status, run.out.error.code], [2, 'no-events'], 'overrides cannot measure without events');
 });
 
-check('crosscheck: a 1.6.7-like capture (clock +540 ms, indicator +600 ms) FAILs at 12 fps', () => {
+check('crosscheck: a 1.6.7-like capture (clock +540 ms, indicator +600 ms) FAILs at a 12 fps setting', () => {
   const events = readDettTrace(fixture).events;
   const closes = events.filter((e) => e.eventType === 26);
   const startMs = Math.floor(closes[0].epochMs / 1000) * 1000 - 100000;
@@ -793,7 +926,122 @@ check('crosscheck: a 1.6.7-like capture (clock +540 ms, indicator +600 ms) FAILs
   assertEq([v.verdict, v.clock.autoTiles, v.indicator.autoTile], ['FAIL', [[18, 89]], [6, 65]], 'verdict and tiles');
   assertEq([v.indicator.matched, v.indicator.expected, v.events.runClose], [47, 47, 47], 'indicator counts');
   assert(Math.abs(v.indicator.p95Ms - 600) < 0.001 && Math.abs(v.clock.tiles[0].p50Ms - 540) < 0.001, 'latencies');
-  assert(v.reasons.some((r) => r.includes('p50 540 ms > 100 ms')) && v.reasons.some((r) => r.includes('> 233.333 ms')), `reasons: ${v.reasons.join('; ')}`);
+  assert(v.reasons.some((r) => r.includes('p50 540 ms > 100 ms')) && v.reasons.some((r) => r.includes('> 250 ms')), `reasons: ${v.reasons.join('; ')}`);
+  // The measured values are those before #193; the frames are 100 ms apart, so since #170 the limits are 160 and 250 ms.
+  assertKeeps(v, {
+    verdict: 'FAIL',
+    reasons: ['clock tile 18,89: p50 540 ms > 100 ms', 'clock tile 18,89: p95 540 ms > 160 ms', 'indicator tile 6,65: p95 600 ms > 250 ms'],
+    thresholds: { basis: 'delivered', frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 },
+    capture: { frames: 1807, framesInWindow: 1807, framesUsed: 1806, windowMs: null, spanMs: 160000 },
+    events: { total: 188, runClose: 47, runCloseInFrames: 47 },
+    clock: { autoTiles: [[18, 89]], tiles: [{ changes: 159, changesPerSecond: 0.994, matched: 159, expected: 159, coverage: 1, p5Ms: 540, p95Ms: 540, spreadMs: 0, pass: false }] },
+    indicator: { autoTile: [6, 65], changes: 47, nearEventShare: 1, minMs: 600, p50Ms: 600, maxMs: 600, spreadMs: 0, pass: false },
+  }, 'the 1.6.7-like verdict before #193');
+  assertEq(v.candidates.indicator.map((c) => c.tile), [[6, 65]], 'the clock tile is not an indicator candidate');
+});
+
+// Frames every intervalMs from 0 to spanMs; the clock tile [18, 89] changes on the first frame of each second and the
+// indicator [6, 65] on the first frame at or after each run-close event.
+function spacedCapture(intervalMs, fps = 12, spanMs = 20000, events = [3000, 6000, 9000, 12000, 15000]) {
+  const frames = [];
+  for (let k = 0; k * intervalMs <= spanMs; k += 1) frames.push({ tMs: k * intervalMs, tiles: [] });
+  const firstAtOrAfter = (t) => frames.find((f) => f.tMs >= t);
+  for (let s = 1; s * 1000 <= spanMs; s += 1) firstAtOrAfter(s * 1000)?.tiles.push([18, 89]);
+  for (const e of events) firstAtOrAfter(e).tiles.push([6, 65]);
+  return { doc: tilesDoc(frames, fps), events: events.map((epochMs) => ({ eventType: 26, epochMs })) };
+}
+
+check('crosscheck: frames 117 ms apart at a 12 fps setting give about 8.5 delivered fps, one warning and thresholds on the delivered interval (#170)', () => {
+  const { doc, events } = spacedCapture(117);
+  const v = crosscheck(doc, events);
+  assertEq([v.verdict, v.fps, v.capture.deliveredFps], ['PASS', 12, 8.547], 'the verdict and both rates');
+  assertEq(v.capture.frameIntervalMs, { min: 117, p50: 117, p95: 117, max: 117 }, 'the delivered frame intervals');
+  assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 117, clockP50Ms: 100, clockP95Ms: 177, indicatorP95Ms: 267 }, 'the thresholds at the delivered p50 interval');
+  assertEq(v.warnings.length, 1, `one warning: ${json(v.warnings)}`);
+  assert(v.warnings[0].includes('8.547 fps') && v.warnings[0].includes('p50 117 ms') && v.warnings[0].includes('12 fps setting'), `the warning: ${v.warnings[0]}`);
+  const windowed = crosscheck(doc, events, { windowMs: [2000, 18000] });
+  assertEq([windowed.capture.deliveredFps, windowed.capture.frameIntervalMs.p50, windowed.thresholds.clockP95Ms, windowed.warnings.length], [8.547, 117, 177, 1], 'inside --window-ms');
+  const run = crosscheckCli(doc, events);
+  assertEq([run.status, run.out.capture.deliveredFps, run.out.thresholds.basis, run.out.thresholds.indicatorP95Ms, run.out.warnings.length], [0, 8.547, 'delivered', 267, 1], 'the CLI prints both rates, the delivered thresholds and the warning');
+});
+
+check("crosscheck: frames 83.333 ms apart at a 12 fps setting give the setting's limits on the delivered basis and no warning (#170)", () => {
+  const { doc, events } = spacedCapture(83.333);
+  const v = crosscheck(doc, events);
+  assertEq([v.verdict, v.capture.deliveredFps, v.capture.frameIntervalMs.p50, v.warnings], ['PASS', 12, 83.333, []], 'the verdict, the delivered rate and no warning');
+  assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 83.333, clockP50Ms: 100, clockP95Ms: 143.333, indicatorP95Ms: 233.333 }, 'the same limits as the setting');
+  const ten = crosscheck(spacedCapture(100).doc, events);
+  assertEq([ten.capture.frameIntervalMs.p50, ten.thresholds.clockP95Ms, ten.warnings], [100, 160, []], 'a p50 interval of exactly 1.2 times the setting gives no warning');
+  const near = crosscheck(spacedCapture(95).doc, events);
+  assertEq([near.capture.frameIntervalMs.p50, near.thresholds.clockP95Ms, near.warnings], [95, 155, []], 'a p50 interval under 1.2 times the setting gives no warning');
+});
+
+check('crosscheck: frames listed out of time order give the frame intervals in time order (#170)', () => {
+  const swapped = spacedCapture(100);
+  const { frames } = swapped.doc;
+  [frames[52].tMs, frames[53].tMs] = [frames[53].tMs, frames[52].tMs];
+  const v = crosscheck(swapped.doc, swapped.events);
+  assertEq([v.capture.deliveredFps, v.capture.frameIntervalMs], [10, { min: 100, p50: 100, p95: 100, max: 100 }], 'two adjacent timestamps swapped');
+  assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 100, clockP50Ms: 100, clockP95Ms: 160, indicatorP95Ms: 250 }, 'the thresholds at the delivered p50 interval');
+  const reversed = spacedCapture(100);
+  reversed.doc.frames.reverse();
+  const back = crosscheck(reversed.doc, reversed.events);
+  assertEq([back.capture.frameIntervalMs, back.thresholds.basis, back.thresholds.clockP95Ms], [{ min: 100, p50: 100, p95: 100, max: 100 }, 'delivered', 160], 'frames listed backwards');
+});
+
+// A capture shaped like the 3.0.0 stage 6 one at its 12 fps setting: in each second s, 8 frames 112.6 ms apart, the
+// first latencies[s] ms into the second, where the clock tile [18, 89] changes; the indicator [6, 65] changes on the
+// first frame at or after each run-close event.
+function shapedCapture(latencies, events = [3400, 6400, 9400, 12400, 15400]) {
+  const frames = [];
+  latencies.forEach((latency, s) => {
+    for (let j = 0; j < 8; j += 1) frames.push({ tMs: s * 1000 + latency + j * 112.6, tiles: j === 0 ? [[18, 89]] : [] });
+  });
+  for (const e of events) frames.find((f) => f.tMs >= e).tiles.push([6, 65]);
+  return { doc: tilesDoc(frames), events: events.map((epochMs) => ({ eventType: 26, epochMs })) };
+}
+
+// Clock latencies of 28 to 88 ms in seconds 1 to 16 and top in seconds 17 to 19, so that the clock p95 is top.
+const shapedLatencies = (top) => range(20).map((s) => (s >= 17 ? top : 24 + 4 * s));
+
+check('crosscheck: a capture shaped like 3.0.0 (frame interval p50 112.6 ms, clock p95 144.911 ms) PASSes on the delivered basis (#170)', () => {
+  const { doc, events } = shapedCapture(shapedLatencies(144.911));
+  const v = crosscheck(doc, events);
+  assertEq([v.verdict, v.reasons, v.clock.autoTiles, v.indicator.autoTile], ['PASS', [], [[18, 89]], [6, 65]], 'verdict and tiles');
+  assertEq([v.capture.frameIntervalMs.p50, v.clock.tiles[0].p50Ms, v.clock.tiles[0].p95Ms], [112.6, 64, 144.911], 'the frame interval p50 and the clock latency');
+  assertEq(v.thresholds, { basis: 'delivered', frameIntervalMs: 112.6, clockP50Ms: 100, clockP95Ms: 172.6, indicatorP95Ms: 262.6 }, 'the thresholds at the delivered p50 interval');
+  assert(v.clock.tiles[0].p95Ms > thresholdsFor(12).clockP95Ms, 'the same clock p95 is above the 12 fps setting limit of 143.333 ms, the 3.0.0 FAIL');
+  assertEq(v.warnings.length, 1, `the 1.2 times warning: ${json(v.warnings)}`);
+  assert(v.warnings[0].includes('p50 112.6 ms') && v.warnings[0].includes('12 fps setting'), `the warning: ${v.warnings[0]}`);
+});
+
+check('crosscheck: the same capture with a clock p95 above the delivered p50 + 60 ms FAILs (#170)', () => {
+  const { doc, events } = shapedCapture(shapedLatencies(173));
+  const v = crosscheck(doc, events);
+  assertEq([v.verdict, v.reasons, v.thresholds.basis, v.thresholds.clockP95Ms], ['FAIL', ['clock tile 18,89: p95 173 ms > 172.6 ms'], 'delivered', 172.6], 'verdict and reason');
+  assertEq([v.clock.pass, v.indicator.pass], [false, true], 'only the clock fails');
+  assertEq(crosscheckCli(doc, events).status, 1, 'the CLI exits 1 for FAIL');
+});
+
+check('crosscheck: with fewer than 2 frame intervals the thresholds fall back to the setting with a warning (#170)', () => {
+  // A single frame is refused before any threshold applies, so the smallest capture that reaches a verdict with fewer
+  // than 2 intervals has 2 frames (one interval); its tiles are passed as overrides and match nothing.
+  const frames = [{ tMs: 0, tiles: [] }, { tMs: 3000, tiles: [[18, 89], [6, 65]] }];
+  const events = [{ eventType: 26, epochMs: 1500 }];
+  assertThrows(() => crosscheck(tilesDoc(frames.slice(0, 1)), events), CrosscheckError, 'no-frame-pairs', 'a 1-frame capture');
+  const v = crosscheck(tilesDoc(frames), events, { clockTiles: [[18, 89]], indicatorTile: [6, 65] });
+  assertEq([v.verdict, v.capture.frameIntervalMs, v.capture.deliveredFps], ['FAIL', { min: 3000, p50: 3000, p95: 3000, max: 3000 }, 0.333], 'the verdict and the one interval');
+  assertEq(v.thresholds, { basis: 'setting', frameIntervalMs: 83.333, clockP50Ms: 100, clockP95Ms: 143.333, indicatorP95Ms: 233.333 }, 'the thresholds at the setting');
+  const fallback = v.warnings.filter((w) => w.includes('1 frame interval') && w.includes('12 fps setting'));
+  assertEq(fallback.length, 1, `the fallback warning: ${json(v.warnings)}`);
+  const run = crosscheckCli(tilesDoc(frames), events, ['--clock-tile', '18,89', '--indicator-tile', '6,65']);
+  assertEq([run.status, run.out.thresholds.basis, run.out.warnings.length], [1, 'setting', v.warnings.length], 'the CLI states the basis and the warning');
+  // Every frame time listed twice: in time order the intervals alternate 0 and 100 ms, and the zeros are the majority.
+  const doubled = spacedCapture(100);
+  doubled.doc.frames = doubled.doc.frames.flatMap((frame) => [frame, { tMs: frame.tMs, tiles: [] }]);
+  const twice = crosscheck(doubled.doc, doubled.events);
+  assertEq([twice.capture.frameIntervalMs, twice.thresholds.basis, twice.thresholds.clockP95Ms], [{ min: 0, p50: 0, p95: 100, max: 100 }, 'setting', 143.333], 'duplicate frame times give no delivered interval');
+  assert(twice.warnings.some((w) => w.includes('p50 is 0 ms, not above 0')), `the warning: ${json(twice.warnings)}`);
 });
 
 const failed = results.filter((r) => !r.ok);
