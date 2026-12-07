@@ -17,7 +17,7 @@
 //   has at least 80 % of its own changes within that window of an event (which leaves out busy tiles), and has the
 //   smallest latency spread; --indicator-tile overrides the choice. The choice is refused as ambiguous when it lies in
 //   a strip of 4 or more adjacent tiles in one row or column that meet the rule and change together with it (each
-//   shares at least 90 % of its change times), as a trace tool's scrolling event list does.
+//   shares at least 90 % of its own change times with it), as a trace tool's scrolling event list does.
 //
 // Only whole seconds and events whose whole window lies inside the frames are expected. #19's thresholds are
 // evaluated at a frame interval: clock p50 <= 100 ms and p95 <= frame interval + 60 ms, indicator p95 <= frame
@@ -211,28 +211,28 @@ const tileKey = (tile) => `${tile[0]},${tile[1]}`;
 const byTile = (a, b) => a.tile[0] - b.tile[0] || a.tile[1] - b.tile[1];
 const nullsLast = (a, b) => (a === null ? (b === null ? 0 : 1) : b === null ? -1 : a - b);
 
-// The share of the larger of two ascending change-time lists that both hold.
-function sharedShare(a, b) {
+// The share of a neighbour's change times that the choice also holds: those shared, over the neighbour's own count
+// (both lists ascending); 0 for a neighbour with no change.
+function neighbourShare(choice, neighbour) {
   let i = 0;
   let j = 0;
   let shared = 0;
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) {
+  while (i < choice.length && j < neighbour.length) {
+    if (choice[i] === neighbour[j]) {
       shared += 1;
       i += 1;
       j += 1;
-    } else if (a[i] < b[j]) i += 1;
+    } else if (choice[i] < neighbour[j]) i += 1;
     else j += 1;
   }
-  const larger = Math.max(a.length, b.length);
-  return larger > 0 ? shared / larger : 0;
+  return neighbour.length > 0 ? shared / neighbour.length : 0;
 }
 
 // The strip through tile, in its row or its column, of adjacent tiles that meet the indicator rule (qualifying, a set
 // of tile keys) and change together with it; null when it is shorter than STRIP_RULE.minTiles.
 function indicatorStrip(tile, qualifying, timesOf) {
   const own = timesOf(tile);
-  const together = (t) => t[0] >= 0 && t[1] >= 0 && qualifying.has(tileKey(t)) && sharedShare(own, timesOf(t)) >= STRIP_RULE.minSharedShare;
+  const together = (t) => t[0] >= 0 && t[1] >= 0 && qualifying.has(tileKey(t)) && neighbourShare(own, timesOf(t)) >= STRIP_RULE.minSharedShare;
   for (const [dr, dc] of [[1, 0], [0, 1]]) {
     const strip = [tile];
     for (let t = [tile[0] - dr, tile[1] - dc]; together(t); t = [t[0] - dr, t[1] - dc]) strip.unshift(t);

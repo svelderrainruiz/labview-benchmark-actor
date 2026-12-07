@@ -879,6 +879,27 @@ check('crosscheck: an indicator choice in a strip of 4 tiles that change togethe
   assertEq([run.status, run.out.error.code, run.out.candidates.indicator[0].tile], [2, 'ambiguous-indicator', [2, 80]], 'the CLI refuses it (exit 2)');
 });
 
+// [2, 80] to [5, 80] change 120 ms after each of the 10 events; ownExtra[r] more changes 300 ms after the first events.
+function strip4WithExtras(ownExtra) {
+  const extra = [2, 3, 4, 5].flatMap((r) => TEN_EVENTS.map((e) => [e + 120, [r, 80]]));
+  for (const [r, n] of Object.entries(ownExtra)) TEN_EVENTS.slice(0, n).forEach((e) => extra.push([e + 300, [Number(r), 80]]));
+  return measurable({ events: TEN_EVENTS, extra });
+}
+
+check("crosscheck: the strip share is over each neighbour's own changes, so the choice's extra changes do not hide a strip (#193)", () => {
+  // The choice [2, 80] has 2 changes more than its neighbours (12), and each neighbour shares all 10 of its own.
+  const busy = strip4WithExtras({ 2: 2 });
+  const error = assertThrows(() => crosscheck(busy.doc, busy.events), CrosscheckError, 'ambiguous-indicator', 'a choice with 2 extra changes');
+  assert(error.message.includes('strip of 4 tiles, 2,80 to 5,80'), `the strip: ${error.message}`);
+  // [3, 80] has 3 changes of its own, so it shares 10 of its 13 (under 90 %) and breaks the strip next to the choice;
+  // [4, 80] and [5, 80] beyond it are only 2. It still meets the indicator rule, so the share alone breaks the strip.
+  const broken = strip4WithExtras({ 3: 3 });
+  const v = crosscheck(broken.doc, broken.events);
+  assertEq([v.indicator.selection, v.indicator.autoTile, v.indicator.tile], ['auto', [2, 80], [2, 80]], 'the choice is accepted');
+  const neighbour = v.candidates.indicator.find((c) => c.tile[0] === 3 && c.tile[1] === 80);
+  assertEq([neighbour.changes, neighbour.meetsRule], [13, true], 'the neighbour with its own changes meets the indicator rule');
+});
+
 check('crosscheck: frames without a whole second or a run-close event inside them are refused (exit 2)', () => {
   const { doc, events } = measurable();
   const short = { ...doc, frames: doc.frames.filter((f) => f.tMs <= 1500) };
