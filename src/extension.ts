@@ -2821,16 +2821,19 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
   }
 
   async function checkTraces(runId?: unknown): Promise<void> {
+    // Resolved once: an invalid captureStorageRoot throws here, and the handler must not throw it again.
+    let root: string | undefined;
     try {
       if (process.platform !== 'win32') {
         void vscode.window.showWarningMessage('Check Traces for Capture needs Windows, where DETT, NI I/O Trace and the DIAdem Reviewer Station run.');
         return;
       }
-      const capture = await pickCapture(capturesRoot(context), runId, 'Capture whose traces to check');
+      root = capturesRoot(context);
+      const capture = await pickCapture(root, runId, 'Capture whose traces to check');
       if (!capture) return;
       notifyTraceOutcome(await checkRunTraces(context, output, capture.dir, capture.runId), capture.runId);
     } catch (error) {
-      const message = traceCheckFailure(error, { runFolder: capturesRoot(context), others: [paths.packageDirectory, paths.storageDirectory] });
+      const message = traceCheckFailure(error, { runFolder: root ?? '', others: [paths.packageDirectory, paths.storageDirectory] });
       output.appendLine(`[Traces] ${message}`);
       void vscode.window.showWarningMessage(message);
     }

@@ -695,6 +695,24 @@ try {
         'the pre-open check is a fresh check of the current files, and its pass opens DIAdem');
       assert(statusBarItems.at(-1).text === '$(pass) Traces: pass', 'the older result does not replace the newer status');
       asked = drsTraceChecks.length;
+      // An invalid captureStorageRoot is reported once, redacted, without the command rejecting.
+      const savedStorageRoot = configStore.captureStorageRoot;
+      configStore.captureStorageRoot = 'relative-captures';
+      try {
+        const warnsBefore = warnMessages.length;
+        const linesBefore = outputLines.length;
+        const rejected = await checkTraces('latest').then(() => false, () => true);
+        assert(!rejected, 'Check Traces for Capture does not reject on an invalid captureStorageRoot');
+        const diagnostic = outputLines.slice(linesBefore).find((line) => line.startsWith('[Traces] '));
+        assert(diagnostic && /captureStorageRoot must be an absolute path/.test(diagnostic) && !diagnostic.includes(drsTestRoot),
+          `an invalid captureStorageRoot writes its redacted diagnostic (got ${JSON.stringify(diagnostic)})`);
+        assert(warnMessages.length === warnsBefore + 1 && warnMessages.at(-1) === diagnostic.slice('[Traces] '.length),
+          'an invalid captureStorageRoot shows its warning');
+        assert(drsTraceChecks.length === asked, 'an invalid captureStorageRoot checks nothing');
+      } finally {
+        if (savedStorageRoot === undefined) delete configStore.captureStorageRoot;
+        else configStore.captureStorageRoot = savedStorageRoot;
+      }
     } finally {
       restoreTracePlatform();
     }
