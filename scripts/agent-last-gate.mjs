@@ -99,9 +99,8 @@ if (vsixBuilt) {
 {
   const files = String(ls.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const strays = files.filter((f) => !ALLOW_SET.some((rx) => rx.test(f)));
-  const pinOnDisk = join(root, DRS_PIN_PATH);
-  const pinText = vsixEntries.get(`extension/${DRS_PIN_PATH}`)?.toString('utf8')
-    ?? (existsSync(pinOnDisk) ? readFileSync(pinOnDisk, 'utf8') : undefined);
+  // Only the packaged pin counts: Windows installation reads it from the .vsix, so missing packaged bytes fail closed.
+  const pinText = vsixEntries.get(`extension/${DRS_PIN_PATH}`)?.toString('utf8');
   const pinnedArchive = readDrsPin(pinText).archive;
   const drs = checkPackagedDrsPin({ files, pinText, archiveBytes: pinnedArchive ? vsixEntries.get(`extension/${pinnedArchive}`) : undefined });
   const missingRuntimeFiles = [...new Set([

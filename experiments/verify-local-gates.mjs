@@ -2611,13 +2611,17 @@ check('agent-last-gate-drs-archive', () => {
   assert(!checkPackagedDrsPin({ files: listing, pinText: '{"archive":"../station.zip","sha256":"00"}', archiveBytes }).ok, 'a pin that names no archive and SHA-256 must fail');
   assert(!checkPackagedDrsPin({ files: listing, pinText, archiveBytes: Buffer.concat([archiveBytes, Buffer.from([0])]) }).ok, 'archive bytes that differ from the pinned SHA-256 must fail');
   assert(!checkPackagedDrsPin({ files: listing, pinText }).ok, 'a listed archive whose packaged bytes are unavailable must fail');
+  const noPinBytes = checkPackagedDrsPin({ files: listing, archiveBytes });
+  assert(!noPinBytes.ok && noPinBytes.findings.some((f) => f.includes('not in the package')), 'a listed pin whose packaged bytes are unavailable must fail');
   const accepted = checkPackagedDrsPin({ files: listing, pinText, archiveBytes });
   assert(accepted.ok && accepted.sha256 === pin.sha256, 'the committed pin and its archive must pass');
   // The gate runs this check in vsix-allow-set on the bytes of the packaged .vsix.
   const lastGate = readFileSync(join(pkgRoot, 'scripts', 'agent-last-gate.mjs'), 'utf8');
   assert(/checkPackagedDrsPin\(/.test(lastGate) && lastGate.includes('readZipEntries(readFileSync(vsixPath))') && /drs\.ok/.test(lastGate),
     'agent-last-gate vsix-allow-set must require the pinned DRS archive from the packaged .vsix');
-  return { archive: pin.archive, sha256: `${pin.sha256.slice(0, 12)}...`, refusals: 5 };
+  assert(!/readFileSync\([^)]*DRS_PIN_PATH|join\(root, DRS_PIN_PATH\)/.test(lastGate),
+    'agent-last-gate must read drs/drs-pin.json only from the packaged .vsix, never from the checkout');
+  return { archive: pin.archive, sha256: `${pin.sha256.slice(0, 12)}...`, refusals: 6 };
 });
 // mprr is ABSORBED as a self-owned model (ADR-0009): the docs must not reintroduce the retired
 // "external canonical dependency/reference" framing, and the de-branded experiments must read the

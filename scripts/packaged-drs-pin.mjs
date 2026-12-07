@@ -8,6 +8,7 @@ export const DRS_PIN_PATH = 'drs/drs-pin.json';
 
 /** Parse the pin text; return the packaged archive path and its expected SHA-256, or an error. */
 export function readDrsPin(pinText) {
+  if (pinText === undefined || pinText === null) return { error: `${DRS_PIN_PATH} bytes are not in the package` };
   let pin;
   try {
     pin = JSON.parse(String(pinText ?? ''));
