@@ -54,7 +54,10 @@
    set due again, so a file saved again in place, or a set removed and saved
    back, is checked again. Checks never overlap: every check of a run (the
    automatic one, Check traces, the status bar item, Check Traces for Capture
-   and the gate before DIAdem) goes through one queue. A request while a check
+   and the gate before DIAdem) goes through one queue, keyed by the run
+   folder's real path (through a junction or symbolic link, lower-cased on
+   Windows; the absolute path if it cannot be resolved), so the guide's
+   configured spelling and the picker's real path are one run. A request while a check
    of the run is running waits for it, then gets one fresh check, shared by
    every request that waited, so it judges the files as they are after the
    request. The Output channel and the status bar take only the result of the

@@ -4720,7 +4720,9 @@ progressively.
     checked once. Any change starts the wait again and makes the set due again, so a file saved again in place,
     or a set removed and saved back, is checked again; checks never overlap.
   - Every check of a run (automatic, from the guide, the status bar item, **Check Traces for Capture** or the
-    gate before DIAdem) runs one at a time. A request while a check of the run is running waits for it, then
+    gate before DIAdem) runs one at a time, keyed by the run folder's real path (through a junction or symbolic
+    link, lower-cased on Windows; the absolute path if it cannot be resolved), so every spelling of the run is one
+    run. A request while a check of the run is running waits for it, then
     gets one fresh check, shared by every request that waited, so the gate judges the files after its request.
     The Output channel and the status bar take only the result of the most recently started check.
   - A check runs the verified pinned station's `tools/check-traces.ps1 -RunFolder <run folder>`, with

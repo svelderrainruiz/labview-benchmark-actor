@@ -12,7 +12,7 @@ const fsPromises = require('node:fs/promises');
 const { checkDrsTraces, DETT_EXPORT_HINT, detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
 const {
   captureUtcOffset, hasNoTraces, listTraceFiles, MAX_CAUSE_LENGTH, parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_STEPS, traceCheckFailure,
-  traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceStatusText, TRUNCATED_MARKER, utcOffsetText,
+  traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceRunKey, traceStatusText, TRUNCATED_MARKER, utcOffsetText,
 } = require('../out/traceCheck.js');
 const { installPinnedDrs } = require('../out/drsPin.js');
 const root = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-drs-runtime-')));
@@ -489,6 +489,32 @@ try {
     await tickAt(30000);
     assert.equal(rechecks, 3, 'the re-saved set is checked only once');
     again.dispose();
+  }
+  {
+    // A run's queue key is its real path, through a junction and lower-cased on Windows; an unresolvable folder falls back.
+    const real = await realpath(await mkdtemp(path.join(tmpdir(), 'lba-trace-key-')));
+    try {
+      await mkdir(path.join(real, 'run-1'));
+      let junction = true;
+      try {
+        await symlink(real, `${real}-alias`, 'junction');
+      } catch (error) {
+        junction = false;
+        console.log(`  skip  the junction key case: ${error.code ?? error.message}`);
+      }
+      const key = traceRunKey(path.join(real, 'run-1'));
+      if (junction) assert.equal(traceRunKey(path.join(`${real}-alias`, 'run-1')), key, 'a run reached through a junction has its real key');
+      if (process.platform === 'win32') {
+        assert.equal(traceRunKey(path.join(real.toUpperCase(), 'RUN-1')), key, 'a case-different spelling has the same key');
+        assert.equal(key, key.toLowerCase(), 'the key is lower-cased on Windows');
+      }
+      const missing = path.join(real, 'missing', '..', 'gone');
+      const expected = path.resolve(missing);
+      assert.equal(traceRunKey(missing), process.platform === 'win32' ? expected.toLowerCase() : expected, 'an unresolvable folder falls back to its absolute path');
+    } finally {
+      await rm(`${real}-alias`, { force: true });
+      await rm(real, { recursive: true, force: true });
+    }
   }
   {
     // F1: every check of a run goes through one queue; Status and Output take only the newest started check's result.

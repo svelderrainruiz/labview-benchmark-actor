@@ -49,6 +49,7 @@ import {
   traceFindingsText,
   TraceFolderWatcher,
   traceGate,
+  traceRunKey,
   traceInputsText,
   traceStatusText,
 } from './traceCheck';
@@ -2623,7 +2624,7 @@ function drsPaths(context: vscode.ExtensionContext): DrsPaths {
 async function checkRunTraces(
   context: vscode.ExtensionContext, output: vscode.OutputChannel, runFolder: string, runId: string,
 ): Promise<TraceCheckOutcome> {
-  const result = await traceChecks.request(path.resolve(runFolder), async () => {
+  const result = await traceChecks.request(traceRunKey(runFolder), async () => {
     const paths = drsPaths(context);
     let outcome: TraceCheckOutcome;
     try {

@@ -4,8 +4,8 @@
  * DRS-REQ-024) and gates Open Capture in DIAdem Reviewer Station on its verdict. This module holds the host-free
  * parts: the result's validation, the gate, the aggregate-only text, the expected UTC offset and the folder watcher.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 export const NITRACES_DIR = 'NITraces';
 export const TRACE_CHECK_SCHEMA = 'drs-trace-check@1';
@@ -452,6 +452,21 @@ export class TraceFolderWatcher {
  * check that started after its request. `apply` gets a result only when its check is the most recently started one
  * of any run, so an older result that ends late never replaces a newer one.
  */
+/**
+ * The key a run's checks are queued under: the run folder's real path, through junctions and symbolic links, and
+ * lower-cased on Windows, so every spelling of one run shares one queue. A folder that cannot be resolved falls back
+ * to its absolute path; its check then reports the error, redacted.
+ */
+export function traceRunKey(runFolder: string, realpath: (folder: string) => string = realpathSync.native): string {
+  let key: string;
+  try {
+    key = realpath(runFolder);
+  } catch {
+    key = resolve(runFolder);
+  }
+  return process.platform === 'win32' ? key.toLowerCase() : key;
+}
+
 interface QueuedCheck<T> {
   check: () => Promise<T>;
   promise: Promise<T>;

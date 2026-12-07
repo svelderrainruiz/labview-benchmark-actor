@@ -8,7 +8,7 @@
 // Usage: npm test   (== npm run compile && node test/extension-activation.mjs)
 
 import Module, { createRequire } from 'node:module';
-import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, statSync, copyFileSync, chmodSync, utimesSync, readlinkSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, statSync, copyFileSync, chmodSync, utimesSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, posix, relative as relativePath, resolve as resolvePath, sep, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -1450,6 +1450,67 @@ try {
       const stopped = JSON.parse(readFileSync(join(directory, 'active-capture-session.json'), 'utf8'));
       assert(finalized.workload === 'desktop-capture' && finalized.fps === 1 / 60, 'desktop finalization preserves truthful workload and cadence');
       assert(stopped.state === 'stopped' && stopped.workload === 'desktop-capture', 'desktop capture uses the shared stop lifecycle');
+      // T-129: the guide checks the run under the configured captureStorageRoot, the picker under its real path. With a
+      // junction or a case-different spelling as the root, both routes still share the run's one check in flight.
+      {
+        const realStorage = realpathSync(mkdtempSync(join(tmpdir(), 'lba-trace-key-')));
+        const spellings = [];
+        try {
+          symlinkSync(realStorage, `${realStorage}-alias`, 'junction');
+          spellings.push(`${realStorage}-alias`);
+        } catch (error) {
+          console.log(`  skip  the junction spelling of captureStorageRoot: ${error.code ?? error.message}`);
+        }
+        if (sep === '\\') spellings.push(realStorage.toUpperCase());
+        const checkTracesCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.checkTracesForCapture').handler;
+        const savedRoot = configStore.captureStorageRoot;
+        const savedInfo = mockVscode.window.showInformationMessage;
+        try {
+          for (const spelling of spellings) {
+            configStore.captureStorageRoot = spelling;
+            const captureRoot = join(spelling, 'captures');
+            const previous = new Set(existsSync(captureRoot) ? readdirSync(captureRoot) : []);
+            await desktopCommand.handler();
+            const name = readdirSync(captureRoot).find((entry) => !previous.has(entry));
+            writeFileSync(join(captureRoot, name, 'frame-00001.png'), image);
+            writeFileSync(join(captureRoot, name, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+            let guideAnswered = false;
+            let closeGuide;
+            mockVscode.window.showInformationMessage = (message, ...rest) => {
+              infoMessages.push(message);
+              if (message !== TRACE_GUIDE_MESSAGE) return Promise.resolve(undefined);
+              if (!guideAnswered) { guideAnswered = true; return Promise.resolve('Check traces'); }
+              return new Promise((resolve) => { closeGuide = resolve; });
+            };
+            let releaseGuideCheck;
+            drsTraceCheck = () => new Promise((resolve) => { releaseGuideCheck = () => resolve(stationCheck('pass', [])); });
+            const checksBefore = drsTraceChecks.length;
+            await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+            for (let i = 0; i < 200 && !releaseGuideCheck; i += 1) await pause(10);
+            assert(releaseGuideCheck && drsTraceChecks.length === checksBefore + 1 && drsTraceChecks.at(-1).request.runFolder === join(captureRoot, name),
+              `the guide checks the run under the configured spelling ${spelling === realStorage.toUpperCase() ? '(case-different)' : '(junction)'}`);
+            drsTraceCheck = async () => stationCheck('pass', []);
+            const picked = checkTracesCommand(name.replace(/^run-/, ''));
+            await pause(50);
+            assert(drsTraceChecks.length === checksBefore + 1,
+              `the picker's check of the same run waits for the guide's check in flight (${spelling === realStorage.toUpperCase() ? 'case-different' : 'junction'} root)`);
+            releaseGuideCheck();
+            await picked;
+            for (let i = 0; i < 200 && !closeGuide; i += 1) await pause(10);
+            assert(drsTraceChecks.length === checksBefore + 2 && drsTraceChecks.at(-1).request.runFolder.toLowerCase() === join(realStorage, 'captures', name).toLowerCase(),
+              'the picker then runs one fresh check under the real path');
+            closeGuide?.(undefined);
+            await pause(10);
+          }
+        } finally {
+          mockVscode.window.showInformationMessage = savedInfo;
+          drsTraceCheck = async () => ({ status: 'unsupported' });
+          if (savedRoot === undefined) delete configStore.captureStorageRoot;
+          else configStore.captureStorageRoot = savedRoot;
+          rmSync(`${realStorage}-alias`, { force: true });
+          rmSync(realStorage, { recursive: true, force: true });
+        }
+      }
       // #134 slice 2: no nvidia-smi (execFile is mocked to ENOENT) => the GPU series is unavailable WITH the reason.
       assert(finalized.gpu && finalized.gpu.available === false && /nvidia-smi not found/.test(finalized.gpu.reason) && finalized.gpu.samples.length === 0, 'a capture without nvidia-smi records an unavailable GPU series with the reason, never zeros');
       assert(finalized.frames.every((frame) => frame.gpus === undefined), 'an unavailable GPU series adds no GPU readings to frames');
