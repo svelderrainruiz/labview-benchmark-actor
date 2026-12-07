@@ -75,10 +75,14 @@
 6. **What is shown.** The verdict, the trace kinds found, the aggregates and
    each finding with its fix go to the Output channel and a status bar item,
    which checks again when clicked. No path or trace content is shown or
-   logged; the causes of a check that cannot run are redacted: the run
-   folder and the station paths by name, a quoted drive or UNC path whole,
-   and an unquoted one from its start to the end of its clause, since a path
-   may hold spaces.
+   logged; the causes of a check that cannot run are redacted. The run
+   folder and the station paths are matched without regard to case, and what
+   follows one after `\` or `/` is part of it: quoted, the whole quoted path
+   becomes its token; unquoted, everything up to the end of its clause (the
+   next quote, `;`, `|` or line end) does. Every other drive or UNC path
+   (`\\host\share` or `//host/share`) is redacted the same way, quoted
+   whole and unquoted to the end of its clause, since a path may hold spaces.
+   A URL such as `https://host/page` is not a host path and stays.
 7. **Check Traces for Capture** runs the same check on demand for the latest
    or a picked run (Windows).
 

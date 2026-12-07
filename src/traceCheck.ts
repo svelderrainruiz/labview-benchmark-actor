@@ -236,17 +236,38 @@ export function traceCheckFailure(error: unknown, knownPaths: { runFolder: strin
   return redactPaths(line, knownPaths).replace(/[\r\n]+/g, ' ').trim();
 }
 
+const CLAUSE_END = String.raw`[^"';|\r\n]*`;
+/** Keeps the space that ended an unquoted path's clause, so the next word does not run into the token. */
+const keepSpace = (token: string) => (match: string) => `${token}${/\s$/.test(match) ? ' ' : ''}`;
+
 /**
- * Replaces the run folder and the other known paths, then every remaining absolute path: a quoted drive or UNC path
- * whole, and an unquoted one from its start to the end of its clause (the next quote, `;`, `|` or line end), since a
- * path may hold spaces. Some words after an unquoted path may go with it; no part of a path stays.
+ * Replaces every path in a check's cause. A known path (the run folder, or one of the other known paths), matched
+ * without regard to case, takes whatever follows it after a `\` or `/` as part of it: quoted, the whole quoted path
+ * becomes its token; unquoted, everything up to the end of its clause (the next quote, `;`, `|` or line end) does.
+ * Then every other absolute path goes the same way: a quoted drive or UNC path (`\\host\share` or `//host/share`)
+ * whole, and an unquoted one from its start to the end of its clause, since a path may hold spaces. A URL such as
+ * `https://host/page` is not a host path and stays. Some words after an unquoted path may go with it; no part of a
+ * path stays.
  */
 export function redactPaths(text: string, knownPaths: { runFolder: string; others: readonly string[] }): string {
-  let redacted = knownPaths.runFolder ? text.split(knownPaths.runFolder).join('<run folder>') : text;
-  for (const known of [...knownPaths.others].filter(Boolean).sort((a, b) => b.length - a.length)) redacted = redacted.split(known).join('<path>');
+  const known = [
+    { path: knownPaths.runFolder, token: '<run folder>' },
+    ...knownPaths.others.map((path) => ({ path, token: '<path>' })),
+  ].map(({ path, token }) => ({ path: path.replace(/[\\/]+$/, ''), token }))
+    .filter(({ path }) => path !== '')
+    .sort((a, b) => b.path.length - a.path.length);
+  let redacted = text;
+  for (const { path, token } of known) {
+    const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    redacted = redacted
+      .replace(new RegExp(String.raw`(["'])${escaped}(?:[\\/][^\r\n]*?)?\1`, 'gi'), token)
+      .replace(new RegExp(String.raw`${escaped}[\\/]${CLAUSE_END}`, 'gi'), keepSpace(token))
+      .replace(new RegExp(String.raw`${escaped}(?![\w-])`, 'gi'), token);
+  }
+  const start = String.raw`(?:\b[A-Za-z]:[\\/]|\\\\(?=[^\\\s])|(?<=^|[\s"'(=,])//(?=[^/\s"';|]))`;
   return redacted
-    .replace(/(["'])(?:[A-Za-z]:[\\/]|\\\\)[^\r\n]*?\1/g, '<path>')
-    .replace(/(?:\b[A-Za-z]:[\\/]|\\\\(?=[^\\\s]))[^"';|\r\n]*/g, (match) => `<path>${/\s$/.test(match) ? ' ' : ''}`);
+    .replace(/(["'])(?:[A-Za-z]:[\\/]|\\\\|\/\/(?=[^/\s]))[^\r\n]*?\1/g, '<path>')
+    .replace(new RegExp(`${start}${CLAUSE_END}`, 'g'), keepSpace('<path>'));
 }
 
 export interface TraceFile {

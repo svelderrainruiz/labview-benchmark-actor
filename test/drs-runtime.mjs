@@ -372,6 +372,28 @@ try {
   }
   assert.equal(redacted(new Error('The station refused: exit code 3; see its README.')), 'The station refused: exit code 3; see its README.',
     'a message without a path is unchanged');
+  // Synthetic known paths: what follows a known path after a separator is part of it, and //host/share is a UNC path.
+  const known = (message) => traceCheckFailure(new Error(message), { runFolder: 'C:\\Users\\me\\captures\\run-1', others: ['C:\\Users\\me\\pkg'] });
+  const continued = [
+    ["ENOENT: no such file or directory, open 'C:\\Users\\me\\captures\\run-1\\NITraces\\Private Session.det'",
+      'ENOENT: no such file or directory, open <run folder>'],
+    ['Cannot read C:\\Users\\me\\captures\\run-1\\NITraces\\Private Session.det; retry', 'Cannot read <run folder>; retry'],
+    ['Bad file at C:\\Users\\me\\pkg\\tools\\check traces.ps1', 'Bad file at <path>'],
+    ['Cannot read c:\\users\\me\\captures\\RUN-1/NITraces/Private Session.det', 'Cannot read <run folder>'],
+    ['Cannot open //trace host/share/Private Name/x.det', 'Cannot open <path>'],
+    ['Cannot open "//trace host/share/Private Name/x.det" now.', 'Cannot open <path> now.'],
+  ];
+  for (const [message, expected] of continued) {
+    const text = known(message);
+    assert.equal(text, expected, `redacts ${message}`);
+    for (const segment of ['NITraces', 'Private Session', 'tools', 'check traces', 'Private Name', 'x.det', 'Users', 'trace host']) {
+      assert(!text.includes(segment), `${JSON.stringify(text)} holds no path segment ${segment}`);
+    }
+  }
+  assert.equal(known('Run folder C:\\Users\\me\\captures\\run-1 is not finished.'), 'Run folder <run folder> is not finished.',
+    'a known path alone is still replaced by its token');
+  const url = 'See https://www.ni.com/docs/en-US/bundle/save-traces.html for the steps.';
+  assert.equal(known(url), url, 'a URL is not a host path and stays as it is');
 
   const tracesFolder = path.join(root, 'NITraces');
   assert.deepEqual(listTraceFiles(tracesFolder), []);
