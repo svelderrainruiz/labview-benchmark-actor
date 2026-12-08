@@ -6,6 +6,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-08
+
 ### Added
 
 - A guide and a check for the manual trace save (LBA-REQ-129, ADR-0100). When a capture stops on Windows, LBA creates
