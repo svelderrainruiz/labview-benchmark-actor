@@ -88,8 +88,12 @@ capture-origin evidence for an entire ancestor (notably the capture-account
 profile). It reuses `canonicalDirectory`, `contains` and `captureIdOf`:
 
 - The station root cannot itself contain `NITraces`, enter its subtree or
-  traverse it through a junction that exits elsewhere. Both requested and
-  canonical ancestry are checked. On Windows the capture-account inbox's
+  traverse it through a junction that exits elsewhere. Requested ancestry
+  and the ancestry of **every canonicalized intermediate prefix** are checked,
+  not just the final canonical root. Thus an alias into an unregistered
+  historical run's NITraces (or a nested directory below it), followed by an
+  outbound junction, remains refused even outside the account inbox/configured
+  capture roots. On Windows the capture-account inbox's
   canonical target is also excluded when the inbox is a junction outside
   those ancestries.
 - Capture metadata/session/ring/frame/GPU markers, owned TDMS series, explicit

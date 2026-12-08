@@ -101,7 +101,7 @@ async function hasCaptureTdms(directory: string): Promise<boolean> {
  */
 async function traceDirectoryBoundary(requested: string, root: string): Promise<void> {
   const directories = new Set<string>();
-  for (const route of [resolve(requested), root]) {
+  const addAncestors = (route: string): void => {
     for (let directory = route; ; directory = dirname(directory)) {
       if (basename(directory).toLowerCase() === NITRACES_DIR.toLowerCase()) {
         throw new Error('The station root would overlap or traverse NITraces. Choose a separate drsStationRoot.');
@@ -109,8 +109,11 @@ async function traceDirectoryBoundary(requested: string, root: string): Promise<
       directories.add(directory);
       if (dirname(directory) === directory) break;
     }
-  }
+  };
+  for (const route of [resolve(requested), root]) addAncestors(route);
   const resolvedRoute = await Promise.all([...directories].map(canonicalDirectory));
+  // An inbound alias can enter historical traces before an outbound junction hides them from the final root.
+  for (const prefix of resolvedRoute) addAncestors(prefix);
   // The account inbox may itself be a junction whose target is outside either route's ancestors.
   if (process.platform === 'win32' && process.env.USERPROFILE) directories.add(await canonicalDirectory(process.env.USERPROFILE));
   for (const directory of directories) {

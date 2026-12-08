@@ -157,6 +157,24 @@ try {
       await assert.rejects(() => validateDrsStationRoot(path.join(escape, 'new output'), []), /traverse/);
       await assert.rejects(() => validateDrsStationRoot(path.join(inboxAlias, 'outbound junction', 'new output'), []), /traverse/);
 
+      // Copilot r4841707776: an unregistered historical run, outside the account inbox, is hidden by two junctions.
+      const historicalInbox = path.join(root, 'run-87654321-1234-4234-8234-123456789abc', 'NITraces');
+      const external = path.join(root, 'external station');
+      await mkdir(path.join(historicalInbox, 'nested'), { recursive: true });
+      await mkdir(external);
+      await writeFile(path.join(historicalInbox, 'dett.txt'), traceBytes);
+      for (const [label, target] of [['inbox', historicalInbox], ['nested', path.join(historicalInbox, 'nested')]]) {
+        const inbound = path.join(root, `historical ${label} alias`);
+        await symlink(target, inbound, 'junction');
+        await symlink(external, path.join(target, 'out'), 'junction');
+        await assert.rejects(() => validateDrsStationRoot(path.join(target, 'out', 'review'), [], []), /traverse/);
+        await assert.rejects(() => validateDrsStationRoot(path.join(inbound, 'out', 'review'), [], []), /traverse/,
+          `${label}: canonicalized intermediate prefix traverses historical NITraces before escaping`);
+      }
+      assert.deepEqual(await readFile(path.join(historicalInbox, 'dett.txt')), traceBytes);
+      assert.equal(await validateDrsStationRoot(external, [], []), external);
+      assert.equal(await validateDrsStationRoot(sibling, [], []), sibling);
+
       const run = path.join(profile, 'historical run');
       await mkdir(path.join(run, 'NITraces'), { recursive: true });
       await writeFile(path.join(run, 'capture.json'), '{}');
