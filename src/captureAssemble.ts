@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from '
 import * as path from 'node:path';
 
 import { CAPTURE_SOURCES, CaptureMetadata, captureFpsOf, captureMetadataForPlatform, CaptureWorkload } from './capturePlatform';
+import { readCaptureOffsets } from './captureOffsets';
 import { gpuCueMarkers, MarkerImageGrabFn } from './captureMarkers';
 import { CAPTURE_FRAMES_FILE } from './captureRing';
 import { attachGpuSeries, gpuCues, GpuCueOptions, readGpuSeries } from './gpuSamples';
@@ -107,6 +108,7 @@ export function assembleCaptureFromDir(dir: string, builder: CaptureBuilder, ext
   const metaFile = path.join(dir, 'capture-meta.json');
   if (existsSync(metaFile)) {
     const parsed = JSON.parse(readFileSync(metaFile, 'utf8')) as Partial<CaptureMetadata>;
+    readCaptureOffsets(parsed);
     if ((parsed.workload === 'labview-launch' || parsed.workload === 'desktop-capture')
       && ['WIN', 'LINUX'].includes(String(parsed.plane))
       && (CAPTURE_SOURCES as readonly string[]).includes(String(parsed.source))) {

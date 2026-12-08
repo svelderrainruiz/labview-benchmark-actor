@@ -15,6 +15,9 @@ export interface CaptureMetadata {
   frameClockReason?: string;
   /** LBA-REQ-117: the first frame timed by its arrival after ffmpeg's grab times were refused; the frames before it keep their grab times. */
   frameClockFallbackFrame?: number;
+  /** LBA-REQ-141: capture-clock offsets, committed together at Stop (minutes east of UTC). */
+  utcOffsetMinutes?: number;
+  stopUtcOffsetMinutes?: number;
 }
 
 /**

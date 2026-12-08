@@ -6,6 +6,7 @@
  */
 import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { readCaptureOffsets } from './captureOffsets';
 
 export const NITRACES_DIR = 'NITraces';
 export const TRACE_CHECK_SCHEMA = 'drs-trace-check@1';
@@ -156,8 +157,8 @@ export function utcOffsetText(minutes: number): string {
 }
 
 /**
- * The host's UTC offset at the capture start (`capture.json` `startMs`), which the station compares with the DETT
- * pair's; undefined when the run gives no start.
+ * Capture-account observations only. Historical captures without offsets rely on the station's legacy DETT pair;
+ * the review machine's timezone and file timestamps cannot supply missing capture evidence.
  */
 export function captureUtcOffset(runFolder: string): string | undefined {
   let record: unknown;
@@ -166,8 +167,13 @@ export function captureUtcOffset(runFolder: string): string | undefined {
   } catch {
     return undefined;
   }
-  if (!object(record) || typeof record.startMs !== 'number' || !Number.isFinite(record.startMs)) return undefined;
-  return utcOffsetText(-new Date(record.startMs).getTimezoneOffset());
+  if (!object(record)) return undefined;
+  const offsets = readCaptureOffsets(record.meta);
+  if (!offsets) return undefined;
+  if (offsets.utcOffsetMinutes !== offsets.stopUtcOffsetMinutes) {
+    throw new Error('The capture UTC offset changed between Start and Stop; one offset cannot date its local-time traces.');
+  }
+  return utcOffsetText(offsets.utcOffsetMinutes);
 }
 
 function seconds(value: number): string {
