@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
-  closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -80,6 +80,7 @@ function scripted(steps = {}) {
     else if (message.op === 'plan') out.emit({ event: 'ready', members: readyMembers });
     else if (message.op === 'commit') out.emit({ event: 'recheck', inbox: opened().inbox });
     else if (message.op === 'publish') out.emit({ event: 'published' });
+    else if (message.op === 'confirm') out.emit({ event: 'confirmed' });
     else if (message.op === 'abort') out.emit({ event: 'aborted' });
     return undefined;
   });
@@ -101,6 +102,7 @@ test('host-free: the protocol stages, rechecks and publishes, and reports succes
   assert.deepEqual(open, {
     op: 'open', inbox: 'C:\\Users\\synthetic\\NITraces', run: 'D:\\runs\\run-1', destination: 'NITraces',
     receipt: 'trace-collection.json', staging: `.lba-trace-staging-${GEN}`, receiptTemp: `.lba-trace-collection-${GEN}.tmp`,
+    candidates: ['.txt', '.xml', '.det', '.nitrace', '.csv'],
   });
   assert.deepEqual(plan, { op: 'plan', mode: 'stage', members: [DETT, 'Capture.xml'], discard: [] });
   assert.deepEqual(staged.map((member) => member.name), [DETT, 'Capture.xml']);
@@ -207,26 +209,28 @@ test('host-free: malformed, out-of-order, unknown and silent helper output is an
   assert.ok(Date.now() - started < 2000);
 });
 
-test('host-free: existing destinations are verified no-ops or conflicts, and owned leftovers alone are discarded', async () => {
-  const destination = (members) => ({ directory: true, reparse: false, members: members.map((member) => ({ ...entry(member.name), ...member })) });
-  const previous = { schema: 'lba-trace-collection@1', status: 'collected', generation: 'f'.repeat(32), startedUtc: '2026-12-08T16:00:00.000Z',
-    publishedUtc: '2026-12-08T16:01:00.000Z', recovered: false,
-    members: [{ name: DETT, kind: 'dett', sequence: 0, ...readyMembers[0] }, { name: 'Capture.xml', kind: 'iotrace', sequence: 0, ...readyMembers[1] }] };
-  const compare = (state, steps = {}) => scripted({
-    open: (_m, out) => out.emit(opened(state)),
-    plan: (message, out) => out.emit({ event: 'hashed', members: readyMembers, inbox: opened(state).inbox, destination: opened(state).destination }),
-    receipt: (_m, out) => out.emit({ event: 'done' }),
-    ...steps,
-  });
+const destination = (members) => ({ directory: true, reparse: false, members: members.map((member) => ({ ...entry(member.name), ...member })) });
+const previous = { schema: 'lba-trace-collection@1', status: 'collected', generation: 'f'.repeat(32), startedUtc: '2026-12-08T16:00:00.000Z',
+  publishedUtc: '2026-12-08T16:01:00.000Z', recovered: false,
+  members: [{ name: DETT, kind: 'dett', sequence: 0, ...readyMembers[0] }, { name: 'Capture.xml', kind: 'iotrace', sequence: 0, ...readyMembers[1] }] };
+/** A compare-mode helper over an existing destination: `hashed` echoes the opened state. */
+const compare = (state, steps = {}) => scripted({
+  open: (_m, out) => out.emit(opened(state)),
+  plan: (message, out) => out.emit({ event: 'hashed', members: readyMembers, inbox: opened(state).inbox, destination: opened(state).destination }),
+  receipt: (_m, out) => out.emit({ event: 'done' }),
+  ...steps,
+});
 
+test('host-free: existing destinations are verified no-ops or conflicts, and owned leftovers alone are discarded', async () => {
   const same = compare({ destination: destination(readyMembers), receipt: JSON.stringify(previous) });
   const noop = await fake(same);
   assert.equal(noop.status, 'already-collected');
   assert.deepEqual(noop.receipt, previous);
-  assert.deepEqual(same.sent.map((message) => message.op), ['open', 'plan', 'abort']);
-  for (const reply of [(_m, out) => out.end(), (_m, out) => out.emit({ event: 'error', code: 'changed' }), (_m, out) => out.emit({ event: 'bogus' })]) {
-    const unconfirmed = compare({ destination: destination(readyMembers), receipt: JSON.stringify(previous) }, { abort: reply });
-    assert.notEqual((await fake(unconfirmed, { exitGraceMs: 20 })).status, 'already-collected', 'a no-op needs an explicit aborted');
+  assert.deepEqual(same.sent.map((message) => message.op), ['open', 'plan', 'confirm']);
+  for (const reply of [(_m, out) => out.end(), (_m, out) => out.emit({ event: 'error', code: 'changed' }), (_m, out) => out.emit({ event: 'bogus' }),
+    (_m, out) => out.emit({ event: 'aborted' })]) {
+    const unconfirmed = compare({ destination: destination(readyMembers), receipt: JSON.stringify(previous) }, { confirm: reply });
+    assert.notEqual((await fake(unconfirmed, { exitGraceMs: 20 })).status, 'already-collected', 'a no-op needs an explicit confirmed');
   }
   assert.equal(same.sent[1].mode, 'compare');
 
@@ -311,6 +315,7 @@ test('host-free: malformed responses, invalid receipts, a stuck helper and bad a
   const lingering = await fake(unkillable, { exitGraceMs: 20 });
   assert.equal(lingering.status, 'io-error', 'success is withheld while the helper may still hold handles');
   assert.match(lingering.message, /did not exit/);
+  assert.equal(lingering.cleanup, 'unconfirmed');
   const parts = Array.from({ length: 8000 }, (_v, index) => `Capture.${String(index + 1).padStart(6, '0')}.xml`);
   const huge = [digest(DETT, 'd'), digest('Capture.xml', 'x'), ...parts.map((name) => digest(name, 'x'))];
   const oversized = scripted({
@@ -339,6 +344,58 @@ test('host-free: malformed responses, invalid receipts, a stuck helper and bad a
   const failedTermination = await fake(repeatedKill, { timeoutMs: 20, exitGraceMs: 20 });
   assert.equal(failedTermination.status, 'io-error');
   assert.equal(killAttempts, 2, 'the timeout and close retry may both report EPERM without rejecting collection');
+});
+
+test('host-free: a refusal while the helper has not exited is io-error with unconfirmed cleanup, not a retryable refusal', async () => {
+  const busy = (_m, out) => out.emit({ event: 'error', code: 'busy', message: 'Synthetic refusal.' });
+  const lingering = (helper) => {
+    helper.process.stdin.removeAllListeners('finish');
+    helper.process.kill = () => { helper.process.killed = true; };
+    return helper;
+  };
+  const helperRefusal = lingering(scripted({ plan: busy }));
+  const refused = await fake(helperRefusal, { exitGraceMs: 20 });
+  assert.equal(refused.status, 'io-error', 'busy would invite a retry while the helper may still hold the sources');
+  assert.equal(refused.cleanup, 'unconfirmed');
+  assert.match(refused.message, /did not exit after refusing \(busy\)/);
+  assert.equal(helperRefusal.process.killed, true, 'the lingering helper was killed before the result returned');
+  const plannerRefusal = lingering(scripted({ open: (_m, out) => out.emit(opened({ inbox: [] })) }));
+  const missing = await fake(plannerRefusal, { exitGraceMs: 20 });
+  assert.equal(missing.status, 'io-error');
+  assert.equal(missing.cleanup, 'unconfirmed');
+  const exits = await fake(scripted({ plan: busy }), { exitGraceMs: 20 });
+  assert.equal(exits.status, 'busy', 'a refusal from a helper that exited stays retryable');
+  assert.equal(exits.cleanup, undefined);
+});
+
+test('host-free: a receipt whose timestamps are not real canonical UTC instants is a conflict, never already-collected', async () => {
+  for (const field of ['publishedUtc', 'startedUtc']) {
+    for (const value of ['2026-02-30T16:01:00.000Z', '2026-12-08T24:00:00.000Z', '2026-13-01T00:00:00.000Z', '2026-12-08T23:59:60.000Z']) {
+      const text = JSON.stringify({ ...previous, [field]: value });
+      const helper = compare({ destination: destination(readyMembers), receipt: text });
+      const result = await fake(helper);
+      assert.equal(result.status, 'conflict', `${field} ${value}`);
+      assert.deepEqual(helper.sent.map((message) => message.op), ['open', 'plan', 'abort'], 'nothing is written or confirmed');
+      assert.equal(parseTraceCollectionReceipt(text), undefined, `${field} ${value}`);
+    }
+  }
+  assert.deepEqual(parseTraceCollectionReceipt(JSON.stringify(previous)), previous);
+});
+
+test('host-free: publishedUtc is read when publication is requested, after the ready pause and the recheck', async () => {
+  let clock = Date.parse('2026-12-08T17:00:00.000Z');
+  const helper = scripted();
+  const result = await fake(helper, {
+    now: () => new Date(clock),
+    onReady: () => { clock += 60_000; },
+    beforePublish: () => { clock += 1_000; },
+  });
+  assert.equal(result.status, 'collected');
+  assert.equal(result.receipt.startedUtc, '2026-12-08T17:00:00.000Z');
+  assert.equal(result.receipt.publishedUtc, '2026-12-08T17:01:01.000Z', 'not the time the copy was staged');
+  const publish = helper.sent.at(-1);
+  assert.equal(publish.op, 'publish');
+  assert.deepEqual(JSON.parse(publish.receipt), result.receipt);
 });
 
 test('host-free: Linux and unsafe paths return before any helper starts', async () => {
@@ -423,6 +480,24 @@ function mutateDuringReceiptHash(fixture, mutation, delayMs = 20) {
     return child;
   };
   return { fixture, spawn, mutationDone };
+}
+
+/** Runs `action` synchronously just before the first protocol line matching `pattern` is forwarded to the real helper. */
+function beforeOp(pattern, action) {
+  let fired = false;
+  const spawn = (command, args) => {
+    const child = spawnTraceCollector(command, args);
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = (chunk, ...writeArgs) => {
+      if (!fired && typeof chunk === 'string' && pattern.test(chunk)) {
+        fired = true;
+        action();
+      }
+      return write(chunk, ...writeArgs);
+    };
+    return child;
+  };
+  return { spawn, fired: () => fired };
 }
 
 async function expectCollected(fixture, expected) {
@@ -813,6 +888,127 @@ test('windows: an interrupted transaction is recovered by verification on retry'
     published.cleanup();
   }
   ran.push('interrupted staging retry', 'published-without-receipt recovery');
+});
+
+test('windows: a split appearing just before the matching-receipt confirmation is changed, not already-collected', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  try {
+    await expectCollected(fixture, inbox);
+    const receipt = readFileSync(join(fixture.run, 'trace-collection.json'));
+    // The part lands after `hashed` and before the line that ends the matching-receipt branch reaches the helper
+    // (`confirm`; before the fix the branch was acknowledged with `abort`).
+    const late = beforeOp(/"op":"(?:confirm|abort)"/, () => writeFileSync(join(fixture.inbox, 'Capture.000001.xml'), '<late/>'));
+    const result = await collect(fixture, { spawn: late.spawn });
+    assert.ok(late.fired());
+    assert.equal(result.status, 'changed', result.message);
+    assert.deepEqual(readFileSync(join(fixture.run, 'trace-collection.json')), receipt, 'the receipt is unchanged');
+    assert.deepEqual(listing(fixture.run), ['NITraces', 'trace-collection.json']);
+    assert.deepEqual(listing(join(fixture.run, 'NITraces')), [DETT, 'Capture.xml'].sort(), 'the destination is unchanged');
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('split before matching-receipt confirmation');
+});
+
+test('windows: a file added to the published folder while it is verified is a conflict and no receipt is written', native, async () => {
+  // The addition is triggered by observing the publication rename; DETT is large so the published copy is still being
+  // hashed when it lands. Any addition between the rename and the receipt rename must be refused.
+  const inbox = { [DETT]: Buffer.alloc(128 * 1024 * 1024, 0x44), 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  const published = join(fixture.run, 'NITraces');
+  const extra = 'late-extra.txt';
+  let added;
+  const publication = beforeOp(/"op":"publish"/, () => {
+    const deadline = Date.now() + 60_000;
+    added = new Promise((resolve, reject) => {
+      const poll = () => {
+        try {
+          if (existsSync(published)) {
+            writeFileSync(join(published, extra), 'synthetic extra');
+            resolve();
+          } else if (Date.now() > deadline) {
+            reject(new Error('the publication rename was never observed'));
+          } else {
+            setImmediate(poll);
+          }
+        } catch (error) {
+          reject(error);
+        }
+      };
+      setImmediate(poll);
+    });
+  });
+  try {
+    const result = await collect(fixture, { spawn: publication.spawn });
+    assert.ok(publication.fired());
+    await added;
+    assert.equal(result.status, 'conflict', result.message);
+    assert.deepEqual(listing(fixture.run), ['NITraces'], 'no receipt is committed');
+    assert.deepEqual(listing(published), [DETT, 'Capture.xml', extra].sort());
+    assert.equal(readFileSync(join(published, extra), 'utf8'), 'synthetic extra', 'the added file is left untouched');
+    assert.equal((await collect(fixture)).status, 'conflict', 'a retry does not adopt the changed folder');
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('destination addition during publication verify');
+});
+
+test('windows: an existing receipt that is not valid UTF-8 is a conflict and both artifacts are left untouched', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  try {
+    await expectCollected(fixture, inbox);
+    const receiptPath = join(fixture.run, 'trace-collection.json');
+    const invalid = Buffer.concat([Buffer.from('{"schema":"lba-trace-collection@1","note":"'), Buffer.from([0xff]), Buffer.from('"}\n')]);
+    writeFileSync(receiptPath, invalid);
+    const result = await collect(fixture);
+    assert.equal(result.status, 'conflict', result.message);
+    assert.deepEqual(readFileSync(receiptPath), invalid, 'the receipt is unchanged');
+    assert.deepEqual(listing(fixture.run), ['NITraces', 'trace-collection.json']);
+    assert.equal(readFileSync(join(fixture.run, 'NITraces', 'Capture.xml'), 'utf8'), '<a/>');
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('invalid UTF-8 receipt');
+});
+
+test('windows: an unrelated inbox file added mid-transaction is ignored, while a competing export is still changed', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  try {
+    const result = await collect(fixture, { beforePublish: () => writeFileSync(join(fixture.inbox, 'desktop.ini'), '[x]') });
+    assert.equal(result.status, 'collected', result.message);
+    assert.deepEqual(listing(join(fixture.run, 'NITraces')), [DETT, 'Capture.xml'].sort());
+  } finally {
+    fixture.cleanup();
+  }
+  const recovery = (late) => {
+    const published = tree(inbox);
+    mkdirSync(join(published.run, 'NITraces'));
+    for (const [name, data] of Object.entries(inbox)) writeFileSync(join(published.run, 'NITraces', name), data);
+    return { fixture: published, hook: beforeOp(/"op":"receipt"/, () => writeFileSync(join(published.inbox, late), 'x')) };
+  };
+  const unrelated = recovery('Thumbs.db');
+  try {
+    const result = await collect(unrelated.fixture, { spawn: unrelated.hook.spawn });
+    assert.ok(unrelated.hook.fired());
+    assert.equal(result.status, 'already-collected', result.message);
+    assert.equal(result.receipt.recovered, true);
+    assert.deepEqual(listing(unrelated.fixture.run), ['NITraces', 'trace-collection.json']);
+  } finally {
+    unrelated.fixture.cleanup();
+  }
+  const competing = recovery('late.csv');
+  try {
+    const result = await collect(competing.fixture, { spawn: competing.hook.spawn });
+    assert.ok(competing.hook.fired());
+    assert.equal(result.status, 'changed', result.message);
+    assert.deepEqual(listing(competing.fixture.run), ['NITraces'], 'no receipt is committed');
+  } finally {
+    competing.fixture.cleanup();
+  }
+  ran.push('unrelated inbox file ignored', 'competing export before recovered receipt');
 });
 
 test('windows integration cases run', native, () => {

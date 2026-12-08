@@ -7,7 +7,9 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
-import { planTraceInbox, sameTraceInboxManifest, traceInboxManifest, TraceInboxDigest, TraceInboxError, TraceInboxMember } from './traceInbox';
+import {
+  planTraceInbox, sameTraceInboxManifest, TRACE_INBOX_CANDIDATE_SUFFIXES, traceInboxManifest, TraceInboxDigest, TraceInboxError, TraceInboxMember,
+} from './traceInbox';
 import { TRACE_COLLECT_HELPER_SOURCE, TRACE_COLLECT_HELPER_TYPE } from './traceCollectHelper';
 
 export const TRACE_COLLECTION_DESTINATION = 'NITraces';
@@ -27,6 +29,10 @@ export interface TraceCollectionReceipt {
   status: 'collected';
   generation: string;
   startedUtc: string;
+  /**
+   * When the collector requested publication (after the final inbox recheck; the no-replace rename follows at once),
+   * or, for a recovered receipt, when recovery requested the receipt commit. Never the time the copy was staged.
+   */
   publishedUtc: string;
   /** True when a retry found the published folder without its receipt and verified it against the inbox. */
   recovered: boolean;
@@ -35,7 +41,15 @@ export interface TraceCollectionReceipt {
 
 export type TraceCollectionResult =
   | { status: 'collected' | 'already-collected'; receipt: TraceCollectionReceipt }
-  | { status: TraceCollectionRefusal; message: string };
+  | {
+    status: TraceCollectionRefusal;
+    message: string;
+    /**
+     * Present only when the helper could not be confirmed to have exited (then `status` is `io-error`): it may still
+     * hold the sources, staging or the published folder, so the caller must not retry until it has gone.
+     */
+    cleanup?: 'unconfirmed';
+  };
 
 /** The subset of a child process the protocol needs; tests replace it with a scripted fake. */
 export interface TraceCollectorProcess {
@@ -356,7 +370,9 @@ export function parseTraceCollectionReceipt(text: string): TraceCollectionReceip
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const receipt = value as Json;
-  const iso = (item: unknown) => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(item);
+  // Canonical and real: the exact toISOString() form of an actual instant, so 2026-02-30 or 24:00 is not evidence.
+  const iso = (item: unknown) => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(item)
+    && !Number.isNaN(Date.parse(item)) && new Date(item).toISOString() === item;
   if (receipt.schema !== TRACE_COLLECTION_SCHEMA || receipt.status !== 'collected' || typeof receipt.generation !== 'string'
     || !GENERATION.test(receipt.generation) || !iso(receipt.startedUtc) || !iso(receipt.publishedUtc)
     || typeof receipt.recovered !== 'boolean' || !Array.isArray(receipt.members)) return undefined;
@@ -398,7 +414,9 @@ const within = (child: string, parent: string) => {
 export async function collectTraces(request: TraceCollectionRequest): Promise<TraceCollectionResult> {
   const platform = request.platform ?? process.platform;
   if (platform !== 'win32') return { status: 'unsupported-platform', message: MESSAGES['unsupported-platform'] };
+  const graceMs = request.exitGraceMs ?? 5000;
   let session: HelperSession | undefined;
+  let result: TraceCollectionResult;
   try {
     const inbox = localPath(request.inbox);
     const run = localPath(request.runFolder);
@@ -413,23 +431,30 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
     const child = (request.spawn ?? spawnTraceCollector)(command, args);
     session = new HelperSession(child, request.timeoutMs ?? 10 * 60_000);
     child.stdin.write(`${Buffer.from(TRACE_COLLECT_HELPER_SOURCE, 'utf8').toString('base64')}\n`);
-    const result = await transact(session, {
+    result = await transact(session, {
       inbox, run, generation, startedUtc, now, onReady: request.onReady, beforePublish: request.beforePublish,
     });
-    const closing = session;
-    session = undefined;
-    // Success is reported only once the helper is confirmed gone, so no held handle outlives the result.
-    if (!(await closing.close(request.exitGraceMs ?? 5000))) {
-      return { status: 'io-error', message: `The trace collection helper did not exit. ${MESSAGES['io-error']}` };
-    }
-    return result;
   } catch (error) {
-    if (error instanceof Refusal) return { status: error.code, message: error.message };
-    if (error instanceof ProtocolError) return { status: 'io-error', message: `${error.message} ${MESSAGES['io-error']}` };
-    throw error;
-  } finally {
-    await session?.close(request.exitGraceMs ?? 5000);
+    if (error instanceof Refusal) {
+      result = { status: error.code, message: error.message };
+    } else if (error instanceof ProtocolError) {
+      result = { status: 'io-error', message: `${error.message} ${MESSAGES['io-error']}` };
+    } else {
+      await session?.close(graceMs);
+      throw error;
+    }
   }
+  // No result is returned while the helper may still hold handles: success would outlive them, and a refusal tells the
+  // caller a retry is safe. If the helper cannot be confirmed gone, the result is io-error with unconfirmed cleanup.
+  if (session && !(await session.close(graceMs))) {
+    const after = 'receipt' in result ? '' : ` after refusing (${result.status})`;
+    return {
+      status: 'io-error',
+      cleanup: 'unconfirmed',
+      message: `The trace collection helper did not exit${after}; it may still hold the traces or its staging, so do not retry until it has exited. ${MESSAGES['io-error']}`,
+    };
+  }
+  return result;
 }
 
 interface Transaction {
@@ -462,7 +487,7 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
   await session.expect('hello');
   session.send({
     op: 'open', inbox: tx.inbox, run: tx.run, destination: TRACE_COLLECTION_DESTINATION, receipt: TRACE_COLLECTION_RECEIPT,
-    staging: stagingName(tx.generation), receiptTemp: receiptTempName(tx.generation),
+    staging: stagingName(tx.generation), receiptTemp: receiptTempName(tx.generation), candidates: [...TRACE_INBOX_CANDIDATE_SUFFIXES],
   });
   const state = opened(await session.expect('opened'));
   let plan: TraceInboxMember[];
@@ -481,9 +506,9 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
   const discard = state.run.map((entry) => entry.name).filter((name) => OWNED.some((pattern) => pattern.test(name)));
   const mode = state.destination ? 'compare' : 'stage';
   session.send({ op: 'plan', mode, members: plan.map((member) => member.name), discard });
-  const receipt = (members: TraceInboxDigest[], recovered: boolean): TraceCollectionReceipt => ({
+  const receipt = (members: TraceInboxDigest[], recovered: boolean, publishedUtc = tx.now().toISOString()): TraceCollectionReceipt => ({
     schema: TRACE_COLLECTION_SCHEMA, status: 'collected', generation: tx.generation, startedUtc: tx.startedUtc,
-    publishedUtc: tx.now().toISOString(), recovered, members,
+    publishedUtc, recovered, members,
   });
 
   if (state.destination) {
@@ -501,13 +526,19 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
       throw error;
     }
     if (state.receipt !== null) {
-      session.send({ op: 'abort' });
-      await session.expect('aborted');
       const previous = parseTraceCollectionReceipt(state.receipt);
-      if (!previous || !sameTraceInboxManifest(previous.members, manifest)
-        || previous.members.some((member, index) => member.kind !== manifest[index].kind)) {
-        throw new Refusal('conflict', `The run's collection receipt does not match its ${TRACE_COLLECTION_DESTINATION}; both were left untouched.`);
+      try {
+        if (!previous || !sameTraceInboxManifest(previous.members, manifest)
+          || previous.members.some((member, index) => member.kind !== manifest[index].kind)) {
+          throw new Refusal('conflict', `The run's collection receipt does not match its ${TRACE_COLLECTION_DESTINATION}; both were left untouched.`);
+        }
+      } catch (error) {
+        await session.abort();
+        throw error;
       }
+      // The helper re-checks the destination, the sources and the inbox before it confirms; only then is this a no-op.
+      session.send({ op: 'confirm' });
+      await session.expect('confirmed');
       return { status: 'already-collected', receipt: previous };
     }
     // Published before an interruption, receipt missing: the folder verified identical, so only the receipt is written.
@@ -526,12 +557,10 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
 
   const ready = await session.expect('ready');
   let manifest: TraceInboxDigest[];
-  let collected: TraceCollectionReceipt;
-  let collectedText: string;
   try {
     manifest = manifestOf(plan, ready.members);
-    collected = receipt(manifest, false);
-    collectedText = receiptText(collected);
+    // Size check only: the receipt is rebuilt with its publication time below, and toISOString() has a fixed length.
+    receiptText(receipt(manifest, false, tx.startedUtc));
     await tx.onReady?.(manifest);
   } catch (error) {
     await session.abort();
@@ -539,9 +568,14 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
   }
   session.send({ op: 'commit' });
   const recheck = await session.expect('recheck');
+  let collected: TraceCollectionReceipt;
+  let collectedText: string;
   try {
     requireSamePlan(plan, listing(recheck.inbox));
     await tx.beforePublish?.();
+    // Read after the final recheck, when publication is requested, never when the copy was staged.
+    collected = receipt(manifest, false);
+    collectedText = receiptText(collected);
   } catch (error) {
     await session.abort();
     throw error;

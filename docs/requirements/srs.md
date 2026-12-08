@@ -4877,8 +4877,16 @@ progressively.
   The Windows collection transaction (`src/traceCollect.ts`, ADR-0103) is
   implemented as an exported API: a Windows PowerShell 5.1 `Add-Type` helper
   with held handle-relative reparse-refusing paths, read-share-only sources
-  (`busy`), staging/verification on the run volume, inbox recheck (`changed`),
-  no-replace publication, a run-local receipt and recovery by verification,
+  (`busy`), staging/verification on the run volume (the published folder is
+  listed again after hashing; a file added before the receipt is `conflict`
+  and left in place), inbox recheck (`changed`) comparing only the planner's
+  candidate entries, so unrelated files stay ignored while late parts and
+  competing exports are refused, no-replace publication, a run-local receipt
+  that counts as evidence only when it is valid UTF-8 with canonical real UTC
+  timestamps (`publishedUtc` read when publication is requested), recovery by
+  verification, a matching-receipt no-op confirmed only after a final
+  stability check, and `io-error` with unconfirmed cleanup instead of a
+  retryable refusal when the helper has not exited,
   tested host-free and with the real helper on synthetic Windows trees.
   Durable reservations, the Stop/acknowledgement/retry/abandon workflow,
   reload/ownership tests, required-attachment gating, the checker handoff and

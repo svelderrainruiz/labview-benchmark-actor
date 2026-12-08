@@ -147,6 +147,8 @@ namespace LbaTraceCollect
         static string destinationName;
         static string approvedInbox;
         static string approvedDestination;
+        static List<string> candidateSuffixes;
+        static List<Entry> publishedEntries;
         static readonly List<SafeFileHandle> sources = new List<SafeFileHandle>();
         static readonly List<string> snapshots = new List<string>();
 
@@ -186,6 +188,10 @@ namespace LbaTraceCollect
             string receiptName = SafeName(Text(open, "receipt"));
             stagingName = SafeName(Text(open, "staging"));
             string receiptTemp = SafeName(Text(open, "receiptTemp"));
+            candidateSuffixes = Names(open, "candidates");
+            if (candidateSuffixes.Count == 0) throw new HelperFailure("io-error", "The collector sent an incomplete message.");
+            foreach (string suffix in candidateSuffixes)
+                if (suffix.Length < 2 || suffix[0] != '.') throw new HelperFailure("io-error", "The collector sent an invalid name.");
             List<string> inboxChain = new List<string>();
             List<string> runChain = new List<string>();
             inbox = OpenChain(Text(open, "inbox"), DIRECTORY_READ, "missing", inboxChain);
@@ -225,12 +231,21 @@ namespace LbaTraceCollect
                 // Every source again after the destination: one touched while a later source or the destination was
                 // hashed must not pass as an unchanged collection on the matching-receipt path.
                 for (int index = 0; index < members.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
-                hashedBody["inbox"] = Listing(Enumerate(inbox));
-                approvedInbox = json.Serialize(hashedBody["inbox"]);
+                List<Entry> listed = Enumerate(inbox);
+                hashedBody["inbox"] = Listing(listed);
+                approvedInbox = CandidateKey(listed);
                 approvedDestination = json.Serialize(hashedBody["destination"]);
                 Emit("hashed", hashedBody);
-                Dictionary<string, object> next = Expect("receipt", "abort");
+                Dictionary<string, object> next = Expect("receipt", "confirm", "abort");
                 if (Text(next, "op") == "abort") { Emit("aborted", null); return; }
+                if (Text(next, "op") == "confirm")
+                {
+                    // Node reports already-collected on this acknowledgement, so the destination, the sources and the
+                    // inbox must still be as approved at hashed: a split that appeared since then is refused here.
+                    RequireStable();
+                    Emit("confirmed", null);
+                    return;
+                }
                 WriteReceipt(receiptTemp, receiptName, Text(next, "receipt"));
                 Emit("done", null);
                 return;
@@ -257,8 +272,9 @@ namespace LbaTraceCollect
             if (Text(commit, "op") == "abort") { DiscardOwnStaging(); Emit("aborted", null); return; }
             for (int index = 0; index < members.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
             Dictionary<string, object> recheck = new Dictionary<string, object>();
-            recheck["inbox"] = Listing(Enumerate(inbox));
-            approvedInbox = json.Serialize(recheck["inbox"]);
+            List<Entry> rechecked = Enumerate(inbox);
+            recheck["inbox"] = Listing(rechecked);
+            approvedInbox = CandidateKey(rechecked);
             Emit("recheck", recheck);
 
             Dictionary<string, object> publish = Expect("publish", "abort");
@@ -274,7 +290,7 @@ namespace LbaTraceCollect
             published = true;
             try
             {
-                Verify(staging, copied, true);
+                publishedEntries = Verify(staging, copied, true);
                 WriteReceipt(receiptTemp, receiptName, receipt);
             }
             catch (HelperFailure failure)
@@ -291,9 +307,30 @@ namespace LbaTraceCollect
             // inbox's names-and-flags listing cannot show, is still caught by the source checks after it.
             if (approvedDestination != null && json.Serialize(DescribeDestination(destinationName)) != approvedDestination)
                 throw new HelperFailure("conflict", "The run's trace folder changed during collection.");
+            // A first collection has no approved destination: the folder it just published must still hold exactly the
+            // members its verification listed after hashing. Another file is someone else's and is left in place.
+            if (publishedEntries != null && !SameEntries(publishedEntries, Enumerate(staging)))
+                throw new HelperFailure("conflict", "The published trace folder changed before its receipt was written; it was left in place.");
             for (int index = 0; index < sources.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
-            if (json.Serialize(Listing(Enumerate(inbox))) != approvedInbox)
+            if (CandidateKey(Enumerate(inbox)) != approvedInbox)
                 throw new HelperFailure("changed", "The trace inbox changed during collection.");
+        }
+
+        // The inbox entries Node's planner classifies (the suffixes arrive in open), sorted by name: an unrelated file such
+        // as desktop.ini, or another enumeration order, is not a change, while a new part, a competing export or a
+        // second DETT is. OrdinalIgnoreCase matches at least every name the planner's lower-casing does.
+        static string CandidateKey(List<Entry> entries)
+        {
+            List<Entry> chosen = new List<Entry>();
+            foreach (Entry entry in entries)
+            {
+                foreach (string suffix in candidateSuffixes)
+                {
+                    if (entry.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) { chosen.Add(entry); break; }
+                }
+            }
+            chosen.Sort((left, right) => string.CompareOrdinal(left.Name, right.Name));
+            return json.Serialize(Listing(chosen));
         }
 
         // The inbox changed after publication but before the receipt: the published folder is renamed back to owned
@@ -639,10 +676,15 @@ namespace LbaTraceCollect
             }
         }
 
-        static void Verify(SafeFileHandle directory, List<Digest> expected, bool publishedCopy)
+        // Returns the membership listed after hashing. A published folder whose membership differs (another file added
+        // while it was verified) is a conflict and left in place; a staging folder that changes is an io-error.
+        static List<Entry> Verify(SafeFileHandle directory, List<Digest> expected, bool publishedCopy)
         {
+            string membershipCode = publishedCopy ? "conflict" : "io-error";
+            string membershipText = publishedCopy ? "The published trace folder holds unexpected files; it was left in place."
+                : "The staged trace folder holds unexpected files.";
             List<Entry> entries = Enumerate(directory);
-            if (entries.Count != expected.Count) throw new HelperFailure("io-error", "The staged trace folder holds unexpected files.");
+            if (entries.Count != expected.Count) throw new HelperFailure(membershipCode, membershipText);
             foreach (Digest digest in expected)
             {
                 bool listed = false;
@@ -658,6 +700,10 @@ namespace LbaTraceCollect
                         throw new HelperFailure("io-error", publishedCopy ? "A published trace does not match its source." : "A staged trace does not match its source.");
                 }
             }
+            // Listed again after hashing, as DescribeDestination does: a file added during the hashes is not missed.
+            List<Entry> after = Enumerate(directory);
+            if (!SameEntries(entries, after)) throw new HelperFailure(membershipCode, membershipText);
+            return after;
         }
 
         static object DescribeDestination(string name)
@@ -737,7 +783,15 @@ namespace LbaTraceCollect
             uint read;
             if (length > 0 && (!ReadFile(handle, bytes, (uint)length, out read, IntPtr.Zero) || read != length))
                 throw new HelperFailure("io-error", "The collection receipt could not be read.");
-            return new UTF8Encoding(false, true).GetString(bytes);
+            try
+            {
+                return new UTF8Encoding(false, true).GetString(bytes);
+            }
+            catch (DecoderFallbackException)
+            {
+                // Not a receipt this collector wrote, like malformed JSON or an oversized file: conflict, left untouched.
+                throw new HelperFailure("conflict", "The collection receipt is not valid UTF-8 text.");
+            }
         }
 
         static void SetDisposition(SafeFileHandle handle)
