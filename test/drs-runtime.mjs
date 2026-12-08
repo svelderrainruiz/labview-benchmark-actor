@@ -126,6 +126,74 @@ try {
     await assert.rejects(() => runDrs(paths, { ...request, stationRoot, captureRoots: [emptyCaptures] }, noProcess),
       /cannot resolve|unresolved/i);
   }
+  if (process.platform === 'win32') {
+    // T-141: the required capture-account inbox is a sibling, not origin evidence for the entire profile.
+    // Only synthetic fixture paths are substituted; the real inbox is never opened, moved or removed.
+    const savedProfile = process.env.USERPROFILE;
+    const profile = path.join(root, 'capture-account');
+    const inbox = path.join(profile, 'NITraces');
+    await mkdir(inbox, { recursive: true });
+    const traceBytes = Buffer.from('synthetic inbox bytes\r\n');
+    await writeFile(path.join(inbox, 'dett.txt'), traceBytes);
+    try {
+      process.env.USERPROFILE = profile;
+      const sibling = path.join(profile, 'station');
+      await mkdir(sibling);
+      for (const stationRoot of [sibling, path.join(sibling, 'new output'), path.join(profile, 'NITraces-other')]) {
+        assert.equal(await validateDrsStationRoot(stationRoot, []), stationRoot);
+      }
+      const profileAlias = path.join(root, 'profile alias');
+      await symlink(profile, profileAlias, 'junction');
+      assert.equal(await validateDrsStationRoot(path.join(profileAlias, 'station', 'new output'), []),
+        path.join(sibling, 'new output'));
+      for (const stationRoot of [profile, inbox, path.join(inbox, 'new output')]) {
+        await assert.rejects(() => validateDrsStationRoot(stationRoot, []), /overlap|traverse/);
+      }
+      const inboxAlias = path.join(root, 'inbox alias');
+      await symlink(inbox, inboxAlias, 'junction');
+      await assert.rejects(() => validateDrsStationRoot(path.join(inboxAlias, 'new output'), []), /overlap/);
+      const escape = path.join(inbox, 'outbound junction');
+      await symlink(sibling, escape, 'junction');
+      await assert.rejects(() => validateDrsStationRoot(path.join(escape, 'new output'), []), /traverse/);
+      await assert.rejects(() => validateDrsStationRoot(path.join(inboxAlias, 'outbound junction', 'new output'), []), /traverse/);
+
+      const run = path.join(profile, 'historical run');
+      await mkdir(path.join(run, 'NITraces'), { recursive: true });
+      await writeFile(path.join(run, 'capture.json'), '{}');
+      for (const stationRoot of [run, path.join(run, 'review'), path.join(run, 'NITraces', 'review')]) {
+        await assert.rejects(() => validateDrsStationRoot(stationRoot, []), /overlap/);
+      }
+      const unfinishedRun = path.join(profile, 'run-12345678-1234-4234-8234-123456789abc');
+      await mkdir(path.join(unfinishedRun, 'NITraces'), { recursive: true });
+      await assert.rejects(() => validateDrsStationRoot(path.join(unfinishedRun, 'review'), []), /overlap/);
+      // Other capture-origin markers, run identities and explicit capture/storage boundaries still exclude runs.
+      await assert.rejects(() => validateDrsStationRoot(sibling, [profile]), /overlap/);
+      await assert.rejects(() => validateDrsStationRoot(sibling, [], [profile]), /overlap/);
+      await writeFile(path.join(profile, 'capture-meta.json'), '{}');
+      await assert.rejects(() => validateDrsStationRoot(sibling, []), /identified by its files/);
+      assert.deepEqual(await readFile(path.join(inbox, 'dett.txt')), traceBytes);
+      assert.deepEqual((await readdir(inbox)).sort(), ['dett.txt', 'outbound junction']);
+
+      const redirectedProfile = path.join(root, 'redirected account');
+      const redirectedTarget = path.join(root, 'trace target');
+      await mkdir(redirectedProfile);
+      await mkdir(redirectedTarget);
+      await symlink(redirectedTarget, path.join(redirectedProfile, 'NITraces'), 'junction');
+      process.env.USERPROFILE = redirectedProfile;
+      assert.equal(await validateDrsStationRoot(path.join(redirectedProfile, 'station'), []),
+        path.join(redirectedProfile, 'station'));
+      for (const stationRoot of [redirectedTarget, path.join(redirectedTarget, 'new output'),
+        path.join(redirectedProfile, 'NITraces', 'new output')]) {
+        await assert.rejects(() => validateDrsStationRoot(stationRoot, []), /overlap/);
+      }
+      const targetAlias = path.join(root, 'target alias');
+      await symlink(redirectedTarget, targetAlias, 'junction');
+      await assert.rejects(() => validateDrsStationRoot(path.join(targetAlias, 'new output'), []), /overlap/);
+    } finally {
+      if (savedProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = savedProfile;
+    }
+  }
   const launches = [];
   const launch = async (command, args) => {
     launches.push({ command, args });

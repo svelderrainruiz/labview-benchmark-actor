@@ -81,6 +81,31 @@ Windows race/fault tests, and an explicit filesystem-support contract.
 Do not represent interface mocks as proof of those OS guarantees.
 No native dependency is added or permissions changed here.
 
+## Station-root integration implemented
+
+`validateDrsStationRoot` no longer treats a sibling `NITraces` directory as
+capture-origin evidence for an entire ancestor (notably the capture-account
+profile). It reuses `canonicalDirectory`, `contains` and `captureIdOf`:
+
+- The station root cannot itself contain `NITraces`, enter its subtree or
+  traverse it through a junction that exits elsewhere. Both requested and
+  canonical ancestry are checked. On Windows the capture-account inbox's
+  canonical target is also excluded when the inbox is a junction outside
+  those ancestries.
+- Capture metadata/session/ring/frame/GPU markers, owned TDMS series, explicit
+  run/storage roots and named `run-<uuid>` directories containing traces retain
+  their capture exclusion. Only a sibling trace directory **without capture
+  origin** ceases to classify the entire ancestor as a run.
+- Tests use synthetic profile/run/inbox/station trees in the original fixture
+  location, with genuine Windows junctions. They verify allowed sibling
+  stations, genuine/incomplete run descendants, inbox descendants, inbound and
+  outbound junctions, aliases of redirected inbox targets and unchanged fixture
+  trace bytes. No live inbox is moved/deleted, no test-path exemption is added
+  and no ACL changes are needed.
+
+These are the existing station guard's read-only, point-in-time path checks,
+not the collector's still-missing safe-handle/race-proof transaction.
+
 ## Integration boundary still pending
 
 - Reserve the capture-account inbox for the exact run/destination before
@@ -102,11 +127,6 @@ No native dependency is added or permissions changed here.
   run-copy check via a durable deduplicated handoff; `copied` is not a DRS pass.
   Define crash recovery of that handoff, rather than claiming exactly-once
   execution across a crash without a transactional/idempotent consumer.
-- `validateDrsStationRoot` currently treats **any ancestor** containing
-  `NITraces` as a capture. A profile inbox therefore conflicts with station
-  roots/test fixtures under that profile. Resolve inbox-vs-run recognition
-  without weakening protection of actual capture folders before enabling
-  the workflow. This slice does not change that guard.
 - Release a compatible immutable DRS artifact before updating the LBA pin;
   then integrate #206/#207/#208 and perform the two-run VMware acceptance.
 
@@ -116,7 +136,8 @@ T-141 tests synthetic planner/manifest data, exact spelling and sequence,
 single/ten-part/short-last inputs, stale tail/gaps/duplicates/malformed
 families, digest differences and metadata through the actual builder.
 `test/extension-activation.mjs` exercises independent synthetic Start/Stop
-clock offsets through the interactive capture lifecycle. No files are
+clock offsets through the interactive capture lifecycle. `test/drs-runtime.mjs`
+also covers the corrected station-root boundary above. No files are
 collected by these tests. Busy-source, interrupted publication, physical
 byte-copy fidelity and cross-window/reload reservation tests remain pending
 with the native backend; this partial PR does not close #215.

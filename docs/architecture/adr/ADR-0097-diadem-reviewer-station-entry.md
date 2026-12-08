@@ -53,6 +53,11 @@
    - An empty or relative setting, and a folder equal to or inside a run folder, is refused before the station
      runs, as DRS-REQ-014 refuses it.
    - LBA writes nothing into a run folder for the station.
+   - ADR-0102 distinguishes a sibling profile trace inbox from capture origin:
+     an ancestor's `NITraces` directory alone does not make the entire ancestor
+     a run. The trace subtree, paths traversing it (including junction routes),
+     its containing directory as a station root, actual capture-origin markers,
+     named trace-bearing runs and explicit capture/storage boundaries remain excluded.
 5. **Review the ecosystem's requirements.** The command runs the pinned station's
    `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>` (DRS-REQ-022), which opens an
    `ecosystem-requirements@1` snapshot in the station's Ecosystem Review (DRS ADR-0018) (LBA-REQ-120). The

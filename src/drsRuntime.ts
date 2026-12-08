@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileRunner, type ClipRunner } from './captureClip';
 import { frameFilesInSequence } from './captureAssemble';
+import { captureIdOf } from './captureMarkers';
 import { installPinnedDrs } from './drsPin';
 import { TDMS_OWNER_FILE } from './tdms';
-import { parseTraceCheck, TRACE_CHECK_SCRIPT, traceCheckFailure, type TraceCheck } from './traceCheck';
+import { NITRACES_DIR, parseTraceCheck, TRACE_CHECK_SCRIPT, traceCheckFailure, type TraceCheck } from './traceCheck';
 
 export interface DrsPaths {
   packageDirectory: string;
@@ -34,7 +35,7 @@ const latestRelease = 'https://api.github.com/repos/svelderrainruiz/ecosystem/re
 const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const captureMarkerNames = [
   'capture.json', 'capture-meta.json', 'capture-status.json', 'active-capture-session.json',
-  'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'tdms.json', 'NITraces', TDMS_OWNER_FILE,
+  'ring.json', 'frames.jsonl', 'resources.jsonl', 'gpu.jsonl', 'gpu.json', 'tdms.json', TDMS_OWNER_FILE,
 ];
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -93,6 +94,45 @@ async function hasCaptureTdms(directory: string): Promise<boolean> {
   return false;
 }
 
+/**
+ * A sibling trace directory is not capture-origin evidence for an entire ancestor. Keep the trace directory's
+ * parent as a station root excluded, and reject routes through traces even when a junction leads back outside.
+ * These are the station guard's existing path-boundary checks, not the collector's pending safe-handle guarantee.
+ */
+async function traceDirectoryBoundary(requested: string, root: string): Promise<void> {
+  const directories = new Set<string>();
+  for (const route of [resolve(requested), root]) {
+    for (let directory = route; ; directory = dirname(directory)) {
+      if (basename(directory).toLowerCase() === NITRACES_DIR.toLowerCase()) {
+        throw new Error('The station root would overlap or traverse NITraces. Choose a separate drsStationRoot.');
+      }
+      directories.add(directory);
+      if (dirname(directory) === directory) break;
+    }
+  }
+  const resolvedRoute = await Promise.all([...directories].map(canonicalDirectory));
+  // The account inbox may itself be a junction whose target is outside either route's ancestors.
+  if (process.platform === 'win32' && process.env.USERPROFILE) directories.add(await canonicalDirectory(process.env.USERPROFILE));
+  for (const directory of directories) {
+    const traces = join(directory, NITRACES_DIR);
+    let entry;
+    try {
+      entry = await lstat(traces);
+    } catch (error) {
+      if (hasCode(error, 'ENOENT')) continue;
+      throw error;
+    }
+    if (relative(directory, root) === '' || captureIdOf(directory) !== basename(directory)
+      || (!entry.isDirectory() && !entry.isSymbolicLink())) {
+      throw new Error('The station root would overlap NITraces or its capture. Choose a separate drsStationRoot.');
+    }
+    const target = await canonicalDirectory(traces);
+    if (resolvedRoute.some((part) => contains(target, part))) {
+      throw new Error('The station root would overlap or traverse NITraces. Choose a separate drsStationRoot.');
+    }
+  }
+}
+
 export async function validateDrsStationRoot(
   value: unknown,
   captureDirectories: readonly string[],
@@ -102,6 +142,7 @@ export async function validateDrsStationRoot(
     throw new Error('Set labviewBenchmarkActor.drsStationRoot to an absolute folder outside the captures.');
   }
   const root = await canonicalDirectory(value.trim());
+  await traceDirectoryBoundary(value.trim(), root);
   for (const directory of captureRoots) {
     if (contains(await canonicalDirectory(directory), root)) {
       throw new Error('The station root would overlap capture storage. Choose a separate drsStationRoot.');

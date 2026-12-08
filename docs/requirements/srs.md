@@ -4862,7 +4862,11 @@ progressively.
   - Preserve legacy manual saves/Linux behavior. Enable the runner only with
     a compatible released DRS pin, and obtain native two-run VMware acceptance.
 - Verification: Partial T-141: planner/manifest validation and Windows
-  interactive lifecycle offsets are implemented. Actual copying, safe handles,
+  interactive lifecycle offsets and station-root inbox/capture boundary controls
+  are implemented. Sibling inboxes do not mark the entire profile as a run;
+  actual capture origins and paths into/through NITraces remain excluded,
+  including canonical targets and junction routes (ADR-0102).
+  Actual copying, safe handles,
   durable reservations/receipts, interruption/reload/ownership tests,
   required-attachment gating and native acceptance remain **unimplemented**;
   see ADR-0102 and the full proposal. This requirement is not Proven.
