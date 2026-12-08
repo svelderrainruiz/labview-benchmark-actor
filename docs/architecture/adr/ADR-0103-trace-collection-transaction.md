@@ -84,9 +84,16 @@ staging and temporary-receipt names arrive in the `open` message.
    `recheck`. Node re-plans; any added, removed or reclassified candidate, or
    a plan that now fails, is `changed` (late rollover part) and nothing is
    published.
-6. `publish` (with the receipt text Node built) → the helper renames staging
-   to `NITraces`, verifies the published copy again, writes the receipt →
-   `published`. Only then does Node return `collected`.
+6. `publish` (with the receipt text Node built) → the helper re-checks that
+   every held source is unchanged, that the inbox listing still equals the one
+   Node approved at `recheck` and that the destination is still as opened
+   (else `changed`; this closes the window between `recheck` and `publish`),
+   renames staging to `NITraces`, verifies the published copy again, repeats
+   the stability check just before the receipt is renamed into place and
+   writes the receipt → `published`. If a late check fails after the rename,
+   the helper withdraws the published folder back to its staging name, so no
+   `NITraces` without a matching receipt is left behind on a refusal. Only
+   then does Node return `collected`.
 
 The ready/commit pause is also the deterministic test point for injecting a
 late split part. Any helper refusal arrives as `error` with a fixed code and a
@@ -95,7 +102,8 @@ ASCII without slashes. Malformed, out-of-order or missing output, an unknown
 code, an early exit or the deadline (10 minutes by default) is `io-error`, and
 the helper is killed. `collectTraces` returns only after the helper process has
 exited (stdin closed, then killed after 5 s if it lingers), so no held handle
-outlives the result. Deviation from the brief: the commit step is split into
+outlives the result; if even the killed helper does not exit within the grace
+period the result is `io-error`, never `collected`. Deviation from the brief: the commit step is split into
 `commit` → `recheck` → `publish` so that the TypeScript planner, not the
 helper, decides whether the re-enumerated set changed.
 
@@ -110,7 +118,11 @@ helper, decides whether the re-enumerated set changed.
   parent (`NtCreateFile` with `RootDirectory`, `FILE_DIRECTORY_FILE`,
   `FILE_OPEN_REPARSE_POINT`; the root via `CreateFileW` with
   `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`). Any reparse
-  point (`FileAttributeTagInfo`) is `unsafe-path`. The handles stay open
+  point (`FileAttributeTagInfo`) is `unsafe-path`. Each component's volume
+  serial and 128-bit file id (`FileIdInfo`) are recorded; if the run chain
+  contains the inbox folder or the inbox chain contains the run folder (e.g.
+  reached through an 8.3 short-name alias that defeats the string check), it
+  is `unsafe-path`. The handles stay open
   without `FILE_SHARE_DELETE`, so no component can be renamed or replaced
   during the transaction.
 - Enumeration uses `GetFileInformationByHandleEx`
@@ -154,7 +166,11 @@ helper, decides whether the re-enumerated set changed.
   is `already-collected` and nothing is written. Any other content, an extra
   file, a non-folder destination or a receipt that does not match is
   `conflict`, left untouched. A destination that is a junction/link is
-  `unsafe-path`. A receipt without `NITraces` is `conflict`.
+  `unsafe-path`. A receipt without `NITraces` is `conflict`. After hashing,
+  the helper re-enumerates the inbox and the destination through the held
+  handles (`hashed`); Node re-plans and refuses a late part as `changed` and
+  a destination that changed since it was opened as `conflict`, so a no-op
+  is never confirmed against a stale listing.
 - Recovery is by verification, never assumption: a retry discards only names
   this collector owns (`.lba-trace-staging-<32 hex>`, plain files only, and
   `.lba-trace-collection-<32 hex>.tmp`), refusing a link or a nested folder.
@@ -199,12 +215,14 @@ The inbox and run folder are explicit parameters; the module never derives
 T-141 adds `test/trace-collect.mjs` (in `npm test`). Host-free cases script a
 fake helper: protocol order and the exact `open`/`plan`/`publish` messages,
 receipt contents, success only after `published`, the result only after the
-helper exited (a lingering helper is killed), no success on exit or a
+helper exited (a lingering helper is killed; one that still does not exit is
+`io-error`), no success on exit or a
 publish refusal, planner refusals abort before a plan, reparse/folder members,
 late parts and stray leftovers at the recheck, every helper refusal code, an
 empty export, malformed/out-of-order/unknown/silent output and the deadline,
 invalid receipts and generations,
-compare-mode no-op/recovery/conflicts, discarding only owned leftovers, Linux
+compare-mode no-op/recovery/conflicts plus a late part or destination change
+after hashing, discarding only owned leftovers, Linux
 and unsafe paths without spawning. Windows-only cases run the real helper on
 synthetic temp trees: the native any-name layout, unsplit XML, a 3+1-part
 case-mixed family with NI-like sizes (200 × 1024 B, overshoots of 7 and 611 B)
@@ -213,8 +231,10 @@ gap, competing sets, leftover `.det`/`.nitrace`/`.csv`, identical (no-op) and
 different (conflict, untouched) destinations, a source held open for writing
 (`busy`), a source whose last-write time changes after its copy (`busy` at
 commit, nothing published, retry collects), a late part written at the
-ready/commit pause (`changed`, nothing
-published, retry collects), junctions as the inbox, an ancestor, a candidate
+ready/commit pause and one written after the recheck, just before `publish`
+(both `changed`, nothing published, retry collects), a run folder reached
+through an 8.3 short alias inside the inbox (`unsafe-path`, skipped when short
+names are disabled), junctions as the inbox, an ancestor, a candidate
 and the destination, a killed helper then retry, and a published folder
 without receipt then retry — with exact names, SHA-256 and an unchanged inbox.
 No real profile inbox or run is touched. Native VMware acceptance remains open.

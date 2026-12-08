@@ -61,6 +61,10 @@ export interface TraceCollectionRequest {
   timeoutMs?: number;
   /** Called after every member is staged and verified, before the final inbox recheck and publication. */
   onReady?: (staged: readonly TraceInboxDigest[]) => void | Promise<void>;
+  /** Called after the recheck approved the inbox, immediately before publication is requested (a test seam). */
+  beforePublish?: () => void | Promise<void>;
+  /** How long to wait for the helper to exit after stdin closes, and again after it is killed (default 5000 ms). */
+  exitGraceMs?: number;
 }
 
 const MESSAGES: Record<TraceCollectionRefusal, string> = {
@@ -210,8 +214,8 @@ class HelperSession {
     }
   }
 
-  /** Resolves once the helper has exited, so none of its handles outlive the collection result. */
-  async close(): Promise<void> {
+  /** Resolves true once the helper has exited, so none of its handles outlive the collection result. */
+  async close(graceMs: number): Promise<boolean> {
     clearTimeout(this.timer);
     if (!this.failure) this.failure = new ProtocolError('The trace collection session is closed.');
     try {
@@ -220,9 +224,9 @@ class HelperSession {
       // Already closed.
     }
     // A helper that does not exit after its stdin closes is not left running.
-    if (await this.exitedWithin(5000)) return;
+    if (await this.exitedWithin(graceMs)) return true;
     this.child.kill();
-    await this.exitedWithin(5000);
+    return this.exitedWithin(graceMs);
   }
 
   private exitedWithin(ms: number): Promise<boolean> {
@@ -273,21 +277,22 @@ function digests(value: unknown): { name: string; bytes: number; sha256: string 
   });
 }
 
+function destinationOf(destination: unknown): Opened['destination'] {
+  if (destination === null) return null;
+  if (!destination || typeof destination !== 'object') throw invalid();
+  const value = destination as Json;
+  if (typeof value.directory !== 'boolean' || typeof value.reparse !== 'boolean' || !Array.isArray(value.members)) throw invalid();
+  const members = listing(value.members).map((entry, index) => {
+    const raw = (value.members as Json[])[index];
+    if (entry.directory || entry.reparse) return entry;
+    const [digest] = digests([{ name: entry.name, bytes: raw.bytes, sha256: raw.sha256 }]);
+    return { ...entry, bytes: digest.bytes, sha256: digest.sha256 };
+  });
+  return { directory: value.directory, reparse: value.reparse, members };
+}
+
 function opened(message: Json): Opened {
-  const destination = message.destination;
-  let parsed: Opened['destination'] = null;
-  if (destination !== null) {
-    if (!destination || typeof destination !== 'object') throw invalid();
-    const value = destination as Json;
-    if (typeof value.directory !== 'boolean' || typeof value.reparse !== 'boolean' || !Array.isArray(value.members)) throw invalid();
-    const members = listing(value.members).map((entry, index) => {
-      const raw = (value.members as Json[])[index];
-      if (entry.directory || entry.reparse) return entry;
-      const [digest] = digests([{ name: entry.name, bytes: raw.bytes, sha256: raw.sha256 }]);
-      return { ...entry, bytes: digest.bytes, sha256: digest.sha256 };
-    });
-    parsed = { directory: value.directory, reparse: value.reparse, members };
-  }
+  const parsed = destinationOf(message.destination);
   if (message.receipt !== null && typeof message.receipt !== 'string') throw invalid();
   return { inbox: listing(message.inbox), run: listing(message.run), destination: parsed, receipt: message.receipt as string | null };
 }
@@ -396,13 +401,22 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
     const child = (request.spawn ?? spawnTraceCollector)(command, args);
     session = new HelperSession(child, request.timeoutMs ?? 10 * 60_000);
     child.stdin.write(`${Buffer.from(TRACE_COLLECT_HELPER_SOURCE, 'utf8').toString('base64')}\n`);
-    return await transact(session, { inbox, run, generation, startedUtc, now, onReady: request.onReady });
+    const result = await transact(session, {
+      inbox, run, generation, startedUtc, now, onReady: request.onReady, beforePublish: request.beforePublish,
+    });
+    const closing = session;
+    session = undefined;
+    // Success is reported only once the helper is confirmed gone, so no held handle outlives the result.
+    if (!(await closing.close(request.exitGraceMs ?? 5000))) {
+      return { status: 'io-error', message: `The trace collection helper did not exit. ${MESSAGES['io-error']}` };
+    }
+    return result;
   } catch (error) {
     if (error instanceof Refusal) return { status: error.code, message: error.message };
     if (error instanceof ProtocolError) return { status: 'io-error', message: `${error.message} ${MESSAGES['io-error']}` };
     throw error;
   } finally {
-    await session?.close();
+    await session?.close(request.exitGraceMs ?? 5000);
   }
 }
 
@@ -413,6 +427,23 @@ interface Transaction {
   startedUtc: string;
   now: () => Date;
   onReady?: TraceCollectionRequest['onReady'];
+  beforePublish?: TraceCollectionRequest['beforePublish'];
+}
+
+/** A re-enumerated inbox must plan to exactly the same plain members; anything else (a late part) is `changed`. */
+function requireSamePlan(plan: readonly TraceInboxMember[], entries: readonly Listed[]): void {
+  let again: TraceInboxMember[];
+  try {
+    again = planTraceInbox(entries.map((entry) => entry.name));
+  } catch {
+    throw new Refusal('changed');
+  }
+  if (again.length !== plan.length || again.some((member, index) => member.name !== plan[index].name)) throw new Refusal('changed');
+  try {
+    requirePlainMembers(again, entries);
+  } catch {
+    throw new Refusal('changed');
+  }
 }
 
 async function transact(session: HelperSession, tx: Transaction): Promise<TraceCollectionResult> {
@@ -448,6 +479,10 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
     let manifest: TraceInboxDigest[];
     try {
       manifest = manifestOf(plan, hashed.members);
+      // The inbox and destination as they stood after hashing: a late part or a changed destination is never accepted.
+      requireSamePlan(plan, listing(hashed.inbox));
+      const current = destinationOf(hashed.destination);
+      if (!current || current.reparse || !current.directory || !sameDestination(current, manifest)) throw new Refusal('conflict');
       if (!sameDestination(state.destination, manifest)) throw new Refusal('conflict');
     } catch (error) {
       await session.abort();
@@ -481,18 +516,11 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
   session.send({ op: 'commit' });
   const recheck = await session.expect('recheck');
   try {
-    const entries = listing(recheck.inbox);
-    let again: TraceInboxMember[];
-    try {
-      again = planTraceInbox(entries.map((entry) => entry.name));
-    } catch {
-      throw new Refusal('changed');
-    }
-    if (again.length !== plan.length || again.some((member, index) => member.name !== plan[index].name)) throw new Refusal('changed');
-    requirePlainMembers(again, entries);
+    requireSamePlan(plan, listing(recheck.inbox));
+    await tx.beforePublish?.();
   } catch (error) {
     await session.abort();
-    throw error instanceof Refusal && error.code === 'unsafe-path' ? new Refusal('changed') : error;
+    throw error;
   }
   const collected = receipt(manifest, false);
   session.send({ op: 'publish', receipt: `${JSON.stringify(collected, null, 2)}\n` });

@@ -63,7 +63,7 @@ namespace LbaTraceCollect
         const int STATUS_NOT_A_DIRECTORY = unchecked((int)0xC0000103);
         const int STATUS_STOPPED_ON_SYMLINK = unchecked((int)0x8000002D);
         const int ERROR_NO_MORE_FILES = 18;
-        const int FileBasicInfo = 0, FileAttributeTagInfo = 9, FileStandardInfo = 1, FileDispositionInfo = 4, FileRenameInformation = 10;
+        const int FileBasicInfo = 0, FileIdInfo = 18, FileAttributeTagInfo = 9, FileStandardInfo = 1, FileDispositionInfo = 4, FileRenameInformation = 10;
         const int FileFullDirectoryInfo = 14, FileFullDirectoryRestartInfo = 15;
         const long ReceiptLimit = 1048576;
 
@@ -97,6 +97,9 @@ namespace LbaTraceCollect
             public uint FileAttributes;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct FILE_ID_INFO { public ulong VolumeSerialNumber; public ulong FileIdLow; public ulong FileIdHigh; }
+
         [DllImport("ntdll.dll")]
         static extern int NtCreateFile(out IntPtr handle, uint access, ref OBJECT_ATTRIBUTES attributes,
             out IO_STATUS_BLOCK status, IntPtr allocationSize, uint fileAttributes, uint share, uint disposition,
@@ -112,6 +115,8 @@ namespace LbaTraceCollect
         static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FILE_STANDARD_INFO info, uint size);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FILE_BASIC_INFO info, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FILE_ID_INFO info, uint size);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, IntPtr buffer, uint size);
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -137,6 +142,11 @@ namespace LbaTraceCollect
         static SafeFileHandle inbox, run, staging;
         static string stagingName;
         static bool published;
+        static string destinationName;
+        static string approvedInbox;
+        static string approvedDestination;
+        static readonly List<SafeFileHandle> sources = new List<SafeFileHandle>();
+        static readonly List<string> snapshots = new List<string>();
 
         public static int Run()
         {
@@ -171,12 +181,17 @@ namespace LbaTraceCollect
         static void Execute()
         {
             Dictionary<string, object> open = Expect("open");
-            string destinationName = SafeName(Text(open, "destination"));
             string receiptName = SafeName(Text(open, "receipt"));
             stagingName = SafeName(Text(open, "staging"));
             string receiptTemp = SafeName(Text(open, "receiptTemp"));
-            inbox = OpenChain(Text(open, "inbox"), DIRECTORY_READ, "missing");
-            run = OpenChain(Text(open, "run"), DIRECTORY_WRITE, "io-error");
+            List<string> inboxChain = new List<string>();
+            List<string> runChain = new List<string>();
+            inbox = OpenChain(Text(open, "inbox"), DIRECTORY_READ, "missing", inboxChain);
+            run = OpenChain(Text(open, "run"), DIRECTORY_WRITE, "io-error", runChain);
+            // The TypeScript path check cannot see aliases such as 8.3 short names; held identities can.
+            if (runChain.Contains(inboxChain[inboxChain.Count - 1]) || inboxChain.Contains(runChain[runChain.Count - 1]))
+                throw new HelperFailure("unsafe-path", "The run folder and the trace inbox must be separate folders.");
+            destinationName = SafeName(Text(open, "destination"));
 
             Dictionary<string, object> opened = new Dictionary<string, object>();
             opened["inbox"] = Listing(Enumerate(inbox));
@@ -190,9 +205,7 @@ namespace LbaTraceCollect
             foreach (string name in Names(plan, "discard")) Discard(SafeName(name));
             List<string> members = new List<string>();
             foreach (string name in Names(plan, "members")) members.Add(SafeName(name));
-            List<SafeFileHandle> sources = new List<SafeFileHandle>();
             foreach (string name in members) sources.Add(OpenSource(name));
-            List<string> snapshots = new List<string>();
             foreach (SafeFileHandle source in sources) snapshots.Add(Snapshot(source));
 
             if (Text(plan, "mode") == "compare")
@@ -203,7 +216,13 @@ namespace LbaTraceCollect
                     hashed.Add(Copy(members[index], sources[index], null));
                     RequireUnchanged(sources[index], snapshots[index]);
                 }
-                Emit("hashed", With("members", Members(hashed)));
+                // The inbox and destination after hashing: Node re-plans and re-verifies them before either success.
+                Dictionary<string, object> hashedBody = With("members", Members(hashed));
+                hashedBody["inbox"] = Listing(Enumerate(inbox));
+                hashedBody["destination"] = DescribeDestination(destinationName);
+                approvedInbox = json.Serialize(hashedBody["inbox"]);
+                approvedDestination = json.Serialize(hashedBody["destination"]);
+                Emit("hashed", hashedBody);
                 Dictionary<string, object> next = Expect("receipt", "abort");
                 if (Text(next, "op") == "abort") { Emit("aborted", null); return; }
                 WriteReceipt(receiptTemp, receiptName, Text(next, "receipt"));
@@ -233,19 +252,50 @@ namespace LbaTraceCollect
             for (int index = 0; index < members.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
             Dictionary<string, object> recheck = new Dictionary<string, object>();
             recheck["inbox"] = Listing(Enumerate(inbox));
+            approvedInbox = json.Serialize(recheck["inbox"]);
             Emit("recheck", recheck);
 
             Dictionary<string, object> publish = Expect("publish", "abort");
             if (Text(publish, "op") == "abort") { DiscardOwnStaging(); Emit("aborted", null); return; }
             string receipt = Text(publish, "receipt");
+            // Held handles cannot stop a new split part appearing, so the inbox Node approved is checked again just
+            // before publication and again just before the receipt (the success marker) is committed.
+            RequireStable();
             int status = Rename(staging, run, destinationName);
             if (status == STATUS_OBJECT_NAME_COLLISION)
                 throw new HelperFailure("conflict", "The run's trace folder appeared during collection; it was left untouched.");
             if (status < 0) throw new HelperFailure("io-error", "The staged traces could not be published (status 0x" + status.ToString("X8") + ").");
             published = true;
-            Verify(staging, copied, true);
-            WriteReceipt(receiptTemp, receiptName, receipt);
+            try
+            {
+                Verify(staging, copied, true);
+                WriteReceipt(receiptTemp, receiptName, receipt);
+            }
+            catch (HelperFailure failure)
+            {
+                if (failure.Code == "changed" || failure.Code == "busy") Withdraw();
+                throw;
+            }
             Emit("published", null);
+        }
+
+        static void RequireStable()
+        {
+            for (int index = 0; index < sources.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
+            if (json.Serialize(Listing(Enumerate(inbox))) != approvedInbox)
+                throw new HelperFailure("changed", "The trace inbox changed during collection.");
+            if (approvedDestination != null && json.Serialize(DescribeDestination(destinationName)) != approvedDestination)
+                throw new HelperFailure("changed", "The run's trace folder changed during collection.");
+        }
+
+        // The inbox changed after publication but before the receipt: the published folder is renamed back to owned
+        // staging (never replacing anything) so the caller's discard removes it and no incomplete set stays published.
+        static void Withdraw()
+        {
+            int status = Rename(staging, run, stagingName);
+            if (status < 0)
+                throw new HelperFailure("io-error", "The inbox changed after publication and the published traces could not be withdrawn; no receipt was written.");
+            published = false;
         }
 
         static Dictionary<string, object> Expect(params string[] ops)
@@ -385,7 +435,7 @@ namespace LbaTraceCollect
 
         // Every component is opened by handle relative to its parent, refusing reparse points, and stays open without
         // FILE_SHARE_DELETE so nothing on the path can be renamed or replaced during the transaction.
-        static SafeFileHandle OpenChain(string path, uint access, string missingCode)
+        static SafeFileHandle OpenChain(string path, uint access, string missingCode, List<string> identities)
         {
             char drive = path.Length < 4 ? ' ' : char.ToUpperInvariant(path[0]);
             if (drive < 'A' || drive > 'Z' || path.Substring(1, 2) != ":\\")
@@ -421,9 +471,20 @@ namespace LbaTraceCollect
                 }
                 Hold(next);
                 RequireDirectory(next);
+                identities.Add(Identity(next));
                 current = next;
             }
             return current;
+        }
+
+        // Volume serial plus the 128-bit file id: the same folder reached through another spelling (an 8.3 short
+        // name, for example) has the same identity.
+        static string Identity(SafeFileHandle handle)
+        {
+            FILE_ID_INFO info;
+            if (!GetFileInformationByHandleEx(handle, FileIdInfo, out info, (uint)Marshal.SizeOf(typeof(FILE_ID_INFO))))
+                throw new HelperFailure("io-error", "A collection folder identity could not be read.");
+            return info.VolumeSerialNumber.ToString("x16") + ":" + info.FileIdHigh.ToString("x16") + info.FileIdLow.ToString("x16");
         }
 
         static List<Entry> Enumerate(SafeFileHandle directory)
@@ -743,6 +804,7 @@ namespace LbaTraceCollect
                     uint written;
                     if (!WriteFile(handle, bytes, (uint)bytes.Length, out written, IntPtr.Zero) || written != bytes.Length || !FlushFileBuffers(handle))
                         throw new HelperFailure("io-error", "The collection receipt could not be written.");
+                    RequireStable();
                     int status = Rename(handle, run, name);
                     if (status == STATUS_OBJECT_NAME_COLLISION)
                         throw new HelperFailure("conflict", "A collection receipt appeared during collection; it was left untouched.");

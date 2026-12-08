@@ -1,6 +1,7 @@
 // T-141 (ADR-0103): the post-Stop trace collection transaction. Host-free cases script a fake helper; the Windows cases
 // run the real Windows PowerShell helper on synthetic temp trees only and skip elsewhere.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
@@ -8,7 +9,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 
@@ -213,7 +214,7 @@ test('host-free: existing destinations are verified no-ops or conflicts, and own
     members: [{ name: DETT, kind: 'dett', sequence: 0, ...readyMembers[0] }, { name: 'Capture.xml', kind: 'iotrace', sequence: 0, ...readyMembers[1] }] };
   const compare = (state, steps = {}) => scripted({
     open: (_m, out) => out.emit(opened(state)),
-    plan: (message, out) => out.emit({ event: 'hashed', members: readyMembers }),
+    plan: (message, out) => out.emit({ event: 'hashed', members: readyMembers, inbox: opened(state).inbox, destination: opened(state).destination }),
     receipt: (_m, out) => out.emit({ event: 'done' }),
     ...steps,
   });
@@ -243,6 +244,17 @@ test('host-free: existing destinations are verified no-ops or conflicts, and own
     assert.equal((await fake(helper)).status, 'conflict', JSON.stringify(state).slice(0, 120));
     assert.equal(helper.sent.at(-1).op, 'abort');
   }
+  const hashedLate = compare({ destination: destination(readyMembers) }, {
+    plan: (_m, out) => out.emit({ event: 'hashed', members: readyMembers, inbox: [...opened().inbox, entry('Capture.000001.xml')],
+      destination: destination(readyMembers) }),
+  });
+  assert.equal((await fake(hashedLate)).status, 'changed', 'a late part after hashing is never accepted as already collected');
+  assert.equal(hashedLate.sent.at(-1).op, 'abort');
+  const hashedDestination = compare({ destination: destination(readyMembers) }, {
+    plan: (_m, out) => out.emit({ event: 'hashed', members: readyMembers, inbox: opened().inbox,
+      destination: destination([...readyMembers, digest('extra.txt', 'x')]) }),
+  });
+  assert.equal((await fake(hashedDestination)).status, 'conflict', 'a destination file added after opening is verified too');
   const orphanReceipt = scripted({ open: (_m, out) => out.emit(opened({ receipt: JSON.stringify(previous) })) });
   assert.equal((await fake(orphanReceipt)).status, 'conflict');
   assert.deepEqual(orphanReceipt.sent.map((message) => message.op), ['open', 'abort']);
@@ -271,7 +283,8 @@ test('host-free: malformed responses, invalid receipts, a stuck helper and bad a
   }
   const folderMember = scripted({
     open: (_m, out) => out.emit(destination({ members: [entry(DETT, { directory: true }), entry('Capture.xml', readyMembers[1])] })),
-    plan: (_m, out) => out.emit({ event: 'hashed', members: readyMembers }),
+    plan: (_m, out) => out.emit({ event: 'hashed', members: readyMembers, inbox: opened().inbox,
+      destination: { directory: true, reparse: false, members: [entry(DETT, { directory: true }), entry('Capture.xml', readyMembers[1])] } }),
   });
   assert.equal((await fake(folderMember)).status, 'conflict');
   const abortLost = scripted({ open: (_m, out) => out.emit(opened({ inbox: [] })), abort: (_m, out) => out.end() });
@@ -286,8 +299,14 @@ test('host-free: malformed responses, invalid receipts, a stuck helper and bad a
   }
   const stuck = scripted();
   stuck.process.stdin.removeAllListeners('finish');
-  assert.equal((await fake(stuck)).status, 'collected');
+  assert.equal((await fake(stuck, { exitGraceMs: 20 })).status, 'collected');
   assert.equal(stuck.process.killed, true, 'a helper that ignores the closed stdin is killed before the result returns');
+  const unkillable = scripted();
+  unkillable.process.stdin.removeAllListeners('finish');
+  unkillable.process.kill = () => { unkillable.process.killed = true; };
+  const lingering = await fake(unkillable, { exitGraceMs: 20 });
+  assert.equal(lingering.status, 'io-error', 'success is withheld while the helper may still hold handles');
+  assert.match(lingering.message, /did not exit/);
 });
 
 test('host-free: Linux and unsafe paths return before any helper starts', async () => {
@@ -486,6 +505,47 @@ test('windows: a late rollover part at the ready/commit pause is changed and not
     fixture.cleanup();
   }
   ran.push('late rollover at ready/commit');
+});
+
+test('windows: a part appearing after the recheck is caught before publication and nothing is published', native, async () => {
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>', 'Capture.000001.xml': '<b/>' });
+  try {
+    const result = await collect(fixture, {
+      beforePublish: () => writeFileSync(join(fixture.inbox, 'Capture.000002.xml'), '<late/>'),
+    });
+    assert.equal(result.status, 'changed', result.message);
+    assert.deepEqual(listing(fixture.run), [], 'staging removed, no NITraces, no receipt');
+    const retry = await collect(fixture);
+    assert.equal(retry.status, 'collected');
+    assert.equal(retry.receipt.members.length, 4);
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('late part after recheck');
+});
+
+test('windows: a run folder reached through an 8.3 alias of the inbox is unsafe-path', native, async (t) => {
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
+  try {
+    const short = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:LBA_SHORT_PROBE).ShortPath'],
+      { encoding: 'utf8', env: { ...process.env, LBA_SHORT_PROBE: fixture.root } }).trim();
+    if (!short || short.toLowerCase() === fixture.root.toLowerCase()) {
+      t.skip('8.3 short names are disabled on this volume');
+      return;
+    }
+    const before = inboxDigest(fixture);
+    const nested = join(fixture.inbox, 'run-00000000-0000-4000-8000-000000000001');
+    mkdirSync(nested);
+    const result = await collectTraces({ inbox: fixture.inbox, runFolder: join(short, 'NITraces', basename(nested)), timeoutMs: 120_000 });
+    assert.equal(result.status, 'unsafe-path', result.message);
+    assert.deepEqual(readdirSync(nested), [], 'nothing was created inside the inbox');
+    rmSync(nested, { recursive: true });
+    assert.deepEqual(inboxDigest(fixture), before);
+    ran.push('8.3 alias nesting');
+  } finally {
+    fixture.cleanup();
+  }
 });
 
 test('windows: junctions in the inbox path, as a candidate or as the destination are unsafe-path', native, async () => {
