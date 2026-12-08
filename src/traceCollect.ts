@@ -45,14 +45,19 @@ export type TraceCollectionResult =
     status: TraceCollectionRefusal;
     message: string;
     /**
-     * Present only when the helper could not be confirmed to have exited (then `status` is `io-error`): it may still
-     * hold the sources, staging or the published folder, so the caller must not retry until it has gone.
+     * Present only with `io-error`. `unconfirmed`: a helper process was created and could not be confirmed to have
+     * exited; it may still hold the sources, staging or the published folder, so the caller must not retry until it
+     * has gone. `not-started`: the helper process could not be created at all, so nothing was opened or changed.
      */
-    cleanup?: 'unconfirmed';
+    cleanup?: 'unconfirmed' | 'not-started';
+    /** With `cleanup: 'unconfirmed'` after an unexpected exception (for example from `onReady`): that original error. */
+    cause?: unknown;
   };
 
 /** The subset of a child process the protocol needs; tests replace it with a scripted fake. */
 export interface TraceCollectorProcess {
+  /** Undefined when the process could not be created (Node then emits `error` from `spawn`, and never `exit`). */
+  readonly pid?: number;
   stdin: NodeJS.WritableStream;
   stdout: NodeJS.ReadableStream;
   stderr: NodeJS.ReadableStream;
@@ -60,6 +65,12 @@ export interface TraceCollectorProcess {
   on(event: 'error', listener: (error: Error) => void): unknown;
   once(event: 'error', listener: (error: Error) => void): unknown;
   once(event: 'exit', listener: () => void): unknown;
+}
+
+/** Node's failed-spawn path: no process exists (no PID) and the error comes from `spawn`, never from a later kill. */
+function launchFailed(child: TraceCollectorProcess, error: unknown): boolean {
+  const syscall = (error as { syscall?: unknown } | null)?.syscall;
+  return child.pid === undefined && typeof syscall === 'string' && syscall.startsWith('spawn');
 }
 
 export type TraceCollectorSpawn = (command: string, args: readonly string[]) => TraceCollectorProcess;
@@ -146,12 +157,16 @@ class HelperSession {
   private waiter?: { resolve: (value: Json) => void; reject: (error: Error) => void };
   private failure?: Error;
   private readonly timer: NodeJS.Timeout;
-  private readonly exited: Promise<void>;
+  private readonly ended: Promise<'exited' | 'not-started'>;
 
   constructor(private readonly child: TraceCollectorProcess, timeoutMs: number) {
-    this.exited = new Promise((resolve) => {
-      // Only a real exit counts: an 'error' can be a failed kill while the helper still holds handles.
-      child.once('exit', () => resolve());
+    this.ended = new Promise((resolve) => {
+      // Only a real exit counts: an 'error' can be a failed kill while the helper still holds handles. A failed spawn
+      // is different: no process was created, so there is nothing to wait for (Node never emits 'exit' for it).
+      child.once('exit', () => resolve('exited'));
+      child.on('error', (error) => {
+        if (launchFailed(child, error)) resolve('not-started');
+      });
     });
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => this.receive(chunk));
@@ -240,8 +255,11 @@ class HelperSession {
     }
   }
 
-  /** Resolves true once the helper has exited, so none of its handles outlive the collection result. */
-  async close(graceMs: number): Promise<boolean> {
+  /**
+   * Resolves `exited` once the helper has exited, so none of its handles outlive the collection result; `not-started`
+   * when its process was never created; `unconfirmed` when it did not exit after stdin closed and a kill.
+   */
+  async close(graceMs: number): Promise<'exited' | 'not-started' | 'unconfirmed'> {
     clearTimeout(this.timer);
     if (!this.failure) this.failure = new ProtocolError('The trace collection session is closed.');
     try {
@@ -250,17 +268,18 @@ class HelperSession {
       // Already closed.
     }
     // A helper that does not exit after its stdin closes is not left running.
-    if (await this.exitedWithin(graceMs)) return true;
+    const closed = await this.endedWithin(graceMs);
+    if (closed) return closed;
     this.child.kill();
-    return this.exitedWithin(graceMs);
+    return (await this.endedWithin(graceMs)) ?? 'unconfirmed';
   }
 
-  private exitedWithin(ms: number): Promise<boolean> {
+  private endedWithin(ms: number): Promise<'exited' | 'not-started' | undefined> {
     let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), ms);
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), ms);
     });
-    return Promise.race([this.exited.then(() => true), late]).finally(() => clearTimeout(timer));
+    return Promise.race([this.ended, late]).finally(() => clearTimeout(timer));
   }
 }
 
@@ -416,7 +435,8 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
   if (platform !== 'win32') return { status: 'unsupported-platform', message: MESSAGES['unsupported-platform'] };
   const graceMs = request.exitGraceMs ?? 5000;
   let session: HelperSession | undefined;
-  let result: TraceCollectionResult;
+  let result: TraceCollectionResult | undefined;
+  let unexpected: { error: unknown } | undefined;
   try {
     const inbox = localPath(request.inbox);
     const run = localPath(request.runFolder);
@@ -440,21 +460,32 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
     } else if (error instanceof ProtocolError) {
       result = { status: 'io-error', message: `${error.message} ${MESSAGES['io-error']}` };
     } else {
-      await session?.close(graceMs);
-      throw error;
+      unexpected = { error };
     }
   }
   // No result is returned while the helper may still hold handles: success would outlive them, and a refusal tells the
-  // caller a retry is safe. If the helper cannot be confirmed gone, the result is io-error with unconfirmed cleanup.
-  if (session && !(await session.close(graceMs))) {
-    const after = 'receipt' in result ? '' : ` after refusing (${result.status})`;
+  // caller a retry is safe. If the helper cannot be confirmed gone, the result is io-error with unconfirmed cleanup,
+  // also when an unexpected error (for example from a callback) ended the collection; that error is kept as `cause`.
+  const ended = session ? await session.close(graceMs) : 'exited';
+  if (ended === 'unconfirmed') {
+    const after = unexpected ? ' after an unexpected error' : result && !('receipt' in result) ? ` after refusing (${result.status})` : '';
     return {
       status: 'io-error',
       cleanup: 'unconfirmed',
       message: `The trace collection helper did not exit${after}; it may still hold the traces or its staging, so do not retry until it has exited. ${MESSAGES['io-error']}`,
+      ...(unexpected ? { cause: unexpected.error } : {}),
     };
   }
-  return result;
+  if (unexpected) throw unexpected.error;
+  if (ended === 'not-started') {
+    // No process was created, so nothing holds the traces and nothing was opened, copied or published.
+    return {
+      status: 'io-error',
+      cleanup: 'not-started',
+      message: `The trace collection helper (Windows PowerShell) could not be started; nothing was opened or changed. ${MESSAGES['io-error']}`,
+    };
+  }
+  return result!;
 }
 
 interface Transaction {
@@ -581,6 +612,18 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
     throw error;
   }
   session.send({ op: 'publish', receipt: collectedText });
+  // The helper has published and re-hashed the copy, and holds every member read-shared only until the receipt is
+  // committed: the receipt is sealed only if those held bytes are the staged manifest.
+  const verified = await session.expect('verified');
+  try {
+    if (!sameTraceInboxManifest(manifestOf(plan, verified.members), manifest)) {
+      throw new ProtocolError('The trace collection helper published a copy that does not match the staged traces.');
+    }
+  } catch (error) {
+    await session.abort();
+    throw error;
+  }
+  session.send({ op: 'seal' });
   await session.expect('published');
   return { status: 'collected', receipt: collected };
 }

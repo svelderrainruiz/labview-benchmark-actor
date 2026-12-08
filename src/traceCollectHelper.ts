@@ -151,6 +151,7 @@ namespace LbaTraceCollect
         static List<Entry> publishedEntries;
         static readonly List<SafeFileHandle> sources = new List<SafeFileHandle>();
         static readonly List<string> snapshots = new List<string>();
+        static readonly List<SafeFileHandle> verifiedMembers = new List<SafeFileHandle>();
 
         public static int Run()
         {
@@ -176,6 +177,7 @@ namespace LbaTraceCollect
             }
             finally
             {
+                ReleaseVerified();
                 if (staging != null) staging.Dispose();
                 for (int index = held.Count - 1; index >= 0; index -= 1) held[index].Dispose();
             }
@@ -265,7 +267,8 @@ namespace LbaTraceCollect
                     copied.Add(digest);
                 }
             }
-            Verify(staging, copied, false);
+            List<Digest> restaged;
+            Verify(staging, copied, false, out restaged);
             Emit("ready", With("members", Members(copied)));
 
             Dictionary<string, object> commit = Expect("commit", "abort");
@@ -290,15 +293,42 @@ namespace LbaTraceCollect
             published = true;
             try
             {
-                publishedEntries = Verify(staging, copied, true);
+                List<Digest> verified;
+                publishedEntries = Verify(staging, copied, true, out verified);
+                // Every published member is now held read-shared only, so no writer, rename or delete can change the
+                // verified bytes until the receipt that records them is committed.
+                Emit("verified", With("members", Members(verified)));
+                Dictionary<string, object> seal = Expect("seal", "abort");
+                if (Text(seal, "op") == "abort")
+                {
+                    // The collector did not accept the verified copy: it is withdrawn and discarded like a changed inbox,
+                    // so no folder stays published without its receipt.
+                    ReleaseVerified();
+                    Withdraw();
+                    DiscardOwnStaging();
+                    Emit("aborted", null);
+                    return;
+                }
                 WriteReceipt(receiptTemp, receiptName, receipt);
             }
             catch (HelperFailure failure)
             {
-                if (failure.Code == "changed" || failure.Code == "busy") Withdraw();
+                // The withdrawal renames the folder, which Windows refuses while a file in it is open.
+                ReleaseVerified();
+                if (failure.Code == "changed" || failure.Code == "busy" || failure.Code == "closed") Withdraw();
                 throw;
             }
+            finally
+            {
+                ReleaseVerified();
+            }
             Emit("published", null);
+        }
+
+        static void ReleaseVerified()
+        {
+            for (int index = verifiedMembers.Count - 1; index >= 0; index -= 1) verifiedMembers[index].Dispose();
+            verifiedMembers.Clear();
         }
 
         static void RequireStable()
@@ -677,27 +707,41 @@ namespace LbaTraceCollect
         }
 
         // Returns the membership listed after hashing. A published folder whose membership differs (another file added
-        // while it was verified) is a conflict and left in place; a staging folder that changes is an io-error.
-        static List<Entry> Verify(SafeFileHandle directory, List<Digest> expected, bool publishedCopy)
+        // while it was verified) is a conflict and left in place; a staging folder that changes is an io-error. Published
+        // members stay open read-shared only (verifiedMembers) until the receipt is committed, so the digests returned
+        // in hashedDigests are the bytes the receipt records.
+        static List<Entry> Verify(SafeFileHandle directory, List<Digest> expected, bool publishedCopy, out List<Digest> hashedDigests)
         {
             string membershipCode = publishedCopy ? "conflict" : "io-error";
             string membershipText = publishedCopy ? "The published trace folder holds unexpected files; it was left in place."
                 : "The staged trace folder holds unexpected files.";
+            hashedDigests = new List<Digest>();
             List<Entry> entries = Enumerate(directory);
             if (entries.Count != expected.Count) throw new HelperFailure(membershipCode, membershipText);
             foreach (Digest digest in expected)
             {
                 bool listed = false;
                 foreach (Entry entry in entries) if (entry.Name == digest.Name && !entry.Directory && !entry.Reparse) listed = true;
-                int status;
+                int status = 0;
                 SafeFileHandle handle = listed ? NtOpen(directory, digest.Name, FILE_READ, FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY, out status) : null;
+                // Another program has a published file open (to write it, or through a hard link from elsewhere): its
+                // bytes cannot be held stable, and the folder cannot be withdrawn under it. Like a foreign addition it
+                // is someone else's change: conflict, left in place without a receipt.
+                if (handle == null && publishedCopy && status == STATUS_SHARING_VIOLATION)
+                    throw new HelperFailure("conflict", "A published trace is open in another program; the published folder was left in place.");
                 if (handle == null) throw new HelperFailure("io-error", publishedCopy ? "A published trace is missing." : "A staged trace is missing.");
-                using (handle)
+                if (publishedCopy) verifiedMembers.Add(handle);
+                try
                 {
                     RequireRegularFile(handle);
                     Digest actual = Copy(digest.Name, handle, null);
                     if (actual.Bytes != digest.Bytes || actual.Sha256 != digest.Sha256)
                         throw new HelperFailure("io-error", publishedCopy ? "A published trace does not match its source." : "A staged trace does not match its source.");
+                    hashedDigests.Add(actual);
+                }
+                finally
+                {
+                    if (!publishedCopy) handle.Dispose();
                 }
             }
             // Listed again after hashing, as DescribeDestination does: a file added during the hashes is not missed.

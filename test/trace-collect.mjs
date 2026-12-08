@@ -2,10 +2,11 @@
 // run the real Windows PowerShell helper on synthetic temp trees only and skip elsewhere.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
-  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync,
+  closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync,
+  writeFileSync, writeSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -79,7 +80,8 @@ function scripted(steps = {}) {
     if (message.op === 'open') out.emit(opened());
     else if (message.op === 'plan') out.emit({ event: 'ready', members: readyMembers });
     else if (message.op === 'commit') out.emit({ event: 'recheck', inbox: opened().inbox });
-    else if (message.op === 'publish') out.emit({ event: 'published' });
+    else if (message.op === 'publish') out.emit({ event: 'verified', members: readyMembers });
+    else if (message.op === 'seal') out.emit({ event: 'published' });
     else if (message.op === 'confirm') out.emit({ event: 'confirmed' });
     else if (message.op === 'abort') out.emit({ event: 'aborted' });
     return undefined;
@@ -97,14 +99,15 @@ test('host-free: the protocol stages, rechecks and publishes, and reports succes
   const result = await fake(helper, { onReady: (members) => { staged = members; } });
   assert.equal(result.status, 'collected');
   assert.equal(helper.source(), TRACE_COLLECT_HELPER_SOURCE);
-  assert.deepEqual(helper.sent.map((message) => message.op), ['open', 'plan', 'commit', 'publish']);
-  const [open, plan, , publish] = helper.sent;
+  assert.deepEqual(helper.sent.map((message) => message.op), ['open', 'plan', 'commit', 'publish', 'seal']);
+  const [open, plan, , publish, seal] = helper.sent;
   assert.deepEqual(open, {
     op: 'open', inbox: 'C:\\Users\\synthetic\\NITraces', run: 'D:\\runs\\run-1', destination: 'NITraces',
     receipt: 'trace-collection.json', staging: `.lba-trace-staging-${GEN}`, receiptTemp: `.lba-trace-collection-${GEN}.tmp`,
     candidates: ['.txt', '.xml', '.det', '.nitrace', '.csv'],
   });
   assert.deepEqual(plan, { op: 'plan', mode: 'stage', members: [DETT, 'Capture.xml'], discard: [] });
+  assert.deepEqual(seal, { op: 'seal' });
   assert.deepEqual(staged.map((member) => member.name), [DETT, 'Capture.xml']);
   const receipt = JSON.parse(publish.receipt);
   assert.deepEqual(receipt, result.receipt);
@@ -136,6 +139,12 @@ test('host-free: the result is returned only after the helper has exited and rel
 test('host-free: no success without the publish confirmation', async () => {
   const exited = await fake(scripted({ publish: (_message, out) => out.end() }));
   assert.equal(exited.status, 'io-error');
+  const unsealed = await fake(scripted({ seal: (_message, out) => out.end() }));
+  assert.equal(unsealed.status, 'io-error', 'the helper exited before the receipt was committed');
+  const other = scripted({ publish: (_message, out) => out.emit({ event: 'verified', members: [readyMembers[0], digest('Capture.xml', '<other/>')] }) });
+  const mismatch = await fake(other);
+  assert.equal(mismatch.status, 'io-error', 'held bytes that are not the staged manifest are never sealed');
+  assert.deepEqual(other.sent.map((message) => message.op), ['open', 'plan', 'commit', 'publish', 'abort']);
   const refused = await fake(scripted({
     publish: (_message, out) => out.emit({ event: 'error', code: 'conflict', message: 'The run trace folder appeared during collection.' }),
   }));
@@ -368,6 +377,37 @@ test('host-free: a refusal while the helper has not exited is io-error with unco
   assert.equal(exits.cleanup, undefined);
 });
 
+test('host-free: an exception from a callback is kept, but is io-error with unconfirmed cleanup while the helper has not exited', async () => {
+  const boom = new Error('Synthetic onReady failure.');
+  const onReady = () => { throw boom; };
+  const exits = scripted();
+  await assert.rejects(fake(exits, { onReady, exitGraceMs: 20 }), (error) => error === boom, 'an exited helper leaves the error as it was');
+  assert.deepEqual(exits.sent.map((message) => message.op), ['open', 'plan', 'abort']);
+  const unkillable = scripted();
+  unkillable.process.stdin.removeAllListeners('finish');
+  unkillable.process.kill = () => { unkillable.process.killed = true; };
+  const lingering = await fake(unkillable, { onReady, exitGraceMs: 20 });
+  assert.equal(lingering.status, 'io-error', 'the caller learns the helper may still hold the traces');
+  assert.equal(lingering.cleanup, 'unconfirmed');
+  assert.equal(lingering.cause, boom, 'the original failure is preserved');
+  assert.match(lingering.message, /did not exit after an unexpected error/);
+  assert.equal(unkillable.process.killed, true);
+});
+
+test('host-free: a helper that could not be started is io-error with not-started cleanup and no wait for an exit', async () => {
+  // Node's real failed-spawn path: no PID, an ENOENT error from spawn, 'close' but never 'exit'.
+  const absent = join(tmpdir(), `lba-missing-helper-${randomBytes(8).toString('hex')}`, 'powershell.exe');
+  let child;
+  const started = Date.now();
+  const result = await fake({ spawn: (_command, args) => (child = spawnTraceCollector(absent, args)) }, { exitGraceMs: 2000 });
+  assert.equal(child.pid, undefined, 'no process was created');
+  assert.equal(result.status, 'io-error');
+  assert.equal(result.cleanup, 'not-started');
+  assert.match(result.message, /could not be started/);
+  assert.doesNotMatch(result.message, /do not retry|has exited|did not exit/, 'no advice to wait for an exit that cannot occur');
+  assert.ok(Date.now() - started < 2000, 'no grace period or kill for a process that never existed');
+});
+
 test('host-free: a receipt whose timestamps are not real canonical UTC instants is a conflict, never already-collected', async () => {
   for (const field of ['publishedUtc', 'startedUtc']) {
     for (const value of ['2026-02-30T16:01:00.000Z', '2026-12-08T24:00:00.000Z', '2026-13-01T00:00:00.000Z', '2026-12-08T23:59:60.000Z']) {
@@ -393,8 +433,7 @@ test('host-free: publishedUtc is read when publication is requested, after the r
   assert.equal(result.status, 'collected');
   assert.equal(result.receipt.startedUtc, '2026-12-08T17:00:00.000Z');
   assert.equal(result.receipt.publishedUtc, '2026-12-08T17:01:01.000Z', 'not the time the copy was staged');
-  const publish = helper.sent.at(-1);
-  assert.equal(publish.op, 'publish');
+  const publish = helper.sent.find((message) => message.op === 'publish');
   assert.deepEqual(JSON.parse(publish.receipt), result.receipt);
 });
 
@@ -1009,6 +1048,106 @@ test('windows: an unrelated inbox file added mid-transaction is ignored, while a
     competing.fixture.cleanup();
   }
   ran.push('unrelated inbox file ignored', 'competing export before recovered receipt');
+});
+
+test('windows: a published trace cannot be rewritten between its verification and the receipt commit', native, async () => {
+  const inbox = { [DETT]: 'synthetic dett', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  const published = join(fixture.run, 'NITraces');
+  const target = join(published, 'Capture.xml');
+  const attempts = {};
+  // The rewrite keeps the name and the length: only the bytes the receipt records would differ.
+  const sealing = beforeOp(/"op":"seal"/, () => {
+    const attempt = (name, action) => {
+      try {
+        action();
+        attempts[name] = 'done';
+      } catch (error) {
+        attempts[name] = error.code;
+      }
+    };
+    attempt('rewrite', () => {
+      const fd = openSync(target, 'r+');
+      try {
+        writeSync(fd, Buffer.from('<b/>'), 0, 4, 0);
+      } finally {
+        closeSync(fd);
+      }
+    });
+    attempt('rename', () => {
+      renameSync(target, `${target}.moved`);
+      renameSync(`${target}.moved`, target);
+    });
+  });
+  try {
+    const result = await collect(fixture, { spawn: sealing.spawn });
+    assert.ok(sealing.fired(), 'the writer ran after verification and before the receipt commit');
+    assert.equal(result.status, 'collected', result.message);
+    const receipt = parseTraceCollectionReceipt(readFileSync(join(fixture.run, 'trace-collection.json'), 'utf8'));
+    assert.deepEqual(receipt, result.receipt);
+    assert.deepEqual(listing(published), [DETT, 'Capture.xml'].sort());
+    for (const member of receipt.members) {
+      const bytes = readFileSync(join(published, member.name));
+      assert.equal(sha(bytes), member.sha256, `${member.name}: the receipt records the committed bytes`);
+      assert.equal(bytes.length, member.bytes);
+    }
+    assert.deepEqual(attempts, { rewrite: 'EBUSY', rename: 'EBUSY' }, 'the held published files refuse a writer and a rename');
+    assert.equal(readFileSync(target, 'utf8'), '<a/>');
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('published rewrite refused before receipt commit');
+});
+
+test('windows: a published trace already open in another program is a conflict, left in place without a receipt', native, async () => {
+  const inbox = { [DETT]: 'synthetic dett', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  const outside = join(fixture.root, 'outside-link.xml');
+  let fd;
+  // A hard link outside the run lets a writer hold the staged file open without blocking the publication rename.
+  const linked = beforeOp(/"op":"publish"/, () => {
+    linkSync(join(fixture.run, `.lba-trace-staging-${GEN}`, 'Capture.xml'), outside);
+    fd = openSync(outside, 'r+');
+  });
+  try {
+    const result = await collect(fixture, { spawn: linked.spawn, generation: GEN });
+    assert.ok(linked.fired());
+    assert.equal(result.status, 'conflict', result.message);
+    assert.match(result.message, /open in another program/);
+    assert.deepEqual(listing(fixture.run), ['NITraces'], 'no receipt is committed and the folder is left in place');
+    assert.deepEqual(listing(join(fixture.run, 'NITraces')), [DETT, 'Capture.xml'].sort());
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    fixture.cleanup();
+  }
+  ran.push('published trace open elsewhere');
+});
+
+test('windows: an abort or a closed protocol at the seal pause withdraws the published copy and writes no receipt', native, async () => {
+  const inbox = { [DETT]: 'synthetic dett', 'Capture.xml': '<a/>' };
+  // The collector's `seal` line is replaced, after the helper has verified and is holding the published members.
+  const instead = (replace) => (command, args) => {
+    const child = spawnTraceCollector(command, args);
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = (chunk, ...writeArgs) => (typeof chunk === 'string' && chunk.includes('"op":"seal"')
+      ? replace(child, write) : write(chunk, ...writeArgs));
+    return child;
+  };
+  for (const [label, replace] of [
+    ['abort', (_child, write) => write('{"op":"abort"}\n')],
+    ['closed', (child) => { child.stdin.end(); return true; }],
+  ]) {
+    const fixture = tree(inbox);
+    try {
+      const result = await collect(fixture, { spawn: instead(replace) });
+      assert.equal(result.status, 'io-error', `${label}: ${result.message}`);
+      assert.deepEqual(listing(fixture.run), [], `${label}: no NITraces, staging or receipt is left`);
+      await expectCollected(fixture, inbox);
+    } finally {
+      fixture.cleanup();
+    }
+  }
+  ran.push('abort at seal withdraws', 'closed protocol at seal withdraws');
 });
 
 test('windows integration cases run', native, () => {

@@ -94,24 +94,47 @@ staging and temporary-receipt names, and the planner's candidate suffixes
    `recheck` and `publish`). Other files, such as `desktop.ini`, and the
    enumeration order are ignored, as LBA-REQ-141 requires, while a new split
    part, a competing export or a second DETT is still `changed`. The helper
-   then renames staging to `NITraces`, verifies the published copy again
-   (listing it before and again after hashing), repeats the stability check —
-   including that the published folder still lists exactly the verified
-   members — just before the receipt is renamed into place and writes the
-   receipt → `published`. If a source or inbox check fails after the rename,
-   the helper withdraws the published folder back to its staging name, so no
-   `NITraces` without a matching receipt is left behind on that refusal. A
-   file added to the published folder before the receipt is committed is
-   someone else's: the result is `conflict`, no receipt is written and the
-   folder is left in place (withdrawing it would make the next attempt
-   discard that file); a retry also reports `conflict`. Only after
-   `published` does Node return `collected`. The receipt's `publishedUtc` is
-   read when Node requests publication, after the final recheck (and
-   `beforePublish`), immediately before the rename — never when the copy was
-   staged.
+   then renames staging to `NITraces` and verifies the published copy again
+   (listing it before and again after hashing). Each published member is
+   opened with share `FILE_SHARE_READ` only (no write, no delete sharing),
+   hashed through that handle, and **the handle is kept open** → `verified`
+   with the names, lengths and SHA-256 hashed through the held handles. A
+   published member that another program already has open for writing (for
+   example through a hard link from elsewhere) fails that open with a sharing
+   violation: the result is `conflict`, no receipt is written and the folder
+   is left in place (see below for why it is not `busy`).
+7. Node checks that the `verified` digests equal the staged manifest (else it
+   sends `abort` and the result is `io-error`), then sends `seal` → the helper
+   repeats the stability check — including that the published folder still
+   lists exactly the verified members — just before the receipt is renamed
+   into place, commits the receipt, and only then releases the held members
+   (in a `finally`) → `published`. While they are held, a writer, a rename
+   or a delete of a published member fails with a sharing violation, so the
+   digests in the committed receipt are the bytes in `NITraces` at the
+   moment the receipt is committed. On `abort` or a closed protocol at this
+   pause, or if a source or inbox check fails after the rename, the helper
+   releases the members and withdraws the published folder back to its
+   staging name and discards it (the withdrawal is a rename Windows refuses
+   while a member is open, hence the release first), so no `NITraces` without
+   a matching receipt is left behind on that refusal. A file added to the published folder before the receipt
+   is committed is someone else's: the result is `conflict`, no receipt is
+   written and the folder is left in place (withdrawing it would make the
+   next attempt discard that file); a retry also reports `conflict`. A
+   member already open in another program is treated the same way, as
+   `conflict` rather than `busy`: `busy` means an *inbox source* is still
+   being written and the retry simply waits, whereas here a program has
+   reached into the published copy, which is no longer owned staging that
+   the collector may discard (the withdrawal rename would fail under the open
+   file, and discarding would delete a file another program holds). The
+   folder stays for the operator; a later retry recovers it by verification
+   only if it still matches the inbox exactly. Only after `published` does
+   Node return `collected`. The receipt's `publishedUtc` is read when Node
+   requests publication, after the final recheck (and `beforePublish`),
+   immediately before the rename — never when the copy was staged.
 
 The ready/commit pause is also the deterministic test point for injecting a
-late split part. Any helper refusal arrives as `error` with a fixed code and a
+late split part, and the `verified`/`seal` pause the one for a writer racing
+the receipt commit. Any helper refusal arrives as `error` with a fixed code and a
 fixed path-free sentence; Node shows that text only when it is short printable
 ASCII without slashes. Malformed, out-of-order or missing output, an unknown
 code, an early exit or the deadline (10 minutes by default) is `io-error`, and
@@ -121,9 +144,19 @@ outlives the result. If even the killed helper does not exit within the grace
 period, the result is `io-error` with `cleanup: 'unconfirmed'` — never
 `collected`, and never the refusal it would otherwise have returned: a refusal
 such as `busy` or `changed` tells the caller a retry is safe, which is only
-true once the helper (and any staging or sources it holds) is gone. Deviation from the brief: the commit step is split into
-`commit` → `recheck` → `publish` so that the TypeScript planner, not the
-helper, decides whether the re-enumerated set changed.
+true once the helper (and any staging or sources it holds) is gone. The same
+holds when an unexpected exception (for example thrown by the `onReady` or
+`beforePublish` callback) ends the collection: if the helper exited, that
+exception is rethrown unchanged; if it did not, the result is `io-error` with
+`cleanup: 'unconfirmed'` and the exception as `cause`. A helper process that
+could not be created at all (Node's failed spawn: no PID, an `error` from
+`spawn`, never `exit`) is `io-error` with `cleanup: 'not-started'`, returned
+without a grace period or kill and without advice to wait for an exit that
+cannot occur; only a process that was created and then could not be confirmed
+gone blocks a retry on cleanup grounds. Deviation from the brief: the commit step is split into
+`commit` → `recheck` → `publish` → `verified` → `seal` so that the TypeScript
+planner, not the helper, decides whether the re-enumerated set changed, and
+Node seals only the bytes the helper holds.
 
 ### Path safety
 
@@ -168,7 +201,8 @@ helper, decides whether the re-enumerated set changed.
   staging handle with `RootDirectory` = the held run handle and
   `ReplaceIfExists = FALSE`. An existing name gives
   `STATUS_OBJECT_NAME_COLLISION` → `conflict`; nothing is overwritten. The
-  published folder is verified again through the same handle.
+  published folder is verified again through the same handle, and its
+  members stay open read-shared only until the receipt is committed (step 7).
 - The receipt `<run>\trace-collection.json` (schema `lba-trace-collection@1`)
   sits outside `NITraces`. It is written to
   `.lba-trace-collection-<generation>.tmp` with `FILE_CREATE`, flushed and
@@ -224,9 +258,11 @@ helper, decides whether the re-enumerated set changed.
 `busy`, `missing`, `gap`, `competing-set`, `invalid-name`, `changed`,
 `conflict`, `unsafe-path`, `io-error`, and `unsupported-platform` (any non-
 Windows platform, returned without starting a process or touching a profile).
-A refusal carries `cleanup: 'unconfirmed'` (always with `io-error`) only when
-the helper could not be confirmed to have exited; the caller must not retry
-until it has.
+A refusal carries `cleanup` only with `io-error`: `'unconfirmed'` when a
+helper process was created and could not be confirmed to have exited (the
+caller must not retry until it has; after an unexpected exception that
+exception is the `cause`), `'not-started'` when the helper process could not be
+created, so nothing was opened or changed.
 The inbox and run folder are explicit parameters; the module never derives
 `%USERPROFILE%`.
 
@@ -246,23 +282,31 @@ The inbox and run folder are explicit parameters; the module never derives
   must be checked there before the runner is enabled. A blocked compile is an
   `io-error`, never a partial success.
 - The helper starts in about a second (PowerShell plus compile) per transaction.
+- Published members are held read-shared only from their verification until
+  the receipt is committed: within that window the committed receipt's
+  digests are the bytes in `NITraces` (a writer, rename or delete is refused
+  with a sharing violation; a member already open elsewhere is `conflict`).
+  After the receipt is committed and the helper exits, `NITraces` is ordinary
+  run data; later changes are not prevented, and a later collection detects
+  them by verification (`conflict`).
 - Not covered: a same-account adversary racing within the staging folder
   between verification and rename (the published copy is re-verified, which
-  detects but cannot prevent it), a rewrite of a published member's content
-  after its verification hash but before the receipt is committed (membership
-  is re-checked, content is not; holding the members open would block the
-  rename and the withdrawal), hard-linked sources, and non-NTFS/ReFS or
+  detects but cannot prevent it), hard-linked sources, and non-NTFS/ReFS or
   network volumes (refused).
 
 ## Verification
 
 T-141 adds `test/trace-collect.mjs` (in `npm test`). Host-free cases script a
-fake helper: protocol order and the exact `open`/`plan`/`publish` messages,
+fake helper: protocol order and the exact `open`/`plan`/`publish`/`seal` messages,
 receipt contents, success only after `published`, the result only after the
 helper exited (a lingering helper is killed; one that still does not exit is
 `io-error` with `cleanup: 'unconfirmed'`, also when the helper had refused with
-`busy`), no success on exit or a
-publish refusal, planner refusals abort before a plan, reparse/folder members,
+`busy` and when an `onReady` exception ended the collection, which is kept as
+`cause` and rethrown unchanged when the helper exited), a real spawn of an
+absent executable (`io-error`, `cleanup: 'not-started'`, no grace wait and no
+advice to wait for an exit), no success on exit or a
+publish refusal, on an exit at `seal`, or when the `verified` digests differ
+from the staged manifest (`abort`), planner refusals abort before a plan, reparse/folder members,
 late parts and stray leftovers at the recheck, every helper refusal code, an
 empty export, malformed/out-of-order/unknown/silent output and the deadline,
 invalid receipts and generations, receipts whose timestamps are not real
@@ -284,7 +328,14 @@ ready/commit pause and one written after the recheck, just before `publish`
 (both `changed`, nothing published, retry collects), a split part added just
 before the matching-receipt `confirm` (`changed`, receipt and destination
 untouched), a file added to the published folder while it is verified
-(`conflict`, no receipt, the file left in place, retry `conflict`), an
+(`conflict`, no receipt, the file left in place, retry `conflict`), a
+published member rewritten (same name and length) and renamed at the
+`seal` pause, between verification and the receipt commit (both refused with
+a sharing violation, `collected`, every receipt digest equal to the SHA-256 of
+the committed file), a published member already open for writing through a
+hard link from outside the run (`conflict`, no receipt, left in place), an
+`abort` or a closed protocol at the `seal` pause (withdrawn: no `NITraces`,
+staging or receipt left; retry collects), an
 existing receipt that is not valid UTF-8 (`conflict`, untouched), an
 unrelated `desktop.ini`/`Thumbs.db` added mid-transaction (ignored: `collected`
 or a recovered receipt) while a competing `.csv` export is still `changed`,

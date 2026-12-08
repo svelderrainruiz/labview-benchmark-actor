@@ -4879,14 +4879,20 @@ progressively.
   with held handle-relative reparse-refusing paths, read-share-only sources
   (`busy`), staging/verification on the run volume (the published folder is
   listed again after hashing; a file added before the receipt is `conflict`
-  and left in place), inbox recheck (`changed`) comparing only the planner's
+  and left in place; published members stay open read-shared only until the
+  receipt is committed, so a writer, rename or delete in that window is
+  refused and the receipt's digests are the committed bytes, while a member
+  already open in another program is `conflict` with no receipt), inbox
+  recheck (`changed`) comparing only the planner's
   candidate entries, so unrelated files stay ignored while late parts and
   competing exports are refused, no-replace publication, a run-local receipt
   that counts as evidence only when it is valid UTF-8 with canonical real UTC
   timestamps (`publishedUtc` read when publication is requested), recovery by
   verification, a matching-receipt no-op confirmed only after a final
   stability check, and `io-error` with unconfirmed cleanup instead of a
-  retryable refusal when the helper has not exited,
+  retryable refusal when the helper has not exited (also after a callback
+  exception, kept as `cause`), while a helper that could not be started at
+  all is `io-error` with `not-started` cleanup and no wait for an exit,
   tested host-free and with the real helper on synthetic Windows trees.
   Durable reservations, the Stop/acknowledgement/retry/abandon workflow,
   reload/ownership tests, required-attachment gating, the checker handoff and
