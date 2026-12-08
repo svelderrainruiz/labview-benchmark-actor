@@ -20,30 +20,37 @@ There is **no filesystem collector or manual-runner wiring**.
 records the safe-handle/atomic-publication blocker and remaining lifecycle
 and native work. The complete contract below is not reduced to match this slice.
 The original local design worktree and its pre-existing overview edit remain
-untouched; this tracked copy updates status and issue ownership only.
+untouched; this tracked copy updates status and issue ownership, plus the
+operator's any-name discovery decision on #215 (2026-12-08), which replaced
+the fixed `dett.txt` / `niiotrace.xml` names with DRS's discovery rule.
 
 ## What the operator does
 
 1. **Prepare.** In the Windows guest, use `%USERPROFILE%\NITraces` for the
-   Windows account running LBA and both NI tools. In NI I/O Trace, enable
-   logging to `niiotrace.xml` with **Split Contents Across Multiple Files**.
-   The maximum is the user's NI setting (currently **500 KB**), not an LBA
-   setting, copy limit, expected file size, or end-of-stream signal. In DETT
-   use the absolute time-of-day, tab-delimited text export `dett.txt`.
+   Windows account running LBA and both NI tools. In NI I/O Trace, either log
+   to an XML file in the inbox with **Split Contents Across Multiple Files**,
+   or export/save the capture there as XML; any base name is accepted (for
+   example `Capture.xml`). The split maximum is the user's NI setting
+   (currently **500 KB**), not an LBA setting, copy limit, expected file size,
+   or end-of-stream signal. In DETT use File » Export to write the absolute
+   time-of-day, tab-delimited text export into the inbox; any `.txt` name is
+   accepted (for example `Main Application Instance.txt`).
 2. **Arm before starting the NI writers.** The Windows manual runner reserves
-   the inbox for this run and verifies it contains no previous trace set.
+   the inbox for this run and verifies it contains no previous trace set: any
+   `.txt`, `.xml`, `.det`, `.nitrace` or `.csv` file counts as one.
    If old traces remain, show *Archive the previous traces, then recheck*;
    never delete, truncate or move them. A shorter second run must not inherit
-   a higher-numbered part from the first. Ignore unrelated files; do not copy
-   the directory recursively. Resolve the profile in the capture guest, not
+   a higher-numbered part from the first. Ignore other files (e.g.
+   `desktop.ini`); do not copy the directory recursively. Resolve the
+   profile in the capture guest, not
    against the VMware host's profile or by scanning shared drives.
 3. **Record.** Start tracing in both NI tools, then start the measured LBA
    interval. Existing step-result markers stay on the capture clock. No trace
    copying, parsing or hashing on the measurement path.
 4. **Stop and collect.** LBA Stop ends the measurement immediately. The
-   post-Stop guide says *Stop NI I/O Trace, stop DETT and finish exporting
-   dett.txt; then select Traces saved*. That acknowledgement starts the copy
-   automatically; the operator never browses for the run or copies files.
+   post-Stop guide says *Stop NI I/O Trace, stop DETT and finish the DETT
+   File » Export; then select Traces saved*. That acknowledgement starts the
+   copy automatically; the operator never browses for the run or copies files.
    It is a producer-finished signal: a paused writer can look stable for
    seconds or minutes. If either tool is still writing, leave the run pending
    and offer **Retry collection**. Trace collection time is not benchmark time.
@@ -55,15 +62,21 @@ from the top of the inbox to `<stopped run>\NITraces\`:
 
 | Producer | Required files for this workflow | Handling |
 | --- | --- | --- |
-| DETT | Exactly `dett.txt` | One file even on a long run. No `.det` required or fabricated. |
-| NI I/O Trace | `niiotrace.xml`, then `niiotrace.000001.xml`, `niiotrace.000002.xml`, ... | The base is part 0; a base alone is valid. Include every contiguous six-digit suffix through the final part, in numeric order. Keep the final part regardless of size. |
+| DETT | Exactly one `.txt`, any name (e.g. `Main Application Instance.txt`; formerly `dett.txt`) | One file even on a long run. Two or more `.txt` files are a competing set. No `.det` required or fabricated. |
+| NI I/O Trace | Exactly one XML family, any base name: `<base>.xml`, then `<base>.000001.xml`, `<base>.000002.xml`, ... (e.g. `Capture.xml`; formerly `niiotrace.xml`) | The base is part 0; a base alone (an unsplit export) is valid. Include every contiguous six-digit suffix through the final part, in numeric order. A name matching `^(.*?)\.(\d{6})\.xml$` is a part of base `$1`; a second base, a part of another base or a `000000` part is a competing set. Keep the final part regardless of size. |
 
-Match names case-insensitively on Windows. Reject an orphan, gap, duplicate
-index, malformed member of the selected family, empty required file, or
-competing trace set; never silently import the prefix. Unrelated documents
-are not candidates. No wildcard copy of `*.txt` or `*.xml`, concatenation of
-XML documents, timestamp-only ownership heuristic, or search for the latest run.
-This workflow does not require `.nitrace`, `.csv`, or a DETT binary companion.
+Discovery matches DRS (`traceKindOf` / `checkTraceKinds` and
+`orderedIoTraceXmlFiles`): every top-level `.txt` is a DETT candidate and
+every top-level `.xml` an NI I/O Trace candidate, so the inbox must hold
+exactly one of each. Match extensions and bases case-insensitively on Windows.
+Reject parts without their base (naming the expected base), a gap, a duplicate
+name, an empty required file, a competing `.txt` or XML family, or any
+leftover `.det`, `.nitrace` or `.csv` export: the collector copies only the
+`.txt` and the XML family, so a leftover would make the run ambiguous for
+DRS. Never silently import the prefix or pick one of several candidates.
+Other files (e.g. `desktop.ini`) are ignored. No recursive copy, concatenation
+of XML documents, timestamp-only ownership heuristic, or search for the latest
+run. This workflow does not require `.nitrace`, `.csv`, or a DETT binary companion.
 
 ## LBA integration and recovery
 

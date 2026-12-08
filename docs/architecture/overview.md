@@ -404,7 +404,8 @@ write policy, including reads of `ni/actor-framework`.
 
 ### 3.12 Trace inbox boundary view — addresses LBA-REQ-141
 
-The #215 partial slice provides pure exact-family/manifest validation in
+The #215 partial slice provides pure DRS-parity any-name family/manifest
+validation (one DETT `.txt`, one NI I/O Trace XML family) in
 `src/traceInbox.ts` and capture-clock boundary hooks in `src/captureOffsets.ts`.
 Windows interactive Start/Stop observations travel together through
 `capture-meta.json`, assembly and the capture builder; trace-check expectations

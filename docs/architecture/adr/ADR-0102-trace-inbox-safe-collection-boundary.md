@@ -26,15 +26,29 @@ preference change or alternate DRS pin. Existing manual saves remain the
 default; Linux neither reads the profile nor records Windows trace offsets.
 
 - `src/traceInbox.ts` validates an enumerated list of exact top-level
-  basenames: `dett.txt`, `niiotrace.xml`, then contiguous six-digit parts.
-  Windows matching ignores case but returned names preserve it. Arming
-  rejects even one old member, including an orphan tail. No directory copy
-  or content parsing is performed.
-- Known competing NI exports (`.det`, `.nitrace`, `dett.*`), malformed
-  `niiotrace.*`, and alternate six-digit XML families are refused. Other
-  documents (including arbitrary XML/TXT/CSV documents) are ignored, never
-  wildcard candidates. A future adapter must reject alias/reparse entries
-  and validate candidate regular-file handles before supplying digests.
+  basenames with the same discovery rule as DRS (`traceKindOf` /
+  `checkTraceKinds` and `orderedIoTraceXmlFiles`): exactly one `.txt` (DETT,
+  any name) and exactly one NI I/O Trace XML family of any base name, i.e.
+  `<base>.xml` (part 0; alone it is a valid unsplit export) plus contiguous
+  `<base>.NNNNNN.xml` parts from `000001`. A name matching
+  `^(.*?)\.(\d{6})\.xml$` is a part of base `$1`. Windows matching ignores
+  case (extensions and bases) but returned names preserve it; the plan lists
+  DETT, then XML by sequence. Arming rejects even one old candidate (any
+  `.txt`, `.xml`, `.det`, `.nitrace` or `.csv`), including an orphan tail.
+  No directory copy or content parsing is performed.
+- A second `.txt`, a second XML base, a part of another base or a `000000`
+  part is a competing set; parts without their base are `missing`, naming the
+  expected base; a missing part number is a gap. Leftover `.det`, `.nitrace`
+  and `.csv` exports are refused: the collector copies only the `.txt` and the
+  XML family, so a leftover would make the run ambiguous for DRS. Other files
+  (e.g. `desktop.ini`) are ignored. A future adapter must reject alias/reparse
+  entries and validate candidate regular-file handles before supplying digests.
+- **Naming amendment (2026-12-08).** The first slice required the fixed names
+  `dett.txt`, `niiotrace.xml` and `niiotrace.NNNNNN.xml`. Redacted native
+  VMware evidence on #215 showed the guest writing `Capture.xml` (a manual NI
+  I/O Trace export) and `Main Application Instance.txt` (a DETT File » Export),
+  which that rule refused as `missing`. The operator chose any-name discovery
+  matching DRS; the former fixed names remain one valid instance of the rule.
 - A manifest requires positive safe-integer lengths and SHA-256 per member,
   exact names and sequence. Comparison notices a late additional part,
   changed bytes/lengths or a changed basename. This is **data validation**:
@@ -136,9 +150,12 @@ not the collector's still-missing safe-handle/race-proof transaction.
 
 ## Verification
 
-T-141 tests synthetic planner/manifest data, exact spelling and sequence,
-single/ten-part/short-last inputs, stale tail/gaps/duplicates/malformed
-families, digest differences and metadata through the actual builder.
+T-141 tests synthetic planner/manifest data: the native any-name layout,
+arbitrary-base case-mixed families, the former fixed names, exact spelling and
+sequence, single/ten-part/short-last inputs, stale any-name candidates and
+tails, two `.txt` files or XML families, parts without base, `000000` parts,
+gaps, duplicates, `.det`/`.nitrace`/`.csv` refusal with unrelated files
+ignored, digest differences and metadata through the actual builder.
 `test/extension-activation.mjs` exercises independent synthetic Start/Stop
 clock offsets through the interactive capture lifecycle. `test/drs-runtime.mjs`
 also covers the corrected station-root boundary above. No files are

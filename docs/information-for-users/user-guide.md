@@ -131,10 +131,14 @@ missing (at byte 0)`), so they are not reviewed in it.
 
 ## 3.4 Windows trace inbox — not enabled yet
 
-The planned #215 workflow will collect `dett.txt` and all `niiotrace.xml`
-splits from the capture account's `%USERPROFILE%\NITraces` after Stop and an
-explicit **Traces saved** acknowledgement. It will not start NI applications,
-change their split size, or remove old traces.
+The planned #215 workflow will collect the one DETT `.txt` export and the one
+NI I/O Trace XML file with all its numbered splits from the capture account's
+`%USERPROFILE%\NITraces` after Stop and an explicit **Traces saved**
+acknowledgement. Any names are accepted, as DIAdem Reviewer Station discovers
+them (for example `Main Application Instance.txt` and `Capture.xml`), but the
+inbox must hold exactly one `.txt` and one XML family, and no `.det`, `.nitrace`
+or `.csv` export. It will not start NI applications, change their split size,
+or remove old traces.
 
 The current partial implementation adds filename/manifest validation and
 capture-clock UTC-offset metadata only. There is no collection command or
