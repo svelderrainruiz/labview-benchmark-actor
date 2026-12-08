@@ -118,6 +118,39 @@ the results or any other mapped folder, and keys are never overwritten. A key fi
 `-Kit|...` stands for `-Kit` or the individual `-NodeDir`, `-LbabusExe`, `-VsCodeZip` overrides. Every driver also
 takes `-Out` (the new results folder), `-WhatIf` and `-Network` (always refused).
 
+### Stage 6 capture checklist
+
+`measure-stage6.ps1` measures the VI's indicator against the DETT run events, so the capture must follow these steps:
+
+1. **Screens.** Put the VI's front panel on a different screen from the DETT and NI I/O Trace windows, fully visible
+   and not covered by any window, and record which screen it is on. A trace tool's event list scrolls once per run
+   and would otherwise be measured instead of the indicator; the refusal `ambiguous-indicator` reports such a strip.
+2. **Runs.** Start the capture, then click **Run** once per run: at least 40 runs, about one second apart. Do not use
+   **Run Continuously**.
+3. **Stop.** After the last run, run **LabVIEW Benchmark Actor: Stop LabVIEW Capture** from the Command Palette and
+   wait for it to finish: the **LabVIEW Benchmark Actor** Output channel shows `capture stopped: <n> frames, …` and
+   the **LabVIEW Launch Frame Correlator** opens on the capture. Stop writes the run folder's `capture.json` as it
+   finishes, and `measure-stage6.ps1` refuses a run folder without it. If Stop reports
+   `Assemble LabVIEW capture failed: …` instead, the run folder may have no `capture.json`: capture again.
+4. **Run folder.** Each capture is a `captures\run-<uuid>` folder under `labviewBenchmarkActor.captureStorageRoot`
+   (or the extension's global storage when that setting is empty); take the newest one. Create `NITraces` in it.
+5. **DETT.** Save the trace into `<run folder>\NITraces\`, keeping DETT's default name `Main Application Instance.det`.
+   Then use DETT **File » Export** (Ctrl+E) to write the `.txt` into the same `NITraces` folder, with an absolute time
+   of day: keep DETT's default time format `HH:mm:ss.fffffff` (24-hour) on the General page of the Options dialog,
+   because a 12-hour `hh` format moves an afternoon export 12 hours away from the `.det`. NI describes the steps in
+   [Saving or Exporting Trace Data](https://www.ni.com/docs/en-US/bundle/labview-desktop-execution-trace-toolkit/page/saving-or-exporting-trace-data.html).
+6. **NI I/O Trace.** Save the I/O Trace log into the same `NITraces` folder.
+
+Then, from `reviewer-workstation\windows-sandbox`, run:
+
+```powershell
+.\measure-stage6.ps1 -CandidateRepo <checkout> -RunFolder <run folder> -Det "NITraces\Main Application Instance.det" -Kit <kit> -Out <results folder>
+```
+
+`<checkout>` is the candidate checkout, `<kit>` the station kit folder (it holds the node of the candidate's
+`.nvmrc`; `-NodeDir` may name that node instead), and `<results folder>` a folder that does not exist yet, where
+`stage6-verdict.json` is written. Add `-IndicatorTile r,c` on the VI's indicator when the refusal asks for it.
+
 ## Visual verdict routes
 
 `sign-release.ps1` opens the Sandbox window on the desktop (`wsb connect`) and runs the UI steps as the signed-in user.

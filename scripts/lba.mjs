@@ -179,9 +179,11 @@ export function governCheck(id) {
 // build, so a review/candidate captured on node 22 fails the reviewed==shipped gate (verify-published-vsix).
 // These pure, deterministic checks catch that (+ version/CHANGELOG drift) BEFORE a publish; the `release-preflight`
 // command layers the live publish agreement gates on top.
+function escapeRegExp(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
 export function releasePreflightStatic({ version, nodeVersion, pkgVersion, changelog, nvmrc, compositeVersion }) {
   const major = Number(String(nodeVersion).replace(/^v/, '').split('.')[0]);
-  const escaped = String(version).replace(/\./g, '\\.');
+  const escaped = escapeRegExp(version);
   const localNode = String(nodeVersion).replace(/^v/, '');
   const pinned = (nvmrc == null || String(nvmrc).trim() === '') ? null : String(nvmrc).trim().replace(/^v/, '');
   const checks = [];
@@ -399,7 +401,7 @@ export function liveReleaseProbes(version, { env = process.env } = {}) {
   const progressed = compositeSealed || mergedToMain;
   return {
     branchExists: progressed || tryGit(['rev-parse', '--verify', '--quiet', `release/${v}`]),
-    versionBumped: progressed || (pkg.version === v && new RegExp(`^## \\[${v.replace(/\./g, '\\.')}\\]`, 'm').test(read('CHANGELOG.md') || '')),
+    versionBumped: progressed || (pkg.version === v && new RegExp(`^## \\[${escapeRegExp(v)}\\]`, 'm').test(read('CHANGELOG.md') || '')),
     vsixBuilt: progressed || (existsSync(join(repoRoot, 'labview-benchmark-actor.vsix')) && pkg.version === v),
     attestationReady: progressed || shareHas(`attestation-${v}.json`),
     quorumSigned: compositeSealed || shareHas(`quorum-signoff-${v}.json`),
@@ -1142,6 +1144,12 @@ const SELFTEST = [
   ['release-preflight static checks fail closed on a node-22 build + version + CHANGELOG mismatch', () => {
     const c = releasePreflightStatic({ version: '1.1.1', nodeVersion: 'v22.22.1', pkgVersion: '1.1.0', changelog: '## [1.1.0]\n' });
     return c.length === 3 && c.every((x) => !x.ok);
+  }],
+  ['release-preflight matches the CHANGELOG heading literally, so semver build metadata (+) is not a regex quantifier', () => {
+    const base = { version: '1.1.1+b.1', nodeVersion: 'v24.19.0', pkgVersion: '1.1.1+b.1' };
+    const exact = releasePreflightStatic({ ...base, changelog: '## [1.1.1+b.1]\n' })[2];
+    const lookalike = releasePreflightStatic({ ...base, changelog: '## [1.1.11b.1]\n' })[2];
+    return exact.ok === true && lookalike.ok === false;
   }],
   ['release-preflight pins the EXACT node version when .nvmrc is present (#408): equal clears, a different 24.x fails', () => {
     const base = { version: '1.1.1', pkgVersion: '1.1.1', changelog: '## [1.1.1]\n', nvmrc: '24.19.0\n' };

@@ -6,6 +6,53 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-08
+
+### Added
+
+- A guide and a check for the manual trace save (LBA-REQ-129, ADR-0100). When a capture stops on Windows, LBA creates
+  the run's `NITraces` folder and shows *Save your traces* (Copy NITraces path, Reveal in File Explorer, Show steps,
+  Check traces). Show steps adds a before-capture step for NI I/O Trace's Call history depth to the DETT and NI I/O
+  Trace save steps. While the guide is open, the saved traces are checked with the pinned station's read-only trace
+  check (`drs-trace-check@1`) once their files stop changing, and the new *Check Traces for Capture* command checks a
+  run on demand. *Open Capture in DIAdem Reviewer Station* checks the run first: a `fail` keeps DIAdem closed, a `warn`
+  asks with Open anyway, and a `pass` or a run without traces opens. The Output channel and a status bar item show the
+  verdict, the aggregates and each finding with its fix, with no path or trace content. The bundled DRS v0.2.0 provides
+  this check (#195).
+
+### Changed
+
+- LBA now bundles DIAdem Reviewer Station (DRS) v0.2.0 in place of v0.1.0 (#195). `drs/drs-pin.json` names the
+  immutable release's `diadem-reviewer-station-v0.2.0.zip` by its SHA-256, which matches the release's `SHA256SUMS`.
+  DRS v0.2.0 carries FC-LAYOUT with the E7 DIAdem driver, E4 compare, E5 reports and the P7 clip, the read-only
+  trace check (`tools/check-traces.ps1`, `drs-trace-check@1`), which the trace guide and *Open Capture in DIAdem
+  Reviewer Station* now use, and the A5/A6 native-evidence gate. Host-free tests do not establish native acceptance.
+
+### Fixed
+
+- *Open Capture in DIAdem Reviewer Station*: when the station refuses a run because its DETT `.det` and `.txt` pair is
+  missing (the run has no UTC offset), or its `.txt` was exported in relative time, the warning and the Output line now
+  give the DETT export step (File » Export, Ctrl+E, the `.txt` next to the `.det` in `NITraces`, keeping the default
+  time format `HH:mm:ss.fffffff`) instead of the generic station hint, and no longer suggest the `--utc-offset` that
+  the one-command entry cannot pass. The README and the command reference show the export step (#194).
+- Stage 6 timing check (`experiments/dett-timing`): a `no-tile` refusal lists first the indicator candidates that
+  matched the most run-close events, and no taskbar-clock tile. An automatic indicator choice inside a strip of 4 or
+  more adjacent tiles that change together, as a trace tool's event list does, is refused as `ambiguous-indicator`
+  and asks for `--indicator-tile`. The Windows Sandbox README gives the stage 6 capture checklist (#193).
+- The stage 6 verdict judges a capture at the frame rate the recorder delivered, not at the setting it was asked
+  for (#170). #19's limits are now the delivered p50 frame interval plus 60 ms for the clock p95 and plus 150 ms for
+  the indicator p95, where they used 1000/fps of the setting; the verdict states `thresholds.basis: "delivered"`
+  and the interval in `thresholds.frameIntervalMs`. A capture with fewer than 2 frame intervals keeps the
+  setting's interval (`basis: "setting"`) and says so in the verdict's new `warnings` list, which also notes a
+  delivered p50 interval more than 1.2 times the setting's; no warning changes the verdict. The verdict and the
+  tiles document report `deliveredFps` and `frameIntervalMs` (`min`, `p50`, `p95`, `max`) next to the setting,
+  with the intervals taken between the frames in time order, also when a capture lists them out of order. The
+  3.0.0 stage 6 FAIL is not rewritten by this change: that capture's clock p95 of 144.911 ms was over the 143.333 ms
+  limit of the 12 fps setting while its frames arrived 112.6 ms apart at p50, and stage 6 is run again on 3.0.1 by
+  the same procedure. The README no longer says that capture is exactly 12 FPS on a clock shared with the resource
+  counters: on the operator's laptop a 5760×2160 desktop delivered 8.31 fps at the 12 fps setting, and the counters
+  are sampled about every 100 ms on Windows and every 0.1 s plus the read time on Linux.
+
 ## [3.0.0] - 2026-12-06
 
 ### Added

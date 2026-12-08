@@ -156,6 +156,7 @@ Code:
 | `LabVIEW Benchmark Actor: Open Benchmark Frame Correlator` | Correlate visual frames with timing and milestone data. |
 | `LabVIEW Benchmark Actor: Open Capture in DIAdem Reviewer Station` | Open a finished local capture in the pinned station on a supported, licensed Windows DIAdem host. |
 | `LabVIEW Benchmark Actor: Review Ecosystem Requirements in DIAdem` | Review a local snapshot or the checksum-verified latest public ecosystem release in the pinned station. |
+| `LabVIEW Benchmark Actor: Check Traces for Capture` | Check a capture's saved DETT and NI I/O Trace files with the pinned station's read-only trace check (Windows). |
 | `LabVIEW Benchmark Actor: Open Cross-Plane Benchmark Trend` | Inspect Linux/Windows benchmark agreement. |
 | `LabVIEW Benchmark Actor: Open Benchmark Resource Profile` | Inspect CPU, RAM, and disk correlation for a run. |
 | `LabVIEW Benchmark Actor: Open Cross-Plane Resource Agreement` | Inspect resource-metric agreement across planes. |
@@ -188,6 +189,13 @@ An installed Node.js 24 or newer must be on PATH; VS Code's embedded runtime is 
 Set the machine-scoped `labviewBenchmarkActor.drsStationRoot` to an absolute output folder outside every
 capture and separate from the captures folder itself. The capture command accepts a run ID or `latest`;
 without an argument it lets you choose when several captures exist. Source captures are never modified.
+
+When a Windows capture stops, LBA creates the run's `NITraces` folder and shows a "Save your traces" guide
+(Copy NITraces path, Reveal in File Explorer, Show steps, Check traces). Traces are optional. While the guide
+is open, LBA checks the saved DETT and NI I/O Trace files with the pinned station's read-only trace check once
+their sizes stop changing. Open Capture in DIAdem runs the same check first: a `fail` keeps DIAdem closed and
+shows each finding's fix, a `warn` asks before opening, and a `pass` or a run without traces opens. A pinned
+station without the trace check says so and opens the capture as before.
 
 Set the machine-scoped `labviewBenchmarkActor.requirementsSnapshot` to an absolute local
 `ecosystem-requirements@1` file, or leave it empty for the latest public ecosystem release. Public downloads

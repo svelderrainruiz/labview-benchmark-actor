@@ -71,7 +71,7 @@
    - Before each run, the extension checks the archive and the station files it runs against the pin. A changed
      byte is refused with a one-line cause.
    - The first pin is DRS v0.1.0, released before LBA 3.0.0. To move the pin, release DRS first, then replace the
-     archive and `drs-pin.json` together.
+     archive and `drs-pin.json` together. LBA 3.0.1 moves the pin to DRS v0.2.0 (#195).
    - The pin verifier uses the ZIP decoder shared with the standalone VSIX checks, after verifying SHA-256.
      DRS decoding admits only unique regular files, and the stable version must agree with the canonical
      archive name. The shared CommonJS module has a TypeScript declaration and is staged into `out`, so the

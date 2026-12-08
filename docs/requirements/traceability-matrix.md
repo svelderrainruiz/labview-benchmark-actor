@@ -125,7 +125,7 @@
 | LBA-REQ-116 | A capture's frame source that stops or stalls is reported | Proven | §3.3 Actor / run-result | — | T-116 | 8 |
 | LBA-REQ-117 | Each frame is timed when ffmpeg grabbed it | Proven | §3.3 Actor / run-result | — | T-117 | 15 |
 | LBA-REQ-118 | DIAdem is detected without starting it or reading its license | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-118 | 6 |
-| LBA-REQ-119 | A capture opens in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-119 | 6 |
+| LBA-REQ-119 | A capture opens in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097, ADR-0100 | T-119 | 6 |
 | LBA-REQ-120 | The ecosystem's requirements open in the DIAdem Reviewer Station | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-120 | 6 |
 | LBA-REQ-121 | One pinned DIAdem Reviewer Station release is checked before each run | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0097 | T-121 | 7 |
 | LBA-REQ-122 | DETT records the workload interval of an opted-in LabVIEW run | Planned | §3.3 Actor / run-result | ADR-0098 | T-122 | 4 |
@@ -135,5 +135,6 @@
 | LBA-REQ-126 | NI I/O Trace records the same workload interval beside DETT | Planned | §3.3 Actor / run-result | ADR-0099 | T-126 | 4 |
 | LBA-REQ-127 | NI I/O Trace runs only on an exclusive instance with verified options | Planned | §3.3 Actor / run-result | ADR-0099 | T-127 | 3 |
 | LBA-REQ-128 | A capture's TDMS writer that stops or stalls is in capture-status.json | Proven | §3.3 Actor / run-result | — | T-128 | 8 |
+| LBA-REQ-129 | The developer is guided to save the traces, which are checked before DIAdem | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0100 | T-129 | 9 |
 
-_Generated for 128 requirements._
+_Generated for 129 requirements._

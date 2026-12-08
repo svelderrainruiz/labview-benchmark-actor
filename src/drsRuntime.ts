@@ -6,6 +6,7 @@ import { execFileRunner, type ClipRunner } from './captureClip';
 import { frameFilesInSequence } from './captureAssemble';
 import { installPinnedDrs } from './drsPin';
 import { TDMS_OWNER_FILE } from './tdms';
+import { parseTraceCheck, TRACE_CHECK_SCRIPT, traceCheckFailure, type TraceCheck } from './traceCheck';
 
 export interface DrsPaths {
   packageDirectory: string;
@@ -16,6 +17,11 @@ type DrsRequest = {
   stationRoot: unknown;
   captureDirectories: readonly string[];
   captureRoots: readonly string[];
+  /**
+   * LBA-REQ-129: called after the station root is validated and the pinned package verified, immediately before the
+   * station starts; nothing is awaited between it resolving true and the launch. False means: do not launch.
+   */
+  beforeLaunch?: () => Promise<boolean>;
 } & (
   { kind: 'capture'; runFolder: string }
   | { kind: 'requirements'; snapshot: unknown }
@@ -255,12 +261,13 @@ export async function resolveDrsSnapshot(
   return file;
 }
 
+/** Opens the station's review or requirements entry; its confirmation, or undefined when `beforeLaunch` declined. */
 export async function runDrs(
   paths: DrsPaths,
   request: DrsRequest,
   run: ClipRunner = execFileRunner,
   readPublic: PublicReader = readPublicFile,
-): Promise<string> {
+): Promise<string | undefined> {
   const captures = request.kind === 'capture'
     ? [...new Set([...request.captureDirectories, request.runFolder])] : request.captureDirectories;
   const stationRoot = await validateDrsStationRoot(request.stationRoot, captures, request.captureRoots);
@@ -268,10 +275,12 @@ export async function runDrs(
   const input = capture ? request.runFolder : await resolveDrsSnapshot(request.snapshot, paths.storageDirectory, readPublic);
   const root = await installed(paths);
   const script = join(root, 'tools', capture ? 'open-review.ps1' : 'open-requirements.ps1');
-  const result = await run('powershell.exe', [
+  const args = [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
     '-File', script, capture ? '-RunFolder' : '-Snapshot', input, '-StationRoot', stationRoot,
-  ]);
+  ];
+  if (request.beforeLaunch && !await request.beforeLaunch()) return undefined;
+  const result = await run('powershell.exe', args);
   const expected = capture ? 'DRS Review opened' : 'DRS Requirements opened';
   if (![expected, `${expected}\n`, `${expected}\r\n`].includes(result.stdout) || result.stderr.trim()) {
     throw new Error('The station did not return its one-line open confirmation. Check the DRS entrypoint and its local diagnostics.');
@@ -279,8 +288,62 @@ export async function runDrs(
   return expected;
 }
 
+/**
+ * LBA-REQ-129: runs the pinned station's read-only trace check (DRS-REQ-024) on a finished run, passing the host's UTC
+ * offset at the capture start when it is known. A pinned station without `tools/check-traces.ps1` (DRS v0.1.0) cannot
+ * check traces, and the result says so instead of failing. A check that cannot run gives a cause without paths.
+ */
+export async function checkDrsTraces(
+  paths: DrsPaths,
+  request: { runFolder: string; expectUtcOffset?: string },
+  run: ClipRunner = execFileRunner,
+): Promise<{ status: 'unsupported' } | { status: 'checked'; check: TraceCheck }> {
+  if (request.expectUtcOffset !== undefined && !/^[+-]\d{2}:\d{2}$/.test(request.expectUtcOffset)) {
+    throw new Error('The expected UTC offset must be +hh:mm or -hh:mm.');
+  }
+  const root = await installed(paths);
+  const script = join(root, 'tools', TRACE_CHECK_SCRIPT);
+  // The installation matches the pinned archive, so the script is a regular file whenever the release has one.
+  if (!await stat(script).then(() => true, () => false)) return { status: 'unsupported' };
+  // PowerShell -File splits -05:00 into two arguments; the station takes -ExpectUtcOffset:-05:00 whole.
+  const offset = request.expectUtcOffset === undefined ? [] : [`-ExpectUtcOffset:${request.expectUtcOffset}`];
+  let result: { stdout: string; stderr: string };
+  try {
+    result = await run('powershell.exe', [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+      '-File', script, '-RunFolder', request.runFolder, ...offset,
+    ]);
+  } catch (error) {
+    throw new Error(traceCheckFailure(error, { runFolder: request.runFolder, others: [root, paths.storageDirectory, paths.packageDirectory] }));
+  }
+  if (result.stderr.trim()) {
+    throw new Error('The station trace check wrote a cause beside its result. Reinstall the pinned station release.');
+  }
+  return { status: 'checked', check: parseTraceCheck(result.stdout) };
+}
+
+export const DETT_EXPORT_HINT = 'Save the DETT trace as a .det and .txt pair in the run\'s NITraces folder: after saving the .det, '
+  + 'choose File > Export (Ctrl+E) in DETT and save the .txt next to it, keeping DETT\'s default time format HH:mm:ss.fffffff '
+  + '(a 24-hour time of day); then open the capture again.';
+
+// The station dates a capture's local times from the DETT .det and .txt pair, or from an --utc-offset that its
+// one-command entry cannot take (DRS ADR-0005). A cause that names a missing offset, or a .txt exported in relative
+// time, keeps its first clause and gets the DETT export step instead of the station's remedies (#194).
+const DETT_PAIR_CAUSES = [/\bthe run has no UTC offset\b/i, /\bas an export in relative time is\b/i];
+
+function dettPairFailure(line: string): string | undefined {
+  const match = DETT_PAIR_CAUSES.map((cause) => cause.exec(line)).find((found) => found !== null);
+  if (!match) return undefined;
+  const end = match.index + match[0].length;
+  const rest = line.slice(end);
+  const stop = rest.search(/[;:]\s|\.\s|\.?$/);
+  const contacted = /\bDIAdem was not contacted\b/i.test(line) ? ' DIAdem was not contacted.' : '';
+  return `${line.slice(0, end + stop)}.${contacted} ${DETT_EXPORT_HINT}`;
+}
+
 export function drsFailureMessage(error: unknown): string {
   const cause = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' && error.stderr.trim()
     ? error.stderr : error instanceof Error ? error.message : String(error);
-  return `${cause.replace(/[\r\n]+/g, ' ').trim()} Check the station settings, Node.js 24 on PATH, and the supported DIAdem installation.`;
+  const line = cause.replace(/[\r\n]+/g, ' ').trim();
+  return dettPairFailure(line) ?? `${line} Check the station settings, Node.js 24 on PATH, and the supported DIAdem installation.`;
 }
