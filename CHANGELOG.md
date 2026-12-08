@@ -18,6 +18,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   verdict, the aggregates and each finding with its fix, with no path or trace content. The pinned DRS v0.1.0 has no
   trace check, so LBA says so and opens as before until the station pin moves (#196).
 
+### Changed
+
+- LBA now bundles DIAdem Reviewer Station (DRS) v0.2.0 in place of v0.1.0 (#195). `drs/drs-pin.json` names the
+  immutable release's `diadem-reviewer-station-v0.2.0.zip` by its SHA-256, which matches the release's `SHA256SUMS`.
+  DRS v0.2.0 carries FC-LAYOUT with the E7 DIAdem driver, E4 compare, E5 reports and the P7 clip, the read-only
+  trace check (`tools/check-traces.ps1`, `drs-trace-check@1`), which the trace guide and *Open Capture in DIAdem
+  Reviewer Station* now use, and the A5/A6 native-evidence gate. Host-free tests do not establish native acceptance.
+
 ### Fixed
 
 - *Open Capture in DIAdem Reviewer Station*: when the station refuses a run because its DETT `.det` and `.txt` pair is

@@ -364,7 +364,7 @@ let drsLaunchError;
 const drsLaunches = [];
 // The station's preparation (root validation, package verification) before runDrs calls its beforeLaunch hook.
 let drsPrepare;
-// LBA-REQ-129: the fake station trace check. By default the pinned station (DRS v0.1.0) cannot check traces.
+// LBA-REQ-129: the fake station trace check. By default the fake station cannot check traces, as DRS v0.1.0 could not.
 let drsTraceCheck = async () => ({ status: 'unsupported' });
 const drsTraceChecks = [];
 const originalLoad = Module._load;

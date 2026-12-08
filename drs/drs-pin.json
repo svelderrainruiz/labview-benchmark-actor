@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station",
-  "version": "v0.1.0",
-  "archive": "diadem-reviewer-station-v0.1.0.zip",
-  "sha256": "73ac3f919e1bb29b3093ab063909154f48f9c9e6e80a5d363f337366fd22f2ed"
+  "version": "v0.2.0",
+  "archive": "diadem-reviewer-station-v0.2.0.zip",
+  "sha256": "e787a34d1e5f05c86147a50f9e9749d3b4a2364332adc86bd7778cacdbcfeab3"
 }

@@ -4455,7 +4455,7 @@ progressively.
   - The VSIX holds no NI binary, help file, manual or licensed example, and no code that unlocks, checks or
     bypasses a license.
   - The first pin is DRS v0.1.0. The pin moves only after a DRS release, and the archive and `drs-pin.json` are
-    replaced together.
+    replaced together. LBA 3.0.1 pins DRS v0.2.0 (#195).
 - Verification: Planned. `npm test` with a synthetic archive and pin: a matching archive, one changed byte in
   the archive, one changed byte in an unpacked station file, and a pin that names another archive (T-121). At
   release, the packaged VSIX's file list is inspected for the archive, `drs-pin.json` and the absence of NI

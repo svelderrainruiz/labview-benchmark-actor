@@ -20,7 +20,8 @@
   `{"code":0,"check":{...}}`, with a verdict (`pass`, `warn` or `fail`), the
   trace files found by kind, aggregates and findings `{id, level, reason,
   message, fix}`. A run without traces is a `warn` whose only finding is
-  `no-traces`. The pinned station, DRS v0.1.0, has no `check-traces.ps1`.
+  `no-traces`. DRS v0.1.0, the first pin, has no `check-traces.ps1`; DRS
+  v0.2.0 has it.
 - ADR-0097 lets LBA read back only the exit code and one line of cause from
   the station's entry. The check's line is a structured result instead, made of
   aggregates and findings, never trace content.
