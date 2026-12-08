@@ -113,6 +113,17 @@ export const spawnTraceCollector: TraceCollectorSpawn = (command, args) => {
 
 type Json = Record<string, unknown>;
 
+/** The helper reads receipts up to 1 MiB; a larger one is refused before anything is published. */
+const RECEIPT_LIMIT = 1048576;
+
+function receiptText(value: TraceCollectionReceipt): string {
+  const text = `${JSON.stringify(value, null, 2)}\n`;
+  if (Buffer.byteLength(text, 'utf8') > RECEIPT_LIMIT) {
+    throw new Refusal('io-error', 'The trace set is too large for one collection receipt; nothing was published.');
+  }
+  return text;
+}
+
 /** JSON-lines reader over the helper's stdout with an overall deadline. */
 class HelperSession {
   private buffer = '';
@@ -124,8 +135,8 @@ class HelperSession {
 
   constructor(private readonly child: TraceCollectorProcess, timeoutMs: number) {
     this.exited = new Promise((resolve) => {
+      // Only a real exit counts: an 'error' can be a failed kill while the helper still holds handles.
       child.once('exit', () => resolve());
-      child.once('error', () => resolve());
     });
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => this.receive(chunk));
@@ -489,7 +500,8 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
       throw error;
     }
     if (state.receipt !== null) {
-      await session.abort();
+      session.send({ op: 'abort' });
+      await session.expect('aborted');
       const previous = parseTraceCollectionReceipt(state.receipt);
       if (!previous || !sameTraceInboxManifest(previous.members, manifest)
         || previous.members.some((member, index) => member.kind !== manifest[index].kind)) {
@@ -499,15 +511,26 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
     }
     // Published before an interruption, receipt missing: the folder verified identical, so only the receipt is written.
     const recovered = receipt(manifest, true);
-    session.send({ op: 'receipt', receipt: `${JSON.stringify(recovered, null, 2)}\n` });
+    let recoveredText: string;
+    try {
+      recoveredText = receiptText(recovered);
+    } catch (error) {
+      await session.abort();
+      throw error;
+    }
+    session.send({ op: 'receipt', receipt: recoveredText });
     await session.expect('done');
     return { status: 'already-collected', receipt: recovered };
   }
 
   const ready = await session.expect('ready');
   let manifest: TraceInboxDigest[];
+  let collected: TraceCollectionReceipt;
+  let collectedText: string;
   try {
     manifest = manifestOf(plan, ready.members);
+    collected = receipt(manifest, false);
+    collectedText = receiptText(collected);
     await tx.onReady?.(manifest);
   } catch (error) {
     await session.abort();
@@ -522,8 +545,7 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
     await session.abort();
     throw error;
   }
-  const collected = receipt(manifest, false);
-  session.send({ op: 'publish', receipt: `${JSON.stringify(collected, null, 2)}\n` });
+  session.send({ op: 'publish', receipt: collectedText });
   await session.expect('published');
   return { status: 'collected', receipt: collected };
 }

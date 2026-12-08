@@ -218,8 +218,9 @@ namespace LbaTraceCollect
                 }
                 // The inbox and destination after hashing: Node re-plans and re-verifies them before either success.
                 Dictionary<string, object> hashedBody = With("members", Members(hashed));
-                hashedBody["inbox"] = Listing(Enumerate(inbox));
+                // Destination first: a part that appears while the destination is rehashed is still in the inbox listing.
                 hashedBody["destination"] = DescribeDestination(destinationName);
+                hashedBody["inbox"] = Listing(Enumerate(inbox));
                 approvedInbox = json.Serialize(hashedBody["inbox"]);
                 approvedDestination = json.Serialize(hashedBody["destination"]);
                 Emit("hashed", hashedBody);
@@ -285,7 +286,7 @@ namespace LbaTraceCollect
             if (json.Serialize(Listing(Enumerate(inbox))) != approvedInbox)
                 throw new HelperFailure("changed", "The trace inbox changed during collection.");
             if (approvedDestination != null && json.Serialize(DescribeDestination(destinationName)) != approvedDestination)
-                throw new HelperFailure("changed", "The run's trace folder changed during collection.");
+                throw new HelperFailure("conflict", "The run's trace folder changed during collection.");
         }
 
         // The inbox changed after publication but before the receipt: the published folder is renamed back to owned
@@ -447,6 +448,8 @@ namespace LbaTraceCollect
                 0x02000000 | 0x00200000, IntPtr.Zero);
             if (current.IsInvalid) { current.Dispose(); throw new HelperFailure("io-error", "The drive could not be opened."); }
             Hold(current);
+            // A SUBST drive root is a folder elsewhere on its volume; its identity joins the chain like any component.
+            identities.Add(Identity(current));
             StringBuilder fileSystem = new StringBuilder(64);
             if (!GetVolumeInformationByHandleW(current, null, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, fileSystem, 64)
                 || (fileSystem.ToString() != "NTFS" && fileSystem.ToString() != "ReFS"))
@@ -796,6 +799,7 @@ namespace LbaTraceCollect
         static void WriteReceipt(string temporary, string name, string text)
         {
             byte[] bytes = new UTF8Encoding(false).GetBytes(text);
+            if (bytes.Length > ReceiptLimit) throw new HelperFailure("io-error", "The collection receipt is too large.");
             using (SafeFileHandle handle = Create(run, temporary, FILE_WRITE | DELETE, 0, FILE_NON_DIRECTORY_FILE))
             {
                 bool renamed = false;

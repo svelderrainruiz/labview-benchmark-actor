@@ -224,6 +224,10 @@ test('host-free: existing destinations are verified no-ops or conflicts, and own
   assert.equal(noop.status, 'already-collected');
   assert.deepEqual(noop.receipt, previous);
   assert.deepEqual(same.sent.map((message) => message.op), ['open', 'plan', 'abort']);
+  for (const reply of [(_m, out) => out.end(), (_m, out) => out.emit({ event: 'error', code: 'changed' }), (_m, out) => out.emit({ event: 'bogus' })]) {
+    const unconfirmed = compare({ destination: destination(readyMembers), receipt: JSON.stringify(previous) }, { abort: reply });
+    assert.notEqual((await fake(unconfirmed, { exitGraceMs: 20 })).status, 'already-collected', 'a no-op needs an explicit aborted');
+  }
   assert.equal(same.sent[1].mode, 'compare');
 
   const recovered = compare({ destination: destination(readyMembers) });
@@ -307,6 +311,20 @@ test('host-free: malformed responses, invalid receipts, a stuck helper and bad a
   const lingering = await fake(unkillable, { exitGraceMs: 20 });
   assert.equal(lingering.status, 'io-error', 'success is withheld while the helper may still hold handles');
   assert.match(lingering.message, /did not exit/);
+  const parts = Array.from({ length: 8000 }, (_v, index) => `Capture.${String(index + 1).padStart(6, '0')}.xml`);
+  const huge = [digest(DETT, 'd'), digest('Capture.xml', 'x'), ...parts.map((name) => digest(name, 'x'))];
+  const oversized = scripted({
+    open: (_m, out) => out.emit(opened({ inbox: [entry(DETT), entry('Capture.xml'), ...parts.map((name) => entry(name))] })),
+    plan: (_m, out) => out.emit({ event: 'ready', members: huge }),
+  });
+  const tooLarge = await fake(oversized);
+  assert.equal(tooLarge.status, 'io-error', 'a receipt the helper could not read back is refused before publication');
+  assert.match(tooLarge.message, /too large/);
+  assert.deepEqual(oversized.sent.map((message) => message.op), ['open', 'plan', 'abort']);
+  const killFails = scripted();
+  killFails.process.stdin.removeAllListeners('finish');
+  killFails.process.kill = () => { killFails.process.emit('error', Object.assign(new Error('EPERM'), { code: 'EPERM' })); return false; };
+  assert.equal((await fake(killFails, { exitGraceMs: 20 })).status, 'io-error', 'a failed kill is not an exit');
 });
 
 test('host-free: Linux and unsafe paths return before any helper starts', async () => {
@@ -522,6 +540,28 @@ test('windows: a part appearing after the recheck is caught before publication a
     fixture.cleanup();
   }
   ran.push('late part after recheck');
+});
+
+test('windows: a run folder on a SUBST drive rooted at the inbox is unsafe-path', native, async (t) => {
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
+  const used = new Set(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '[IO.DriveInfo]::GetDrives() | % { $_.Name.Substring(0,1) }'], { encoding: 'utf8' }).split(/\s+/).filter(Boolean));
+  const letter = 'QRSTUVWXYZ'.split('').reverse().find((candidate) => !used.has(candidate));
+  if (!letter) { fixture.cleanup(); t.skip('no free drive letter'); return; }
+  execFileSync('subst', [`${letter}:`, fixture.inbox]);
+  try {
+    const before = inboxDigest(fixture);
+    mkdirSync(`${letter}:\\run-1`);
+    const result = await collectTraces({ inbox: fixture.inbox, runFolder: `${letter}:\\run-1`, timeoutMs: 120_000 });
+    assert.equal(result.status, 'unsafe-path', result.message);
+    assert.deepEqual(readdirSync(`${letter}:\\run-1`), [], 'nothing was created inside the inbox');
+    rmSync(join(fixture.inbox, 'run-1'), { recursive: true });
+    assert.deepEqual(inboxDigest(fixture), before);
+    ran.push('SUBST drive at inbox');
+  } finally {
+    execFileSync('subst', [`${letter}:`, '/D']);
+    fixture.cleanup();
+  }
 });
 
 test('windows: a run folder reached through an 8.3 alias of the inbox is unsafe-path', native, async (t) => {
