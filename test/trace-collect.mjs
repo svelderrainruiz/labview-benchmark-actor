@@ -663,6 +663,64 @@ test('windows: a file added during the final destination hash is a conflict', na
   ran.push('destination addition during final hash');
 });
 
+test('windows: a source touched after its own hash, while a later source is hashed, is busy, not already-collected', native, async () => {
+  // DETT is hashed first and is tiny; the large XML base and its destination copy keep the helper hashing afterwards.
+  // DETT is touched repeatedly, each time with a new timestamp, from shortly after the plan until the helper exits.
+  const inbox = { [DETT]: 'x', 'Capture.xml': Buffer.alloc(256 * 1024 * 1024, 0x3c) };
+  const fixture = tree(inbox);
+  try {
+    await expectCollected(fixture, inbox);
+    const receipt = readFileSync(join(fixture.run, 'trace-collection.json'));
+    let touches = 0;
+    const spawn = (command, args) => {
+      const child = spawnTraceCollector(command, args);
+      const write = child.stdin.write.bind(child.stdin);
+      let timer;
+      const stop = () => { clearTimeout(timer); clearInterval(timer); };
+      child.once('exit', stop);
+      child.stdin.write = (chunk, ...writeArgs) => {
+        if (!timer && typeof chunk === 'string' && chunk.includes('"op":"plan"')) {
+          timer = setTimeout(() => {
+            timer = setInterval(() => {
+              touches += 1;
+              utimesSync(join(fixture.inbox, DETT), new Date(), new Date(Date.UTC(2030, 0, 1) + touches * 1000));
+            }, 5);
+          }, 30);
+        }
+        return write(chunk, ...writeArgs);
+      };
+      return child;
+    };
+    const result = await collect(fixture, { spawn });
+    assert.ok(touches > 0, 'DETT was touched while the helper ran');
+    assert.equal(result.status, 'busy', result.message);
+    assert.deepEqual(readFileSync(join(fixture.run, 'trace-collection.json')), receipt, 'the receipt is unchanged');
+    assert.deepEqual(listing(fixture.run), ['NITraces', 'trace-collection.json']);
+    assert.equal((await collect(fixture)).status, 'already-collected', 'a retry once the source is quiet verifies the collection');
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('source touched during compare hashing');
+});
+
+test('windows: a source touched during the final recovery destination hash is busy and no receipt is written', native, async () => {
+  const fixture = recoveryFixture();
+  const recovery = mutateDuringReceiptHash(fixture,
+    () => utimesSync(join(fixture.inbox, 'Capture.xml'), new Date(), new Date('2030-01-01T00:00:00Z')));
+  try {
+    const result = await collect(fixture, { spawn: recovery.spawn });
+    await recovery.mutationDone;
+    assert.equal(result.status, 'busy', result.message);
+    assert.deepEqual(listing(fixture.run), ['NITraces'], 'no receipt is committed');
+    const retry = await collect(fixture);
+    assert.equal(retry.status, 'already-collected', retry.message);
+    assert.equal(retry.receipt.recovered, true);
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('source touched during recovery hash');
+});
+
 test('windows: a run folder reached through an 8.3 alias of the inbox is unsafe-path', native, async (t) => {
   const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
   try {

@@ -135,7 +135,8 @@ helper, decides whether the re-enumerated set changed.
   explicit acknowledgement in the next slice remains required. While held,
   sources cannot be written, renamed or deleted. Each source's length,
   last-write time and change time are snapshotted by handle at open and
-  compared after its copy and again at `commit`. Any difference (a part still
+  compared after its copy, again after an existing destination is re-hashed,
+  and again at `commit` or before a recovered receipt. Any difference (a part still
   growing or touched, e.g. through an attribute write the read-only share
   does not block) is `busy` and retryable, never a copied half-written part.
 
@@ -167,8 +168,10 @@ helper, decides whether the re-enumerated set changed.
   file, a non-folder destination or a receipt that does not match is
   `conflict`, left untouched. A destination that is a junction/link is
   `unsafe-path`. A receipt without `NITraces` is `conflict`. After hashing,
-  the helper re-enumerates the inbox and the destination through the held
-  handles (`hashed`); Node re-plans and refuses a late part as `changed` and
+  the helper re-hashes the destination, re-checks every source snapshot (a
+  source touched after its own hash is `busy`, never a verified no-op) and
+  re-enumerates the inbox through the held handles (`hashed`); Node re-plans
+  and refuses a late part as `changed` and
   a destination that changed since it was opened as `conflict`, so a no-op
   is never confirmed against a stale listing.
 - Recovery is by verification, never assumption: a retry discards only names
@@ -176,7 +179,10 @@ helper, decides whether the re-enumerated set changed.
   `.lba-trace-collection-<32 hex>.tmp`), refusing a link or a nested folder.
   A crash between publication and receipt leaves `NITraces` without a
   receipt; the retry verifies it against the inbox and writes the receipt
-  with `recovered: true` (`already-collected`). A helper failure before
+  with `recovered: true` (`already-collected`). Before any receipt the helper
+  re-hashes the destination first, then re-checks the sources and the inbox,
+  so a source touched during that final hash is `busy` and no receipt is
+  written. A helper failure before
   publication removes its own staging; a killed helper leaves staging for the
   next attempt to discard.
 

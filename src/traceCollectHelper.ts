@@ -222,6 +222,9 @@ namespace LbaTraceCollect
                 Dictionary<string, object> hashedBody = With("members", Members(hashed));
                 // Destination first: a part that appears while the destination is rehashed is still in the inbox listing.
                 hashedBody["destination"] = DescribeDestination(destinationName);
+                // Every source again after the destination: one touched while a later source or the destination was
+                // hashed must not pass as an unchanged collection on the matching-receipt path.
+                for (int index = 0; index < members.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
                 hashedBody["inbox"] = Listing(Enumerate(inbox));
                 approvedInbox = json.Serialize(hashedBody["inbox"]);
                 approvedDestination = json.Serialize(hashedBody["destination"]);
@@ -284,9 +287,11 @@ namespace LbaTraceCollect
 
         static void RequireStable()
         {
-            for (int index = 0; index < sources.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
+            // The destination is rehashed first, so an attribute-only source write during that pass, which the
+            // inbox's names-and-flags listing cannot show, is still caught by the source checks after it.
             if (approvedDestination != null && json.Serialize(DescribeDestination(destinationName)) != approvedDestination)
                 throw new HelperFailure("conflict", "The run's trace folder changed during collection.");
+            for (int index = 0; index < sources.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
             if (json.Serialize(Listing(Enumerate(inbox))) != approvedInbox)
                 throw new HelperFailure("changed", "The trace inbox changed during collection.");
         }
