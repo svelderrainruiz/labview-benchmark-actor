@@ -111,6 +111,7 @@
 | [ADR-0100](ADR-0100-guided-trace-save-and-check.md) | Guide the manual trace save and check the traces before DIAdem | WIN | Proposed | LBA-REQ-129, LBA-REQ-119 |
 | [ADR-0101](ADR-0101-issue-write-target-boundary.md) | One exact four-repository issue/comment write boundary | WIN | Proposed | LBA-REQ-130 |
 | [ADR-0102](ADR-0102-trace-inbox-safe-collection-boundary.md) | Trace inbox planning and the safe collection boundary | WIN | Proposed | LBA-REQ-141 |
+| [ADR-0103](ADR-0103-trace-collection-transaction.md) | Windows post-Stop trace collection transaction | WIN | Proposed | LBA-REQ-141 |
 
 Numbering is split by owner to avoid collisions: WIN takes 0001–0002 (+0005, 0006, 0007, 0008, 0009),
 LINUX takes 0003–0004 (+0010, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024). Add new ADRs by extending your own range.

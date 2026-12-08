@@ -4874,11 +4874,18 @@ progressively.
   are implemented. Sibling inboxes do not mark the entire profile as a run;
   actual capture origins and paths into/through NITraces remain excluded,
   including canonical targets and junction routes (ADR-0102).
-  Actual copying, safe handles,
-  durable reservations/receipts, interruption/reload/ownership tests,
-  required-attachment gating and native acceptance remain **unimplemented**;
-  see ADR-0102 and the full proposal. This requirement is not Proven.
-- Change Guidance: Do not enable a Node path-check/copy/rename shortcut.
+  The Windows collection transaction (`src/traceCollect.ts`, ADR-0103) is
+  implemented as an exported API: a Windows PowerShell 5.1 `Add-Type` helper
+  with held handle-relative reparse-refusing paths, read-share-only sources
+  (`busy`), staging/verification on the run volume, inbox recheck (`changed`),
+  no-replace publication, a run-local receipt and recovery by verification,
+  tested host-free and with the real helper on synthetic Windows trees.
+  Durable reservations, the Stop/acknowledgement/retry/abandon workflow,
+  reload/ownership tests, required-attachment gating, the checker handoff and
+  native acceptance remain **unimplemented**; see ADR-0102/ADR-0103 and the
+  full proposal. This requirement is not Proven.
+- Change Guidance: Do not enable a Node path-check/copy/rename shortcut;
+  collect only through `collectTraces` (ADR-0103) after the acknowledgement.
   #206/#207 own runner integration; #208 consumes the incomplete-evidence gate.
   DRS #103 is under review and does not authorize an unreleased LBA pin.
 
@@ -5016,4 +5023,4 @@ progressively.
 | LBA-REQ-128 | Actor / run-result (TDMS stop/stall status) | T-128 |
 | LBA-REQ-129 | DIAdem Reviewer Station entry (trace guide and check) | T-129 |
 | LBA-REQ-130 | Issue-filing boundary (exact four-repository write targets) | T-130 |
-| LBA-REQ-141 | Trace inbox boundary (partial; native adapter pending) | T-141 |
+| LBA-REQ-141 | Trace inbox boundary (partial; collection transaction API, workflow pending) | T-141 |

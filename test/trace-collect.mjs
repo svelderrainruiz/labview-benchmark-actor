@@ -1,0 +1,564 @@
+// T-141 (ADR-0103): the post-Stop trace collection transaction. Host-free cases script a fake helper; the Windows cases
+// run the real Windows PowerShell helper on synthetic temp trees only and skip elsewhere.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import {
+  closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { test } from 'node:test';
+
+const require = createRequire(import.meta.url);
+const { collectTraces, parseTraceCollectionReceipt, spawnTraceCollector, traceCollectorCommand } = require('../out/traceCollect.js');
+const { TRACE_COLLECT_HELPER_SOURCE } = require('../out/traceCollectHelper.js');
+
+const sha = (data) => createHash('sha256').update(data).digest('hex');
+const GEN = '0123456789abcdef0123456789abcdef';
+const DETT = 'Main Application Instance.txt';
+const entry = (name, extra = {}) => ({ name, directory: false, reparse: false, ...extra });
+const digest = (name, text) => ({ name, bytes: Buffer.byteLength(text), sha256: sha(text) });
+const NOW = () => new Date('2026-12-08T17:00:00.000Z');
+
+/** A scripted helper: `reply(message, out)` answers each protocol message the collector sends. */
+function fakeHelper(reply) {
+  const process = new EventEmitter();
+  process.stdin = new PassThrough();
+  process.stdout = new PassThrough();
+  process.stderr = new PassThrough();
+  process.killed = false;
+  let exited = false;
+  const exit = () => { if (!exited) { exited = true; setImmediate(() => process.emit('exit', 0)); } };
+  process.kill = () => { process.killed = true; process.stdout.end(); exit(); };
+  process.stdin.on('finish', exit);
+  const sent = [];
+  let source;
+  let buffer = '';
+  const out = {
+    emit: (message) => process.stdout.write(`${JSON.stringify(message)}\n`),
+    raw: (text) => process.stdout.write(text),
+    end: () => process.stdout.end(),
+  };
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buffer += chunk;
+    let end;
+    while ((end = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+      if (source === undefined) {
+        source = Buffer.from(line, 'base64').toString('utf8');
+        out.emit({ event: 'hello' });
+        continue;
+      }
+      const message = JSON.parse(line);
+      sent.push(message);
+      reply(message, out);
+    }
+  });
+  const calls = [];
+  const spawn = (command, args) => { calls.push({ command, args }); return process; };
+  return { spawn, sent, calls, process, source: () => source };
+}
+
+const files = { [DETT]: 'synthetic dett\r\n', 'Capture.xml': '<synthetic/>' };
+const opened = (overrides = {}) => ({
+  event: 'opened', inbox: [entry(DETT), entry('Capture.xml'), entry('desktop.ini')], run: [], destination: null, receipt: null, ...overrides,
+});
+const readyMembers = [digest(DETT, files[DETT]), digest('Capture.xml', files['Capture.xml'])];
+
+/** The happy-path helper, with per-step overrides. */
+function scripted(steps = {}) {
+  return fakeHelper((message, out) => {
+    const step = steps[message.op];
+    if (step) return step(message, out);
+    if (message.op === 'open') out.emit(opened());
+    else if (message.op === 'plan') out.emit({ event: 'ready', members: readyMembers });
+    else if (message.op === 'commit') out.emit({ event: 'recheck', inbox: opened().inbox });
+    else if (message.op === 'publish') out.emit({ event: 'published' });
+    else if (message.op === 'abort') out.emit({ event: 'aborted' });
+    return undefined;
+  });
+}
+
+const fake = (helper, extra = {}) => collectTraces({
+  inbox: 'C:\\Users\\synthetic\\NITraces', runFolder: 'D:\\runs\\run-1', platform: 'win32', spawn: helper.spawn,
+  generation: GEN, now: NOW, timeoutMs: 2000, ...extra,
+});
+
+test('host-free: the protocol stages, rechecks and publishes, and reports success only with the published receipt', async () => {
+  const helper = scripted();
+  let staged;
+  const result = await fake(helper, { onReady: (members) => { staged = members; } });
+  assert.equal(result.status, 'collected');
+  assert.equal(helper.source(), TRACE_COLLECT_HELPER_SOURCE);
+  assert.deepEqual(helper.sent.map((message) => message.op), ['open', 'plan', 'commit', 'publish']);
+  const [open, plan, , publish] = helper.sent;
+  assert.deepEqual(open, {
+    op: 'open', inbox: 'C:\\Users\\synthetic\\NITraces', run: 'D:\\runs\\run-1', destination: 'NITraces',
+    receipt: 'trace-collection.json', staging: `.lba-trace-staging-${GEN}`, receiptTemp: `.lba-trace-collection-${GEN}.tmp`,
+  });
+  assert.deepEqual(plan, { op: 'plan', mode: 'stage', members: [DETT, 'Capture.xml'], discard: [] });
+  assert.deepEqual(staged.map((member) => member.name), [DETT, 'Capture.xml']);
+  const receipt = JSON.parse(publish.receipt);
+  assert.deepEqual(receipt, result.receipt);
+  assert.deepEqual(parseTraceCollectionReceipt(publish.receipt), receipt);
+  assert.equal(receipt.schema, 'lba-trace-collection@1');
+  assert.equal(receipt.generation, GEN);
+  assert.equal(receipt.recovered, false);
+  assert.deepEqual(receipt.members, [
+    { name: DETT, kind: 'dett', sequence: 0, ...digest(DETT, files[DETT]) },
+    { name: 'Capture.xml', kind: 'iotrace', sequence: 0, ...digest('Capture.xml', files['Capture.xml']) }]);
+  assert.doesNotMatch(publish.receipt, /synthetic\\\\|runs|Users/, 'the receipt holds names only, never paths');
+  const command = traceCollectorCommand({ SystemRoot: 'C:\\Windows' });
+  assert.equal(command.command, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  assert.deepEqual(command.args.slice(0, 6), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command']);
+  assert.deepEqual(helper.calls[0].args, traceCollectorCommand().args);
+});
+
+test('host-free: the result is returned only after the helper has exited and released its handles', async () => {
+  const helper = scripted();
+  const order = [];
+  helper.process.stdin.removeAllListeners('finish');
+  helper.process.stdin.on('finish', () => setTimeout(() => { order.push('exit'); helper.process.emit('exit', 0); }, 50));
+  const result = await fake(helper);
+  order.push('result');
+  assert.equal(result.status, 'collected');
+  assert.deepEqual(order, ['exit', 'result']);
+});
+
+test('host-free: no success without the publish confirmation', async () => {
+  const exited = await fake(scripted({ publish: (_message, out) => out.end() }));
+  assert.equal(exited.status, 'io-error');
+  const refused = await fake(scripted({
+    publish: (_message, out) => out.emit({ event: 'error', code: 'conflict', message: 'The run trace folder appeared during collection.' }),
+  }));
+  assert.equal(refused.status, 'conflict');
+  assert.match(refused.message, /appeared during collection/);
+  const pathy = await fake(scripted({
+    plan: (_message, out) => out.emit({ event: 'error', code: 'busy', message: 'C:\\Users\\someone\\NITraces\\x.txt is open' }),
+  }));
+  assert.equal(pathy.status, 'busy');
+  assert.doesNotMatch(pathy.message, /someone/, 'helper text with a path is not shown');
+});
+
+test('host-free: planner refusals abort before any plan is sent', async () => {
+  const cases = [
+    [[entry('Capture.xml'), entry('Capture.000002.xml'), entry(DETT)], 'gap'],
+    [[entry('Capture.xml'), entry('Other.xml'), entry(DETT)], 'competing-set'],
+    [[entry('Capture.xml'), entry(DETT), entry('old.det')], 'competing-set'],
+    [[entry('Capture.xml'), entry(DETT), entry('DETT.TXT')], 'competing-set'],
+    [[entry('Capture.xml')], 'missing'],
+    [[], 'missing'],
+    [[entry('Capture.xml'), entry(DETT), entry('trailing. ')], 'invalid-name'],
+  ];
+  for (const [inbox, status] of cases) {
+    const helper = scripted({ open: (_message, out) => out.emit(opened({ inbox })) });
+    const result = await fake(helper);
+    assert.equal(result.status, status, JSON.stringify(inbox));
+    assert.deepEqual(helper.sent.map((message) => message.op), ['open', 'abort']);
+  }
+});
+
+test('host-free: reparse or folder members, a late rollover part and helper refusals map to typed outcomes', async () => {
+  const junction = scripted({ open: (_m, out) => out.emit(opened({ inbox: [entry(DETT), entry('Capture.xml', { reparse: true })] })) });
+  assert.equal((await fake(junction)).status, 'unsafe-path');
+  const folder = scripted({ open: (_m, out) => out.emit(opened({ inbox: [entry(DETT, { directory: true }), entry('Capture.xml')] })) });
+  assert.equal((await fake(folder)).status, 'unsafe-path');
+  const late = scripted({ commit: (_m, out) => out.emit({ event: 'recheck', inbox: [...opened().inbox, entry('Capture.000001.xml')] }) });
+  assert.equal((await fake(late)).status, 'changed');
+  assert.deepEqual(late.sent.map((message) => message.op), ['open', 'plan', 'commit', 'abort']);
+  const stray = scripted({ commit: (_m, out) => out.emit({ event: 'recheck', inbox: [...opened().inbox, entry('late.det')] }) });
+  assert.equal((await fake(stray)).status, 'changed');
+  for (const code of ['busy', 'missing', 'changed', 'unsafe-path', 'io-error', 'invalid-name']) {
+    const result = await fake(scripted({ plan: (_m, out) => out.emit({ event: 'error', code, message: 'Synthetic refusal.' }) }));
+    assert.equal(result.status, code);
+  }
+  const empty = scripted({ plan: (_m, out) => out.emit({ event: 'ready', members: [digest(DETT, ''), readyMembers[1]] }) });
+  const result = await fake(empty);
+  assert.equal(result.status, 'missing');
+  assert.match(result.message, /is empty/);
+  assert.equal(empty.sent.at(-1).op, 'abort');
+});
+
+test('host-free: malformed, out-of-order, unknown and silent helper output is an io-error', async () => {
+  const cases = [
+    { open: (_m, out) => out.raw('not json\n') },
+    { open: (_m, out) => out.raw('[1]\n') },
+    { open: (_m, out) => out.emit({ event: 'ready', members: [] }) },
+    { open: (_m, out) => out.emit({ event: 'error', code: 'collected' }) },
+    { open: (_m, out) => out.emit(opened({ inbox: [{ name: DETT }] })) },
+    { open: (_m, out) => out.emit(opened({ receipt: 7 })) },
+    { plan: (_m, out) => out.emit({ event: 'ready', members: [{ ...readyMembers[0], sha256: 'ABC' }, readyMembers[1]] }) },
+    { plan: (_m, out) => out.emit({ event: 'ready', members: [readyMembers[1], readyMembers[0]] }) },
+    { plan: (_m, out) => out.end() },
+  ];
+  for (const steps of cases) assert.equal((await fake(scripted(steps))).status, 'io-error');
+  const silent = scripted({ open: () => undefined });
+  const started = Date.now();
+  const result = await fake(silent, { timeoutMs: 100 });
+  assert.equal(result.status, 'io-error');
+  assert.match(result.message, /timed out/);
+  assert.equal(silent.process.killed, true);
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('host-free: existing destinations are verified no-ops or conflicts, and owned leftovers alone are discarded', async () => {
+  const destination = (members) => ({ directory: true, reparse: false, members: members.map((member) => ({ ...entry(member.name), ...member })) });
+  const previous = { schema: 'lba-trace-collection@1', status: 'collected', generation: 'f'.repeat(32), startedUtc: '2026-12-08T16:00:00.000Z',
+    publishedUtc: '2026-12-08T16:01:00.000Z', recovered: false,
+    members: [{ name: DETT, kind: 'dett', sequence: 0, ...readyMembers[0] }, { name: 'Capture.xml', kind: 'iotrace', sequence: 0, ...readyMembers[1] }] };
+  const compare = (state, steps = {}) => scripted({
+    open: (_m, out) => out.emit(opened(state)),
+    plan: (message, out) => out.emit({ event: 'hashed', members: readyMembers }),
+    receipt: (_m, out) => out.emit({ event: 'done' }),
+    ...steps,
+  });
+
+  const same = compare({ destination: destination(readyMembers), receipt: JSON.stringify(previous) });
+  const noop = await fake(same);
+  assert.equal(noop.status, 'already-collected');
+  assert.deepEqual(noop.receipt, previous);
+  assert.deepEqual(same.sent.map((message) => message.op), ['open', 'plan', 'abort']);
+  assert.equal(same.sent[1].mode, 'compare');
+
+  const recovered = compare({ destination: destination(readyMembers) });
+  const result = await fake(recovered);
+  assert.equal(result.status, 'already-collected');
+  assert.equal(result.receipt.recovered, true);
+  assert.deepEqual(recovered.sent.map((message) => message.op), ['open', 'plan', 'receipt']);
+
+  for (const state of [
+    { destination: destination([readyMembers[0], { ...readyMembers[1], sha256: sha('other') }]) },
+    { destination: destination([readyMembers[0], { ...readyMembers[1], name: 'capture.xml' }]) },
+    { destination: destination([...readyMembers, digest('extra.txt', 'x')]) },
+    { destination: destination(readyMembers), receipt: '{"schema":"other"}' },
+    { destination: destination(readyMembers), receipt: JSON.stringify({ ...previous, members: [previous.members[0], { ...previous.members[1], bytes: 99 }] }) },
+    { destination: { directory: false, reparse: false, members: [] } },
+  ]) {
+    const helper = compare(state);
+    assert.equal((await fake(helper)).status, 'conflict', JSON.stringify(state).slice(0, 120));
+    assert.equal(helper.sent.at(-1).op, 'abort');
+  }
+  const orphanReceipt = scripted({ open: (_m, out) => out.emit(opened({ receipt: JSON.stringify(previous) })) });
+  assert.equal((await fake(orphanReceipt)).status, 'conflict');
+  assert.deepEqual(orphanReceipt.sent.map((message) => message.op), ['open', 'abort']);
+  const linked = scripted({ open: (_m, out) => out.emit(opened({ destination: { directory: true, reparse: true, members: [] } })) });
+  assert.equal((await fake(linked)).status, 'unsafe-path');
+
+  const leftovers = scripted({ open: (_m, out) => out.emit(opened({ run: [entry(`.lba-trace-staging-${'a'.repeat(32)}`, { directory: true }),
+    entry(`.lba-trace-collection-${'b'.repeat(32)}.tmp`), entry('.lba-trace-staging-mine'), entry('capture.json'), entry('NITraces.old', { directory: true })] })) });
+  assert.equal((await fake(leftovers)).status, 'collected');
+  assert.deepEqual(leftovers.sent[1].discard, [`.lba-trace-staging-${'a'.repeat(32)}`, `.lba-trace-collection-${'b'.repeat(32)}.tmp`]);
+});
+
+test('host-free: malformed responses, invalid receipts, a stuck helper and bad arguments are refused safely', async () => {
+  assert.equal(traceCollectorCommand({}).command, 'powershell.exe');
+  assert.equal(traceCollectorCommand({ SYSTEMROOT: 'D:\\Win' }).command, 'D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  await assert.rejects(fake(scripted(), { generation: 'XYZ' }), /generation/);
+  const destination = (extra) => opened({ destination: { directory: true, reparse: false, members: [], ...extra } });
+  for (const steps of [
+    { open: (_m, out) => out.emit(opened({ inbox: 'x' })) },
+    { open: (_m, out) => out.emit(opened({ destination: 5 })) },
+    { open: (_m, out) => out.emit(destination({ members: 'x' })) },
+    { plan: (_m, out) => out.emit({ event: 'ready', members: 'x' }) },
+    { commit: (_m, out) => out.emit({ event: 'recheck', inbox: 'x' }) },
+  ]) {
+    assert.equal((await fake(scripted(steps))).status, 'io-error');
+  }
+  const folderMember = scripted({
+    open: (_m, out) => out.emit(destination({ members: [entry(DETT, { directory: true }), entry('Capture.xml', readyMembers[1])] })),
+    plan: (_m, out) => out.emit({ event: 'hashed', members: readyMembers }),
+  });
+  assert.equal((await fake(folderMember)).status, 'conflict');
+  const abortLost = scripted({ open: (_m, out) => out.emit(opened({ inbox: [] })), abort: (_m, out) => out.end() });
+  assert.equal((await fake(abortLost)).status, 'missing');
+  const valid = { schema: 'lba-trace-collection@1', status: 'collected', generation: GEN, startedUtc: NOW().toISOString(),
+    publishedUtc: NOW().toISOString(), recovered: false,
+    members: [{ name: DETT, kind: 'dett', sequence: 0, ...readyMembers[0] }, { name: 'Capture.xml', kind: 'iotrace', sequence: 0, ...readyMembers[1] }] };
+  assert.ok(parseTraceCollectionReceipt(JSON.stringify(valid)));
+  for (const text of ['not json', '[]', 'null', JSON.stringify({ ...valid, members: [{ ...valid.members[0], path: 'C:\\x' }, valid.members[1]] }),
+    JSON.stringify({ ...valid, members: [{ ...valid.members[0], sha256: 'ABC' }, valid.members[1]] })]) {
+    assert.equal(parseTraceCollectionReceipt(text), undefined, text);
+  }
+  const stuck = scripted();
+  stuck.process.stdin.removeAllListeners('finish');
+  assert.equal((await fake(stuck)).status, 'collected');
+  assert.equal(stuck.process.killed, true, 'a helper that ignores the closed stdin is killed before the result returns');
+});
+
+test('host-free: Linux and unsafe paths return before any helper starts', async () => {
+  const helper = scripted();
+  assert.equal((await fake(helper, { platform: 'linux' })).status, 'unsupported-platform');
+  for (const [inbox, runFolder] of [
+    ['\\\\server\\share\\NITraces', 'D:\\runs\\run-1'], ['NITraces', 'D:\\runs\\run-1'], ['\\\\?\\C:\\NITraces', 'D:\\runs\\run-1'],
+    ['C:\\Users\\synthetic\\NITraces', 'C:\\Users\\synthetic\\NITraces\\run-1'], ['C:\\runs\\run-1\\inbox', 'C:\\RUNS\\run-1'],
+    ['C:\\', 'D:\\runs\\run-1'], ['C:\\a\\b:stream', 'D:\\runs\\run-1'],
+  ]) {
+    assert.equal((await fake(helper, { inbox, runFolder })).status, 'unsafe-path', inbox);
+  }
+  assert.equal(helper.calls.length, 0);
+});
+
+// ---------- Windows: the real PowerShell helper on synthetic temp trees ----------
+const windows = process.platform === 'win32';
+const native = { skip: windows ? false : 'Windows PowerShell helper (Windows only)' };
+
+function tree(inboxFiles) {
+  const root = mkdtempSync(join(tmpdir(), 'lba-215-collect-'));
+  const inbox = join(root, 'NITraces');
+  const run = join(root, 'run-00000000-0000-4000-8000-000000000000');
+  mkdirSync(inbox);
+  mkdirSync(run);
+  for (const [name, data] of Object.entries(inboxFiles)) writeFileSync(join(inbox, name), data);
+  return { root, inbox, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+const collect = (fixture, extra = {}) => collectTraces({ inbox: fixture.inbox, runFolder: fixture.run, timeoutMs: 120_000, ...extra });
+const listing = (folder) => readdirSync(folder).sort();
+const inboxDigest = (fixture) => Object.fromEntries(listing(fixture.inbox).map((name) => [name, sha(readFileSync(join(fixture.inbox, name)))]));
+const ran = [];
+
+function multipart(base = 'Session 7') {
+  // NI's "200 KB" limit is 200 × 1024 B and parts overshoot to the next record boundary (up to ~0.6 KB); sizes never matter.
+  const parts = {
+    'Bench Run.TXT': Buffer.from([0xef, 0xbb, 0xbf, 0x41, 0x09, 0xff, 0x0d, 0x0a]),
+    [`${base}.Xml`]: Buffer.alloc(204_800 + 611, 1),
+    [`${base.toUpperCase()}.000001.XML`]: Buffer.alloc(204_800, 2),
+    [`${base.toLowerCase()}.000002.xml`]: Buffer.alloc(204_800 + 7, 3),
+    [`${base}.000003.xml`]: Buffer.from('<short/>'),
+  };
+  return parts;
+}
+
+async function expectCollected(fixture, expected) {
+  const before = inboxDigest(fixture);
+  const result = await collect(fixture);
+  assert.equal(result.status, 'collected', result.message);
+  const published = join(fixture.run, 'NITraces');
+  assert.deepEqual(listing(published), Object.keys(expected).sort(), 'exact names, case included');
+  for (const [name, data] of Object.entries(expected)) {
+    assert.equal(sha(readFileSync(join(published, name))), sha(data), name);
+  }
+  assert.deepEqual(listing(fixture.run), ['NITraces', 'trace-collection.json'], 'no staging or temporary receipt is left');
+  const receipt = readFileSync(join(fixture.run, 'trace-collection.json'), 'utf8');
+  assert.deepEqual(parseTraceCollectionReceipt(receipt), result.receipt);
+  assert.ok(!receipt.includes(fixture.root) && !receipt.includes(tmpdir()), 'the receipt holds no paths');
+  assert.deepEqual(inboxDigest(fixture), before, 'the inbox is never changed');
+  return result;
+}
+
+test('windows: native any-name layout, unsplit XML and a 3+1-part case-mixed family keep exact names and bytes', native, async () => {
+  const single = tree({ [DETT]: 'synthetic\t0\r\n', 'Capture.xml': '<synthetic/>', 'desktop.ini': '[x]' });
+  try {
+    const result = await expectCollected(single, { [DETT]: 'synthetic\t0\r\n', 'Capture.xml': '<synthetic/>' });
+    assert.deepEqual(result.receipt.members.map((member) => [member.name, member.kind, member.sequence]),
+      [[DETT, 'dett', 0], ['Capture.xml', 'iotrace', 0]]);
+  } finally {
+    single.cleanup();
+  }
+  const parts = multipart();
+  const split = tree(parts);
+  try {
+    const result = await expectCollected(split, parts);
+    assert.deepEqual(result.receipt.members.map((member) => member.sequence), [0, 0, 1, 2, 3]);
+    assert.equal(result.receipt.members.at(-1).bytes, 8, 'short last part');
+  } finally {
+    split.cleanup();
+  }
+  ran.push('native layout', 'unsplit XML', 'multi-part any-name family', 'byte/name fidelity');
+});
+
+test('windows: no files, DETT only, gaps, competing sets and leftovers are refused without publishing', native, async () => {
+  const cases = [
+    [{}, 'missing'],
+    [{ [DETT]: 'x' }, 'missing'],
+    [{ [DETT]: 'x', 'Capture.xml': 'a', 'Capture.000002.xml': 'c' }, 'gap'],
+    [{ [DETT]: 'x', 'Capture.xml': 'a', 'Other.xml': 'b' }, 'competing-set'],
+    [{ [DETT]: 'x', 'second.txt': 'y', 'Capture.xml': 'a' }, 'competing-set'],
+    [{ [DETT]: 'x', 'Capture.xml': 'a', 'old.det': 'd' }, 'competing-set'],
+    [{ [DETT]: 'x', 'Capture.xml': 'a', 'old.nitrace': 'd' }, 'competing-set'],
+    [{ [DETT]: 'x', 'Capture.xml': 'a', 'old.csv': 'd' }, 'competing-set'],
+  ];
+  for (const [inbox, status] of cases) {
+    const fixture = tree(inbox);
+    try {
+      const before = inboxDigest(fixture);
+      assert.equal((await collect(fixture)).status, status, Object.keys(inbox).join());
+      assert.deepEqual(listing(fixture.run), []);
+      assert.deepEqual(inboxDigest(fixture), before);
+    } finally {
+      fixture.cleanup();
+    }
+  }
+  const absent = tree({});
+  try {
+    rmSync(absent.inbox, { recursive: true });
+    assert.equal((await collect(absent)).status, 'missing');
+  } finally {
+    absent.cleanup();
+  }
+  ran.push('no files', 'DETT only', 'gap', 'competing sets', 'leftover .det/.nitrace/.csv', 'missing inbox');
+});
+
+test('windows: an identical destination is a no-op and a different one conflicts untouched', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  try {
+    const first = await expectCollected(fixture, inbox);
+    const receipt = readFileSync(join(fixture.run, 'trace-collection.json'));
+    const again = await collect(fixture);
+    assert.equal(again.status, 'already-collected');
+    assert.deepEqual(again.receipt, first.receipt);
+    assert.deepEqual(readFileSync(join(fixture.run, 'trace-collection.json')), receipt);
+    writeFileSync(join(fixture.inbox, 'Capture.xml'), '<b/>');
+    const different = await collect(fixture);
+    assert.equal(different.status, 'conflict');
+    assert.equal(readFileSync(join(fixture.run, 'NITraces', 'Capture.xml'), 'utf8'), '<a/>');
+    assert.deepEqual(readFileSync(join(fixture.run, 'trace-collection.json')), receipt);
+  } finally {
+    fixture.cleanup();
+  }
+  const manual = tree(inbox);
+  try {
+    mkdirSync(join(manual.run, 'NITraces'));
+    writeFileSync(join(manual.run, 'NITraces', 'other.txt'), 'operator file');
+    assert.equal((await collect(manual)).status, 'conflict');
+    assert.deepEqual(listing(join(manual.run, 'NITraces')), ['other.txt']);
+    assert.deepEqual(listing(manual.run), ['NITraces']);
+  } finally {
+    manual.cleanup();
+  }
+  ran.push('identical destination no-op', 'different destination conflict');
+});
+
+test('windows: a source still open for writing is busy and nothing is staged', native, async () => {
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
+  const writer = openSync(join(fixture.inbox, DETT), 'r+');
+  try {
+    const result = await collect(fixture);
+    assert.equal(result.status, 'busy', result.message);
+    assert.deepEqual(listing(fixture.run), []);
+  } finally {
+    closeSync(writer);
+    fixture.cleanup();
+  }
+  ran.push('busy source');
+});
+
+test('windows: a source touched after it was copied is busy at commit, nothing is published and a retry collects', native, async () => {
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>', 'Capture.000001.xml': '<b/>' });
+  try {
+    const result = await collect(fixture, {
+      // Attribute writes are not blocked by the helper's read-only share; the last-write snapshot must catch them.
+      onReady: () => utimesSync(join(fixture.inbox, 'Capture.000001.xml'), new Date(), new Date('2030-01-01T00:00:00Z')),
+    });
+    assert.equal(result.status, 'busy', result.message);
+    assert.deepEqual(listing(fixture.run), [], 'staging removed, no NITraces, no receipt');
+    assert.equal((await collect(fixture)).status, 'collected');
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('source changed after copy');
+});
+
+test('windows: a late rollover part at the ready/commit pause is changed and nothing is published', native, async () => {
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>', 'Capture.000001.xml': '<b/>' });
+  try {
+    let staged;
+    const result = await collect(fixture, {
+      onReady: (members) => {
+        staged = members.map((member) => member.name);
+        assert.ok(listing(fixture.run).some((name) => name.startsWith('.lba-trace-staging-')));
+        writeFileSync(join(fixture.inbox, 'Capture.000002.xml'), '<late/>');
+      },
+    });
+    assert.equal(result.status, 'changed', result.message);
+    assert.deepEqual(staged, [DETT, 'Capture.xml', 'Capture.000001.xml']);
+    assert.deepEqual(listing(fixture.run), [], 'staging removed, no NITraces, no receipt');
+    const retry = await collect(fixture);
+    assert.equal(retry.status, 'collected');
+    assert.equal(retry.receipt.members.length, 4);
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('late rollover at ready/commit');
+});
+
+test('windows: junctions in the inbox path, as a candidate or as the destination are unsafe-path', native, async () => {
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
+  try {
+    const alias = join(fixture.root, 'alias');
+    symlinkSync(fixture.inbox, alias, 'junction');
+    assert.equal((await collect({ ...fixture, inbox: alias })).status, 'unsafe-path');
+    const viaParent = join(fixture.root, 'parent-alias');
+    symlinkSync(fixture.root, viaParent, 'junction');
+    assert.equal((await collect({ ...fixture, inbox: join(viaParent, 'NITraces') })).status, 'unsafe-path');
+    assert.deepEqual(listing(fixture.run), []);
+    rmSync(join(fixture.inbox, 'Capture.xml'));
+    const elsewhere = join(fixture.root, 'elsewhere');
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(fixture.inbox, 'Capture.xml'), 'junction');
+    assert.equal((await collect(fixture)).status, 'unsafe-path');
+    assert.deepEqual(listing(fixture.run), []);
+  } finally {
+    fixture.cleanup();
+  }
+  const destination = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
+  try {
+    const target = join(destination.root, 'target');
+    mkdirSync(target);
+    symlinkSync(target, join(destination.run, 'NITraces'), 'junction');
+    assert.equal((await collect(destination)).status, 'unsafe-path');
+    assert.deepEqual(listing(target), []);
+  } finally {
+    destination.cleanup();
+  }
+  ran.push('junction inbox path', 'junction ancestor', 'junction candidate', 'junction destination');
+});
+
+test('windows: an interrupted transaction is recovered by verification on retry', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  try {
+    let helper;
+    const killed = await collect(fixture, {
+      spawn: (command, args) => (helper = spawnTraceCollector(command, args)),
+      onReady: async () => {
+        const exited = new Promise((resolve) => helper.once('exit', resolve));
+        helper.kill();
+        await exited;
+      },
+    });
+    assert.equal(killed.status, 'io-error');
+    const leftover = listing(fixture.run);
+    assert.equal(leftover.length, 1);
+    assert.match(leftover[0], /^\.lba-trace-staging-[0-9a-f]{32}$/);
+    await expectCollected(fixture, inbox);
+  } finally {
+    fixture.cleanup();
+  }
+  const published = tree(inbox);
+  try {
+    mkdirSync(join(published.run, 'NITraces'));
+    for (const [name, data] of Object.entries(inbox)) writeFileSync(join(published.run, 'NITraces', name), data);
+    writeFileSync(join(published.run, `.lba-trace-collection-${'c'.repeat(32)}.tmp`), 'partial');
+    const result = await collect(published);
+    assert.equal(result.status, 'already-collected', result.message);
+    assert.equal(result.receipt.recovered, true);
+    assert.deepEqual(listing(published.run), ['NITraces', 'trace-collection.json']);
+    assert.deepEqual(parseTraceCollectionReceipt(readFileSync(join(published.run, 'trace-collection.json'), 'utf8')), result.receipt);
+    assert.equal((await collect(published)).status, 'already-collected');
+  } finally {
+    published.cleanup();
+  }
+  ran.push('interrupted staging retry', 'published-without-receipt recovery');
+});
+
+test('windows integration cases run', native, () => {
+  console.log(`# windows trace-collect cases: ${ran.join('; ')}`);
+  assert.ok(ran.length >= 20);
+});

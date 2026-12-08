@@ -1,0 +1,501 @@
+/**
+ * LBA-REQ-141 (ADR-0103): the Windows post-Stop trace collection transaction. One Windows PowerShell 5.1 helper
+ * (`traceCollectHelper.ts`) holds every handle; this module chooses the set with the planner in `traceInbox.ts` and
+ * reports success only after the helper has published the verified copy and its receipt. It never reads the profile
+ * by itself: the inbox and run folder are explicit. There is no UI, command, setting or Stop-flow integration here.
+ */
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import * as path from 'node:path';
+import { planTraceInbox, sameTraceInboxManifest, traceInboxManifest, TraceInboxDigest, TraceInboxError, TraceInboxMember } from './traceInbox';
+import { TRACE_COLLECT_HELPER_SOURCE, TRACE_COLLECT_HELPER_TYPE } from './traceCollectHelper';
+
+export const TRACE_COLLECTION_DESTINATION = 'NITraces';
+export const TRACE_COLLECTION_RECEIPT = 'trace-collection.json';
+export const TRACE_COLLECTION_SCHEMA = 'lba-trace-collection@1';
+const GENERATION = /^[0-9a-f]{32}$/;
+// Names this collector creates in a run folder; only these are ever discarded, and only on a later attempt.
+const OWNED = [/^\.lba-trace-staging-[0-9a-f]{32}$/, /^\.lba-trace-collection-[0-9a-f]{32}\.tmp$/];
+const stagingName = (generation: string) => `.lba-trace-staging-${generation}`;
+const receiptTempName = (generation: string) => `.lba-trace-collection-${generation}.tmp`;
+
+export type TraceCollectionRefusal = 'busy' | 'missing' | 'gap' | 'competing-set' | 'invalid-name' | 'changed' | 'conflict'
+  | 'unsafe-path' | 'io-error' | 'unsupported-platform';
+
+export interface TraceCollectionReceipt {
+  schema: typeof TRACE_COLLECTION_SCHEMA;
+  status: 'collected';
+  generation: string;
+  startedUtc: string;
+  publishedUtc: string;
+  /** True when a retry found the published folder without its receipt and verified it against the inbox. */
+  recovered: boolean;
+  members: TraceInboxDigest[];
+}
+
+export type TraceCollectionResult =
+  | { status: 'collected' | 'already-collected'; receipt: TraceCollectionReceipt }
+  | { status: TraceCollectionRefusal; message: string };
+
+/** The subset of a child process the protocol needs; tests replace it with a scripted fake. */
+export interface TraceCollectorProcess {
+  stdin: NodeJS.WritableStream;
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+  kill(): unknown;
+  once(event: 'error', listener: (error: Error) => void): unknown;
+  once(event: 'exit', listener: () => void): unknown;
+}
+
+export type TraceCollectorSpawn = (command: string, args: readonly string[]) => TraceCollectorProcess;
+
+export interface TraceCollectionRequest {
+  /** The capture account's trace inbox, e.g. `%USERPROFILE%\NITraces`; never derived here. */
+  inbox: string;
+  /** The stopped run's folder; `NITraces` and the receipt are created inside it. */
+  runFolder: string;
+  platform?: NodeJS.Platform;
+  spawn?: TraceCollectorSpawn;
+  generation?: string;
+  now?: () => Date;
+  timeoutMs?: number;
+  /** Called after every member is staged and verified, before the final inbox recheck and publication. */
+  onReady?: (staged: readonly TraceInboxDigest[]) => void | Promise<void>;
+}
+
+const MESSAGES: Record<TraceCollectionRefusal, string> = {
+  busy: 'A trace is still open in DETT or NI I/O Trace. Finish saving and close the export, then retry.',
+  missing: 'The trace inbox is missing or incomplete.',
+  gap: 'The NI I/O Trace XML family has a gap.',
+  'competing-set': 'The trace inbox holds more than one candidate set.',
+  'invalid-name': 'The trace inbox holds a name that is not a plain Windows file name.',
+  changed: 'The trace inbox changed during collection (for example a late split part); nothing was published. Retry when both writers have finished.',
+  conflict: 'The run already holds different traces or collection files; they were left untouched.',
+  'unsafe-path': 'The inbox or run folder is not a plain local folder (junction, link, network or unsupported volume); nothing was collected.',
+  'io-error': 'Trace collection failed; nothing was reported as collected.',
+  'unsupported-platform': 'Trace collection from the capture account inbox is available on Windows only.',
+};
+const HELPER_CODES = new Set<string>(['busy', 'missing', 'changed', 'conflict', 'unsafe-path', 'invalid-name', 'io-error']);
+
+class Refusal extends Error {
+  constructor(readonly code: TraceCollectionRefusal, message?: string) {
+    super(message ?? MESSAGES[code]);
+  }
+}
+
+class ProtocolError extends Error {}
+
+const BOOTSTRAP = [
+  "$ErrorActionPreference='Stop'",
+  "$ProgressPreference='SilentlyContinue'",
+  '$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))',
+  'Add-Type -TypeDefinition $s -Language CSharp -ReferencedAssemblies System.Web.Extensions | Out-Null',
+  `exit [${TRACE_COLLECT_HELPER_TYPE}]::Run()`,
+].join(';');
+
+/** Windows PowerShell 5.1 from System32 (not a PATH lookup), without profile, with the bootstrap that reads the source. */
+export function traceCollectorCommand(env: NodeJS.ProcessEnv = process.env): { command: string; args: string[] } {
+  const root = env.SystemRoot || env.SYSTEMROOT;
+  return {
+    command: root ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe',
+    args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', BOOTSTRAP],
+  };
+}
+
+export const spawnTraceCollector: TraceCollectorSpawn = (command, args) => {
+  const child = spawn(command, [...args], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  return child as unknown as TraceCollectorProcess;
+};
+
+type Json = Record<string, unknown>;
+
+/** JSON-lines reader over the helper's stdout with an overall deadline. */
+class HelperSession {
+  private buffer = '';
+  private readonly queue: Json[] = [];
+  private waiter?: { resolve: (value: Json) => void; reject: (error: Error) => void };
+  private failure?: Error;
+  private readonly timer: NodeJS.Timeout;
+  private readonly exited: Promise<void>;
+
+  constructor(private readonly child: TraceCollectorProcess, timeoutMs: number) {
+    this.exited = new Promise((resolve) => {
+      child.once('exit', () => resolve());
+      child.once('error', () => resolve());
+    });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => this.receive(chunk));
+    child.stdout.on('end', () => this.fail(new ProtocolError('The trace collection helper exited before it finished.')));
+    child.stderr.on('data', () => undefined);
+    child.stdin.on('error', () => this.fail(new ProtocolError('The trace collection helper stopped reading.')));
+    child.once('error', () => this.fail(new ProtocolError('The trace collection helper could not start.')));
+    this.timer = setTimeout(() => {
+      this.fail(new ProtocolError('The trace collection helper timed out.'));
+      this.child.kill();
+    }, timeoutMs);
+  }
+
+  private receive(chunk: string): void {
+    this.buffer += chunk;
+    let end: number;
+    while ((end = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, end).replace(/\r$/, '');
+      this.buffer = this.buffer.slice(end + 1);
+      let message: unknown;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        this.fail(new ProtocolError('The trace collection helper returned an invalid response.'));
+        return;
+      }
+      if (!message || typeof message !== 'object' || Array.isArray(message) || typeof (message as Json).event !== 'string') {
+        this.fail(new ProtocolError('The trace collection helper returned an invalid response.'));
+        return;
+      }
+      this.queue.push(message as Json);
+    }
+    this.deliver();
+  }
+
+  private fail(error: Error): void {
+    if (!this.failure) this.failure = error;
+    this.deliver();
+  }
+
+  private deliver(): void {
+    if (!this.waiter) return;
+    const waiter = this.waiter;
+    if (this.queue.length) {
+      this.waiter = undefined;
+      waiter.resolve(this.queue.shift()!);
+    } else if (this.failure) {
+      this.waiter = undefined;
+      waiter.reject(this.failure);
+    }
+  }
+
+  next(): Promise<Json> {
+    if (this.waiter) throw new Error('One protocol read at a time.');
+    return new Promise((resolve, reject) => {
+      this.waiter = { resolve, reject };
+      this.deliver();
+    });
+  }
+
+  send(message: Json): void {
+    if (this.failure) throw this.failure;
+    this.child.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
+  async expect(event: string): Promise<Json> {
+    const message = await this.next();
+    if (message.event === 'error') {
+      const code = message.code;
+      if (typeof code !== 'string' || !HELPER_CODES.has(code)) {
+        throw new ProtocolError('The trace collection helper returned an unknown refusal.');
+      }
+      throw new Refusal(code as TraceCollectionRefusal, helperMessage(code as TraceCollectionRefusal, message.message));
+    }
+    if (message.event !== event) throw new ProtocolError('The trace collection helper answered out of order.');
+    return message;
+  }
+
+  /** Best effort: lets the helper remove its own staging before the process ends. */
+  async abort(): Promise<void> {
+    try {
+      this.send({ op: 'abort' });
+      await this.next();
+    } catch {
+      // The helper discards its staging on any failure, and a later attempt discards leftovers.
+    }
+  }
+
+  /** Resolves once the helper has exited, so none of its handles outlive the collection result. */
+  async close(): Promise<void> {
+    clearTimeout(this.timer);
+    if (!this.failure) this.failure = new ProtocolError('The trace collection session is closed.');
+    try {
+      this.child.stdin.end();
+    } catch {
+      // Already closed.
+    }
+    // A helper that does not exit after its stdin closes is not left running.
+    if (await this.exitedWithin(5000)) return;
+    this.child.kill();
+    await this.exitedWithin(5000);
+  }
+
+  private exitedWithin(ms: number): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+    });
+    return Promise.race([this.exited.then(() => true), late]).finally(() => clearTimeout(timer));
+  }
+}
+
+/** The helper's own text is shown only when it is a short plain sentence without any path. */
+function helperMessage(code: TraceCollectionRefusal, text: unknown): string {
+  return typeof text === 'string' && /^[ -~]{1,200}$/.test(text) && !/[\\/]/.test(text)
+    ? `${text} ${MESSAGES[code]}` : MESSAGES[code];
+}
+
+interface Listed {
+  name: string;
+  directory: boolean;
+  reparse: boolean;
+}
+
+interface Opened {
+  inbox: Listed[];
+  run: Listed[];
+  destination: null | { directory: boolean; reparse: boolean; members: (Listed & { bytes?: number; sha256?: string })[] };
+  receipt: string | null;
+}
+
+const invalid = () => new ProtocolError('The trace collection helper returned an invalid response.');
+
+function listing(value: unknown): Listed[] {
+  if (!Array.isArray(value)) throw invalid();
+  return value.map((item) => {
+    if (!item || typeof item !== 'object' || typeof item.name !== 'string' || typeof item.directory !== 'boolean'
+      || typeof item.reparse !== 'boolean') throw invalid();
+    return { name: item.name, directory: item.directory, reparse: item.reparse };
+  });
+}
+
+function digests(value: unknown): { name: string; bytes: number; sha256: string }[] {
+  if (!Array.isArray(value)) throw invalid();
+  return value.map((item) => {
+    if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !Number.isSafeInteger(item.bytes) || item.bytes < 0
+      || typeof item.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(item.sha256)) throw invalid();
+    return { name: item.name, bytes: item.bytes, sha256: item.sha256 };
+  });
+}
+
+function opened(message: Json): Opened {
+  const destination = message.destination;
+  let parsed: Opened['destination'] = null;
+  if (destination !== null) {
+    if (!destination || typeof destination !== 'object') throw invalid();
+    const value = destination as Json;
+    if (typeof value.directory !== 'boolean' || typeof value.reparse !== 'boolean' || !Array.isArray(value.members)) throw invalid();
+    const members = listing(value.members).map((entry, index) => {
+      const raw = (value.members as Json[])[index];
+      if (entry.directory || entry.reparse) return entry;
+      const [digest] = digests([{ name: entry.name, bytes: raw.bytes, sha256: raw.sha256 }]);
+      return { ...entry, bytes: digest.bytes, sha256: digest.sha256 };
+    });
+    parsed = { directory: value.directory, reparse: value.reparse, members };
+  }
+  if (message.receipt !== null && typeof message.receipt !== 'string') throw invalid();
+  return { inbox: listing(message.inbox), run: listing(message.run), destination: parsed, receipt: message.receipt as string | null };
+}
+
+function planned(names: readonly string[]): TraceInboxMember[] {
+  try {
+    return planTraceInbox(names);
+  } catch (error) {
+    if (!(error instanceof TraceInboxError)) throw error;
+    const code: TraceCollectionRefusal = error.code === 'invalid-name' ? 'invalid-name'
+      : error.code === 'missing' ? 'missing' : error.code === 'gap' ? 'gap'
+        : error.code === 'invalid-digest' ? 'io-error' : 'competing-set';
+    throw new Refusal(code, error.message);
+  }
+}
+
+/** Plan members must be plain regular files in the enumeration, never folders, junctions or links. */
+function requirePlainMembers(plan: readonly TraceInboxMember[], entries: readonly Listed[]): void {
+  for (const member of plan) {
+    const entry = entries.find((item) => item.name === member.name);
+    if (!entry || entry.directory || entry.reparse) {
+      throw new Refusal('unsafe-path', `"${member.name}" is a folder, junction or link, not a saved trace. Nothing was collected.`);
+    }
+  }
+}
+
+function manifestOf(plan: readonly TraceInboxMember[], value: unknown): TraceInboxDigest[] {
+  const list = digests(value);
+  if (list.length !== plan.length || list.some((item, index) => item.name !== plan[index].name)) throw invalid();
+  const empty = list.find((item) => item.bytes === 0);
+  if (empty) throw new Refusal('missing', `"${empty.name}" is empty. Save the export again, then retry.`);
+  return traceInboxManifest(list.map((item, index) => ({ ...plan[index], bytes: item.bytes, sha256: item.sha256 })));
+}
+
+/** Exact names (case included), lengths and SHA-256 of a published folder against the source manifest. */
+function sameDestination(destination: NonNullable<Opened['destination']>, manifest: readonly TraceInboxDigest[]): boolean {
+  if (destination.members.length !== manifest.length) return false;
+  return manifest.every((member) => destination.members.some((entry) => entry.name === member.name && !entry.directory
+    && !entry.reparse && entry.bytes === member.bytes && entry.sha256 === member.sha256));
+}
+
+/** Parses a receipt this collector wrote; anything else is not trusted as evidence of a previous collection. */
+export function parseTraceCollectionReceipt(text: string): TraceCollectionReceipt | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const receipt = value as Json;
+  const iso = (item: unknown) => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(item);
+  if (receipt.schema !== TRACE_COLLECTION_SCHEMA || receipt.status !== 'collected' || typeof receipt.generation !== 'string'
+    || !GENERATION.test(receipt.generation) || !iso(receipt.startedUtc) || !iso(receipt.publishedUtc)
+    || typeof receipt.recovered !== 'boolean' || !Array.isArray(receipt.members)) return undefined;
+  try {
+    const members = traceInboxManifest(receipt.members as TraceInboxDigest[]);
+    if ((receipt.members as Json[]).some((member) => Object.keys(member).sort().join() !== 'bytes,kind,name,sequence,sha256')) return undefined;
+    return {
+      schema: TRACE_COLLECTION_SCHEMA, status: 'collected', generation: receipt.generation, startedUtc: receipt.startedUtc as string,
+      publishedUtc: receipt.publishedUtc as string, recovered: receipt.recovered, members,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Absolute local drive path, normalized; UNC, device and relative paths are refused before any helper starts. */
+function localPath(value: string): string {
+  if (typeof value !== 'string' || !/^[A-Za-z]:[\\/]/.test(value) || /[\x00-\x1f"*<>?|]/.test(value) || value.slice(2).includes(':')) {
+    throw new Refusal('unsafe-path', 'The inbox and run folder must be absolute paths on a local drive.');
+  }
+  const normalized = path.win32.normalize(value).replace(/\\+$/, '');
+  if (normalized.length < 4) throw new Refusal('unsafe-path', 'The inbox and run folder cannot be a drive root.');
+  return normalized;
+}
+
+const within = (child: string, parent: string) => {
+  const a = child.toLowerCase();
+  const b = parent.toLowerCase();
+  return a === b || a.startsWith(`${b}\\`);
+};
+
+/**
+ * Collects the inbox's single DETT export and NI I/O Trace XML family into `<runFolder>\NITraces` as one verified,
+ * no-overwrite transaction, then writes `<runFolder>\trace-collection.json`. Inbox files are never moved or deleted.
+ * The caller must already hold the operator's "writers finished" acknowledgement; LBA Stop alone is never that signal
+ * (NI I/O Trace and DETT write after Stop). A source still open, or one whose size or last-write time changes while it
+ * is collected, is refused as busy (retryable); a late split part is refused as changed. Part sizes are never used.
+ */
+export async function collectTraces(request: TraceCollectionRequest): Promise<TraceCollectionResult> {
+  const platform = request.platform ?? process.platform;
+  if (platform !== 'win32') return { status: 'unsupported-platform', message: MESSAGES['unsupported-platform'] };
+  let session: HelperSession | undefined;
+  try {
+    const inbox = localPath(request.inbox);
+    const run = localPath(request.runFolder);
+    if (within(inbox, run) || within(run, inbox)) {
+      throw new Refusal('unsafe-path', 'The run folder and the trace inbox must be separate folders.');
+    }
+    const generation = request.generation ?? randomBytes(16).toString('hex');
+    if (!GENERATION.test(generation)) throw new Error('A collection generation is 32 lowercase hexadecimal digits.');
+    const now = request.now ?? (() => new Date());
+    const startedUtc = now().toISOString();
+    const { command, args } = traceCollectorCommand();
+    const child = (request.spawn ?? spawnTraceCollector)(command, args);
+    session = new HelperSession(child, request.timeoutMs ?? 10 * 60_000);
+    child.stdin.write(`${Buffer.from(TRACE_COLLECT_HELPER_SOURCE, 'utf8').toString('base64')}\n`);
+    return await transact(session, { inbox, run, generation, startedUtc, now, onReady: request.onReady });
+  } catch (error) {
+    if (error instanceof Refusal) return { status: error.code, message: error.message };
+    if (error instanceof ProtocolError) return { status: 'io-error', message: `${error.message} ${MESSAGES['io-error']}` };
+    throw error;
+  } finally {
+    await session?.close();
+  }
+}
+
+interface Transaction {
+  inbox: string;
+  run: string;
+  generation: string;
+  startedUtc: string;
+  now: () => Date;
+  onReady?: TraceCollectionRequest['onReady'];
+}
+
+async function transact(session: HelperSession, tx: Transaction): Promise<TraceCollectionResult> {
+  await session.expect('hello');
+  session.send({
+    op: 'open', inbox: tx.inbox, run: tx.run, destination: TRACE_COLLECTION_DESTINATION, receipt: TRACE_COLLECTION_RECEIPT,
+    staging: stagingName(tx.generation), receiptTemp: receiptTempName(tx.generation),
+  });
+  const state = opened(await session.expect('opened'));
+  let plan: TraceInboxMember[];
+  try {
+    plan = planned(state.inbox.map((entry) => entry.name));
+    requirePlainMembers(plan, state.inbox);
+    if (state.destination?.reparse) throw new Refusal('unsafe-path', `The run's ${TRACE_COLLECTION_DESTINATION} is a junction or link; it was left untouched.`);
+    if (state.destination && !state.destination.directory) throw new Refusal('conflict');
+    if (!state.destination && state.receipt !== null) {
+      throw new Refusal('conflict', `The run has a collection receipt but no ${TRACE_COLLECTION_DESTINATION} folder; both were left untouched.`);
+    }
+  } catch (error) {
+    await session.abort();
+    throw error;
+  }
+  const discard = state.run.map((entry) => entry.name).filter((name) => OWNED.some((pattern) => pattern.test(name)));
+  const mode = state.destination ? 'compare' : 'stage';
+  session.send({ op: 'plan', mode, members: plan.map((member) => member.name), discard });
+  const receipt = (members: TraceInboxDigest[], recovered: boolean): TraceCollectionReceipt => ({
+    schema: TRACE_COLLECTION_SCHEMA, status: 'collected', generation: tx.generation, startedUtc: tx.startedUtc,
+    publishedUtc: tx.now().toISOString(), recovered, members,
+  });
+
+  if (state.destination) {
+    const hashed = await session.expect('hashed');
+    let manifest: TraceInboxDigest[];
+    try {
+      manifest = manifestOf(plan, hashed.members);
+      if (!sameDestination(state.destination, manifest)) throw new Refusal('conflict');
+    } catch (error) {
+      await session.abort();
+      throw error;
+    }
+    if (state.receipt !== null) {
+      await session.abort();
+      const previous = parseTraceCollectionReceipt(state.receipt);
+      if (!previous || !sameTraceInboxManifest(previous.members, manifest)
+        || previous.members.some((member, index) => member.kind !== manifest[index].kind)) {
+        throw new Refusal('conflict', `The run's collection receipt does not match its ${TRACE_COLLECTION_DESTINATION}; both were left untouched.`);
+      }
+      return { status: 'already-collected', receipt: previous };
+    }
+    // Published before an interruption, receipt missing: the folder verified identical, so only the receipt is written.
+    const recovered = receipt(manifest, true);
+    session.send({ op: 'receipt', receipt: `${JSON.stringify(recovered, null, 2)}\n` });
+    await session.expect('done');
+    return { status: 'already-collected', receipt: recovered };
+  }
+
+  const ready = await session.expect('ready');
+  let manifest: TraceInboxDigest[];
+  try {
+    manifest = manifestOf(plan, ready.members);
+    await tx.onReady?.(manifest);
+  } catch (error) {
+    await session.abort();
+    throw error;
+  }
+  session.send({ op: 'commit' });
+  const recheck = await session.expect('recheck');
+  try {
+    const entries = listing(recheck.inbox);
+    let again: TraceInboxMember[];
+    try {
+      again = planTraceInbox(entries.map((entry) => entry.name));
+    } catch {
+      throw new Refusal('changed');
+    }
+    if (again.length !== plan.length || again.some((member, index) => member.name !== plan[index].name)) throw new Refusal('changed');
+    requirePlainMembers(again, entries);
+  } catch (error) {
+    await session.abort();
+    throw error instanceof Refusal && error.code === 'unsafe-path' ? new Refusal('changed') : error;
+  }
+  const collected = receipt(manifest, false);
+  session.send({ op: 'publish', receipt: `${JSON.stringify(collected, null, 2)}\n` });
+  await session.expect('published');
+  return { status: 'collected', receipt: collected };
+}

@@ -95,6 +95,13 @@ Windows race/fault tests, and an explicit filesystem-support contract.
 Do not represent interface mocks as proof of those OS guarantees.
 No native dependency is added or permissions changed here.
 
+**Update:** [ADR-0103](ADR-0103-trace-collection-transaction.md) supplies
+points 1–3 with a Windows PowerShell 5.1 `Add-Type` helper (held
+handle-relative component walk refusing reparse points, read-share-only
+sources, held-handle enumeration, `ReplaceIfExists = FALSE` publication
+relative to the held run folder) and synthetic Windows race/fault tests. Point
+4 (durable reservation/ownership across windows and reloads) remains open.
+
 ## Station-root integration implemented
 
 `validateDrsStationRoot` no longer treats a sibling `NITraces` directory as
@@ -139,6 +146,9 @@ not the collector's still-missing safe-handle/race-proof transaction.
   are no-ops only after full verification; different destinations conflict.
   Recover interrupted publication by verification, never assumption; remove
   only owned staging. Keep the durable run-local receipt outside NITraces.
+  **Implemented as an exported API only** by
+  [ADR-0103](ADR-0103-trace-collection-transaction.md) (`src/traceCollect.ts`);
+  nothing calls it yet. The other items in this section remain pending.
 - Do not invoke `startTraceGuide`'s empty-directory creation or its watcher
   for required inbox mode. Pending/abandoned attachments cannot launch
   review or seal trace-complete reports. Publication schedules one normal

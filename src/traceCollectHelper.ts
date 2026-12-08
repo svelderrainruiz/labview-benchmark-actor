@@ -1,0 +1,760 @@
+/**
+ * LBA-REQ-141 (ADR-0103): the Windows trace collection helper. Windows PowerShell 5.1 compiles this C# 5 source with
+ * Add-Type; one helper process holds every handle of a collection transaction and follows `src/traceCollect.ts` over
+ * JSON lines. It has no naming policy: the planner in `src/traceInbox.ts` chooses the members and every name it
+ * creates or discards arrives in the protocol. Messages never contain paths or account names.
+ */
+export const TRACE_COLLECT_HELPER_TYPE = 'LbaTraceCollect.Helper';
+
+export const TRACE_COLLECT_HELPER_SOURCE = String.raw`
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
+
+namespace LbaTraceCollect
+{
+    public sealed class HelperFailure : Exception
+    {
+        public readonly string Code;
+        public HelperFailure(string code, string message) : base(message) { Code = code; }
+    }
+
+    internal sealed class Entry
+    {
+        public string Name;
+        public uint Attributes;
+        public bool Directory { get { return (Attributes & 0x10) != 0; } }
+        public bool Reparse { get { return (Attributes & 0x400) != 0; } }
+    }
+
+    internal sealed class Digest
+    {
+        public string Name;
+        public long Bytes;
+        public string Sha256;
+    }
+
+    public static class Helper
+    {
+        const uint SYNCHRONIZE = 0x00100000, DELETE = 0x00010000, READ_CONTROL = 0x00020000;
+        const uint FILE_READ_DATA = 0x1, FILE_WRITE_DATA = 0x2, FILE_ADD_SUBDIRECTORY = 0x4, FILE_TRAVERSE = 0x20;
+        const uint FILE_READ_ATTRIBUTES = 0x80, FILE_WRITE_ATTRIBUTES = 0x100;
+        const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4;
+        const uint FILE_OPEN = 1, FILE_CREATE = 2;
+        const uint FILE_DIRECTORY_FILE = 0x1, FILE_SEQUENTIAL_ONLY = 0x4, FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
+        const uint FILE_NON_DIRECTORY_FILE = 0x40, FILE_OPEN_REPARSE_POINT = 0x200000;
+        const uint OBJ_CASE_INSENSITIVE = 0x40;
+        const uint DIRECTORY_READ = FILE_READ_DATA | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+        const uint DIRECTORY_WRITE = DIRECTORY_READ | FILE_WRITE_DATA | FILE_ADD_SUBDIRECTORY;
+        const uint FILE_READ = FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
+        const uint FILE_WRITE = FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
+        const int STATUS_OBJECT_NAME_NOT_FOUND = unchecked((int)0xC0000034);
+        const int STATUS_OBJECT_NAME_COLLISION = unchecked((int)0xC0000035);
+        const int STATUS_OBJECT_PATH_NOT_FOUND = unchecked((int)0xC000003A);
+        const int STATUS_SHARING_VIOLATION = unchecked((int)0xC0000043);
+        const int STATUS_DELETE_PENDING = unchecked((int)0xC0000056);
+        const int STATUS_FILE_IS_A_DIRECTORY = unchecked((int)0xC00000BA);
+        const int STATUS_NOT_A_DIRECTORY = unchecked((int)0xC0000103);
+        const int STATUS_STOPPED_ON_SYMLINK = unchecked((int)0x8000002D);
+        const int ERROR_NO_MORE_FILES = 18;
+        const int FileBasicInfo = 0, FileAttributeTagInfo = 9, FileStandardInfo = 1, FileDispositionInfo = 4, FileRenameInformation = 10;
+        const int FileFullDirectoryInfo = 14, FileFullDirectoryRestartInfo = 15;
+        const long ReceiptLimit = 1048576;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct UNICODE_STRING { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct OBJECT_ATTRIBUTES
+        {
+            public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes;
+            public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct IO_STATUS_BLOCK { public IntPtr Status; public IntPtr Information; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FILE_ATTRIBUTE_TAG_INFO { public uint FileAttributes; public uint ReparseTag; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FILE_STANDARD_INFO
+        {
+            public long AllocationSize; public long EndOfFile; public uint NumberOfLinks;
+            public byte DeletePending; public byte Directory;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FILE_BASIC_INFO
+        {
+            public long CreationTime; public long LastAccessTime; public long LastWriteTime; public long ChangeTime;
+            public uint FileAttributes;
+        }
+
+        [DllImport("ntdll.dll")]
+        static extern int NtCreateFile(out IntPtr handle, uint access, ref OBJECT_ATTRIBUTES attributes,
+            out IO_STATUS_BLOCK status, IntPtr allocationSize, uint fileAttributes, uint share, uint disposition,
+            uint options, IntPtr eaBuffer, uint eaLength);
+        [DllImport("ntdll.dll")]
+        static extern int NtSetInformationFile(SafeFileHandle file, out IO_STATUS_BLOCK status, IntPtr info, uint length, int infoClass);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security,
+            uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FILE_ATTRIBUTE_TAG_INFO info, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FILE_STANDARD_INFO info, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FILE_BASIC_INFO info, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, IntPtr buffer, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetFileInformationByHandle(SafeFileHandle file, int infoClass, IntPtr buffer, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool ReadFile(SafeFileHandle file, byte[] buffer, uint size, out uint read, IntPtr overlapped);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool WriteFile(SafeFileHandle file, byte[] buffer, uint size, out uint written, IntPtr overlapped);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetFilePointerEx(SafeFileHandle file, long distance, IntPtr newPosition, uint method);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool FlushFileBuffers(SafeFileHandle file);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern uint GetDriveTypeW(string root);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, StringBuilder volumeName, uint volumeSize,
+            IntPtr serial, IntPtr maxComponent, IntPtr flags, StringBuilder fileSystem, uint fileSystemSize);
+
+        static StreamReader input;
+        static StreamWriter output;
+        static readonly JavaScriptSerializer json = new JavaScriptSerializer();
+        static readonly List<SafeFileHandle> held = new List<SafeFileHandle>();
+        static SafeFileHandle inbox, run, staging;
+        static string stagingName;
+        static bool published;
+
+        public static int Run()
+        {
+            json.MaxJsonLength = int.MaxValue;
+            input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+            output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+            output.AutoFlush = true;
+            output.NewLine = "\n";
+            try
+            {
+                Emit("hello", null);
+                Execute();
+            }
+            catch (HelperFailure failure)
+            {
+                DiscardOwnStaging();
+                if (failure.Code != "closed") EmitError(failure.Code, failure.Message);
+            }
+            catch (Exception)
+            {
+                DiscardOwnStaging();
+                EmitError("io-error", "The trace collection helper failed unexpectedly.");
+            }
+            finally
+            {
+                if (staging != null) staging.Dispose();
+                for (int index = held.Count - 1; index >= 0; index -= 1) held[index].Dispose();
+            }
+            return 0;
+        }
+
+        static void Execute()
+        {
+            Dictionary<string, object> open = Expect("open");
+            string destinationName = SafeName(Text(open, "destination"));
+            string receiptName = SafeName(Text(open, "receipt"));
+            stagingName = SafeName(Text(open, "staging"));
+            string receiptTemp = SafeName(Text(open, "receiptTemp"));
+            inbox = OpenChain(Text(open, "inbox"), DIRECTORY_READ, "missing");
+            run = OpenChain(Text(open, "run"), DIRECTORY_WRITE, "io-error");
+
+            Dictionary<string, object> opened = new Dictionary<string, object>();
+            opened["inbox"] = Listing(Enumerate(inbox));
+            opened["run"] = Listing(Enumerate(run));
+            opened["destination"] = DescribeDestination(destinationName);
+            opened["receipt"] = ReadReceipt(receiptName);
+            Emit("opened", opened);
+
+            Dictionary<string, object> plan = Expect("plan", "abort");
+            if (Text(plan, "op") == "abort") { Emit("aborted", null); return; }
+            foreach (string name in Names(plan, "discard")) Discard(SafeName(name));
+            List<string> members = new List<string>();
+            foreach (string name in Names(plan, "members")) members.Add(SafeName(name));
+            List<SafeFileHandle> sources = new List<SafeFileHandle>();
+            foreach (string name in members) sources.Add(OpenSource(name));
+            List<string> snapshots = new List<string>();
+            foreach (SafeFileHandle source in sources) snapshots.Add(Snapshot(source));
+
+            if (Text(plan, "mode") == "compare")
+            {
+                List<Digest> hashed = new List<Digest>();
+                for (int index = 0; index < members.Count; index += 1)
+                {
+                    hashed.Add(Copy(members[index], sources[index], null));
+                    RequireUnchanged(sources[index], snapshots[index]);
+                }
+                Emit("hashed", With("members", Members(hashed)));
+                Dictionary<string, object> next = Expect("receipt", "abort");
+                if (Text(next, "op") == "abort") { Emit("aborted", null); return; }
+                WriteReceipt(receiptTemp, receiptName, Text(next, "receipt"));
+                Emit("done", null);
+                return;
+            }
+            if (Text(plan, "mode") != "stage") throw new HelperFailure("io-error", "The collection plan has no valid mode.");
+
+            staging = Create(run, stagingName, DIRECTORY_READ | FILE_WRITE_DATA | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_DIRECTORY_FILE);
+            List<Digest> copied = new List<Digest>();
+            for (int index = 0; index < members.Count; index += 1)
+            {
+                using (SafeFileHandle target = Create(staging, members[index], FILE_WRITE, 0, FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY))
+                {
+                    Digest digest = Copy(members[index], sources[index], target);
+                    RequireUnchanged(sources[index], snapshots[index]);
+                    if (!FlushFileBuffers(target)) throw new HelperFailure("io-error", "A staged trace could not be flushed.");
+                    copied.Add(digest);
+                }
+            }
+            Verify(staging, copied, false);
+            Emit("ready", With("members", Members(copied)));
+
+            Dictionary<string, object> commit = Expect("commit", "abort");
+            if (Text(commit, "op") == "abort") { DiscardOwnStaging(); Emit("aborted", null); return; }
+            for (int index = 0; index < members.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
+            Dictionary<string, object> recheck = new Dictionary<string, object>();
+            recheck["inbox"] = Listing(Enumerate(inbox));
+            Emit("recheck", recheck);
+
+            Dictionary<string, object> publish = Expect("publish", "abort");
+            if (Text(publish, "op") == "abort") { DiscardOwnStaging(); Emit("aborted", null); return; }
+            string receipt = Text(publish, "receipt");
+            int status = Rename(staging, run, destinationName);
+            if (status == STATUS_OBJECT_NAME_COLLISION)
+                throw new HelperFailure("conflict", "The run's trace folder appeared during collection; it was left untouched.");
+            if (status < 0) throw new HelperFailure("io-error", "The staged traces could not be published (status 0x" + status.ToString("X8") + ").");
+            published = true;
+            Verify(staging, copied, true);
+            WriteReceipt(receiptTemp, receiptName, receipt);
+            Emit("published", null);
+        }
+
+        static Dictionary<string, object> Expect(params string[] ops)
+        {
+            string line = input.ReadLine();
+            if (line == null) throw new HelperFailure("closed", "The collector closed the protocol.");
+            Dictionary<string, object> message = json.DeserializeObject(line) as Dictionary<string, object>;
+            if (message == null) throw new HelperFailure("io-error", "The collector sent an invalid message.");
+            string op = Text(message, "op");
+            if (Array.IndexOf(ops, op) < 0) throw new HelperFailure("io-error", "The collector sent an unexpected message.");
+            return message;
+        }
+
+        static string Text(Dictionary<string, object> message, string key)
+        {
+            object value;
+            if (!message.TryGetValue(key, out value) || !(value is string)) throw new HelperFailure("io-error", "The collector sent an incomplete message.");
+            return (string)value;
+        }
+
+        static List<string> Names(Dictionary<string, object> message, string key)
+        {
+            object value;
+            object[] items = message.TryGetValue(key, out value) ? value as object[] : null;
+            if (items == null) throw new HelperFailure("io-error", "The collector sent an incomplete message.");
+            List<string> names = new List<string>();
+            foreach (object item in items)
+            {
+                if (!(item is string)) throw new HelperFailure("io-error", "The collector sent an invalid name.");
+                names.Add((string)item);
+            }
+            return names;
+        }
+
+        static void Emit(string name, Dictionary<string, object> body)
+        {
+            Dictionary<string, object> message = new Dictionary<string, object>();
+            message["event"] = name;
+            if (body != null) foreach (KeyValuePair<string, object> pair in body) message[pair.Key] = pair.Value;
+            output.WriteLine(json.Serialize(message));
+        }
+
+        static Dictionary<string, object> With(string key, object value)
+        {
+            Dictionary<string, object> body = new Dictionary<string, object>();
+            body[key] = value;
+            return body;
+        }
+
+        static void EmitError(string code, string text)
+        {
+            Dictionary<string, object> body = new Dictionary<string, object>();
+            body["code"] = code;
+            body["message"] = text;
+            try { Emit("error", body); } catch (Exception) { }
+        }
+
+        static string SafeName(string name)
+        {
+            if (name.Length == 0 || name.Length > 255 || name == "." || name == ".." || name.IndexOfAny(new char[] { '\\', '/', ':', '\0' }) >= 0)
+                throw new HelperFailure("invalid-name", "A trace name is not a single Windows file name.");
+            return name;
+        }
+
+        static SafeFileHandle Hold(SafeFileHandle handle)
+        {
+            held.Add(handle);
+            return handle;
+        }
+
+        static SafeFileHandle NtOpen(SafeFileHandle root, string name, uint access, uint share, uint disposition, uint options, out int status)
+        {
+            IntPtr text = Marshal.StringToHGlobalUni(name);
+            IntPtr unicode = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UNICODE_STRING)));
+            bool added = false;
+            try
+            {
+                root.DangerousAddRef(ref added);
+                UNICODE_STRING value = new UNICODE_STRING();
+                value.Length = (ushort)(name.Length * 2);
+                value.MaximumLength = (ushort)(name.Length * 2 + 2);
+                value.Buffer = text;
+                Marshal.StructureToPtr(value, unicode, false);
+                OBJECT_ATTRIBUTES attributes = new OBJECT_ATTRIBUTES();
+                attributes.Length = Marshal.SizeOf(typeof(OBJECT_ATTRIBUTES));
+                attributes.RootDirectory = root.DangerousGetHandle();
+                attributes.ObjectName = unicode;
+                attributes.Attributes = OBJ_CASE_INSENSITIVE;
+                IntPtr handle;
+                IO_STATUS_BLOCK block;
+                status = NtCreateFile(out handle, access | SYNCHRONIZE, ref attributes, out block, IntPtr.Zero, 0, share, disposition,
+                    options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, IntPtr.Zero, 0);
+                if (status < 0 || status == STATUS_STOPPED_ON_SYMLINK) return null;
+                return new SafeFileHandle(handle, true);
+            }
+            finally
+            {
+                if (added) root.DangerousRelease();
+                Marshal.FreeHGlobal(unicode);
+                Marshal.FreeHGlobal(text);
+            }
+        }
+
+        static SafeFileHandle Create(SafeFileHandle root, string name, uint access, uint share, uint options)
+        {
+            int status;
+            SafeFileHandle handle = NtOpen(root, name, access, share, FILE_CREATE, options, out status);
+            if (handle == null)
+            {
+                if (status == STATUS_OBJECT_NAME_COLLISION) throw new HelperFailure("conflict", "A collection file already exists; it was left untouched.");
+                throw new HelperFailure("io-error", "A collection file could not be created.");
+            }
+            return handle;
+        }
+
+        static FILE_ATTRIBUTE_TAG_INFO Tag(SafeFileHandle handle)
+        {
+            FILE_ATTRIBUTE_TAG_INFO info;
+            if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out info, (uint)Marshal.SizeOf(typeof(FILE_ATTRIBUTE_TAG_INFO))))
+                throw new HelperFailure("io-error", "File attributes could not be read.");
+            return info;
+        }
+
+        static void RequireDirectory(SafeFileHandle handle)
+        {
+            FILE_ATTRIBUTE_TAG_INFO info = Tag(handle);
+            if ((info.FileAttributes & 0x400) != 0) throw new HelperFailure("unsafe-path", "A folder on the collection path is a junction, link or other reparse point.");
+            if ((info.FileAttributes & 0x10) == 0) throw new HelperFailure("unsafe-path", "A folder on the collection path is not a folder.");
+        }
+
+        static void RequireRegularFile(SafeFileHandle handle)
+        {
+            FILE_ATTRIBUTE_TAG_INFO info = Tag(handle);
+            if ((info.FileAttributes & 0x400) != 0) throw new HelperFailure("unsafe-path", "A trace is a link or other reparse point.");
+            if ((info.FileAttributes & 0x10) != 0) throw new HelperFailure("unsafe-path", "A trace name is a folder.");
+        }
+
+        // Every component is opened by handle relative to its parent, refusing reparse points, and stays open without
+        // FILE_SHARE_DELETE so nothing on the path can be renamed or replaced during the transaction.
+        static SafeFileHandle OpenChain(string path, uint access, string missingCode)
+        {
+            char drive = path.Length < 4 ? ' ' : char.ToUpperInvariant(path[0]);
+            if (drive < 'A' || drive > 'Z' || path.Substring(1, 2) != ":\\")
+                throw new HelperFailure("unsafe-path", "Collection paths must be absolute paths on a local drive.");
+            string root = path.Substring(0, 3);
+            uint driveType = GetDriveTypeW(root);
+            if (driveType != 2 && driveType != 3) throw new HelperFailure("unsafe-path", "Collection paths must be on a local fixed or removable drive.");
+            SafeFileHandle current = CreateFileW("\\\\?\\" + root, DIRECTORY_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, 3,
+                0x02000000 | 0x00200000, IntPtr.Zero);
+            if (current.IsInvalid) { current.Dispose(); throw new HelperFailure("io-error", "The drive could not be opened."); }
+            Hold(current);
+            StringBuilder fileSystem = new StringBuilder(64);
+            if (!GetVolumeInformationByHandleW(current, null, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, fileSystem, 64)
+                || (fileSystem.ToString() != "NTFS" && fileSystem.ToString() != "ReFS"))
+                throw new HelperFailure("unsafe-path", "Collection paths must be on an NTFS or ReFS volume.");
+            string[] parts = path.Substring(3).Split('\\');
+            for (int index = 0; index < parts.Length; index += 1)
+            {
+                string part = parts[index];
+                if (part.Length == 0 || part == "." || part == ".." || part.IndexOfAny(new char[] { '/', ':', '\0' }) >= 0)
+                    throw new HelperFailure("unsafe-path", "Collection paths must be normalized absolute paths.");
+                uint want = index == parts.Length - 1 ? access : DIRECTORY_READ;
+                int status;
+                SafeFileHandle next = NtOpen(current, part, want, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, FILE_DIRECTORY_FILE, out status);
+                if (next == null)
+                {
+                    if (status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND || status == STATUS_DELETE_PENDING)
+                        throw new HelperFailure(missingCode, "A collection folder does not exist.");
+                    if (status == STATUS_NOT_A_DIRECTORY || status == STATUS_STOPPED_ON_SYMLINK)
+                        throw new HelperFailure("unsafe-path", "A folder on the collection path is not a plain folder.");
+                    if (status == STATUS_SHARING_VIOLATION) throw new HelperFailure("io-error", "A folder on the collection path is being renamed or deleted.");
+                    throw new HelperFailure("io-error", "A collection folder could not be opened.");
+                }
+                Hold(next);
+                RequireDirectory(next);
+                current = next;
+            }
+            return current;
+        }
+
+        static List<Entry> Enumerate(SafeFileHandle directory)
+        {
+            List<Entry> entries = new List<Entry>();
+            const int size = 65536;
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                int infoClass = FileFullDirectoryRestartInfo;
+                while (true)
+                {
+                    if (!GetFileInformationByHandleEx(directory, infoClass, buffer, size))
+                    {
+                        if (Marshal.GetLastWin32Error() == ERROR_NO_MORE_FILES) break;
+                        throw new HelperFailure("io-error", "A collection folder could not be listed.");
+                    }
+                    infoClass = FileFullDirectoryInfo;
+                    int offset = 0;
+                    while (true)
+                    {
+                        IntPtr record = IntPtr.Add(buffer, offset);
+                        int next = Marshal.ReadInt32(record, 0);
+                        Entry entry = new Entry();
+                        entry.Attributes = (uint)Marshal.ReadInt32(record, 56);
+                        entry.Name = Marshal.PtrToStringUni(IntPtr.Add(record, 68), Marshal.ReadInt32(record, 60) / 2);
+                        if (entry.Name != "." && entry.Name != "..") entries.Add(entry);
+                        if (next == 0) break;
+                        offset += next;
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+            return entries;
+        }
+
+        static object[] Listing(List<Entry> entries)
+        {
+            List<object> list = new List<object>();
+            foreach (Entry entry in entries)
+            {
+                Dictionary<string, object> item = new Dictionary<string, object>();
+                item["name"] = entry.Name;
+                item["directory"] = entry.Directory;
+                item["reparse"] = entry.Reparse;
+                list.Add(item);
+            }
+            return list.ToArray();
+        }
+
+        static object[] Members(List<Digest> digests)
+        {
+            List<object> list = new List<object>();
+            foreach (Digest digest in digests)
+            {
+                Dictionary<string, object> item = new Dictionary<string, object>();
+                item["name"] = digest.Name;
+                item["bytes"] = digest.Bytes;
+                item["sha256"] = digest.Sha256;
+                list.Add(item);
+            }
+            return list.ToArray();
+        }
+
+        // Read-only open that denies writers and deletion. A sharing violation means another process still has the
+        // file open (a writer that has not finished), which is refused rather than copied.
+        static SafeFileHandle OpenSource(string name)
+        {
+            int status;
+            SafeFileHandle handle = NtOpen(inbox, name, FILE_READ, FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY, out status);
+            if (handle == null)
+            {
+                if (status == STATUS_SHARING_VIOLATION) throw new HelperFailure("busy", "A trace is still open in another program.");
+                if (status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_DELETE_PENDING) throw new HelperFailure("changed", "A trace disappeared from the inbox during collection.");
+                if (status == STATUS_FILE_IS_A_DIRECTORY || status == STATUS_STOPPED_ON_SYMLINK) throw new HelperFailure("unsafe-path", "A trace name is a folder, junction or link.");
+                throw new HelperFailure("io-error", "A trace could not be opened.");
+            }
+            Hold(handle);
+            RequireRegularFile(handle);
+            return handle;
+        }
+
+        static long Length(SafeFileHandle handle)
+        {
+            FILE_STANDARD_INFO info;
+            if (!GetFileInformationByHandleEx(handle, FileStandardInfo, out info, (uint)Marshal.SizeOf(typeof(FILE_STANDARD_INFO))))
+                throw new HelperFailure("io-error", "A trace length could not be read.");
+            return info.EndOfFile;
+        }
+
+        // Size, last-write and change time of a held source. Any difference between two snapshots means a writer
+        // still touched the file, so the copy is refused as busy instead of risking a half-written part.
+        static string Snapshot(SafeFileHandle handle)
+        {
+            FILE_BASIC_INFO info;
+            if (!GetFileInformationByHandleEx(handle, FileBasicInfo, out info, (uint)Marshal.SizeOf(typeof(FILE_BASIC_INFO))))
+                throw new HelperFailure("io-error", "A trace timestamp could not be read.");
+            return Length(handle) + "/" + info.LastWriteTime + "/" + info.ChangeTime;
+        }
+
+        static void RequireUnchanged(SafeFileHandle handle, string before)
+        {
+            if (Snapshot(handle) != before) throw new HelperFailure("busy", "A trace was still being written during collection.");
+        }
+
+        static Digest Copy(string name, SafeFileHandle source, SafeFileHandle target)
+        {
+            if (!SetFilePointerEx(source, 0, IntPtr.Zero, 0)) throw new HelperFailure("io-error", "A trace could not be read.");
+            long expected = Length(source);
+            byte[] buffer = new byte[1048576];
+            long total = 0;
+            using (SHA256 sha = new SHA256CryptoServiceProvider())
+            {
+                while (true)
+                {
+                    uint read;
+                    if (!ReadFile(source, buffer, (uint)buffer.Length, out read, IntPtr.Zero)) throw new HelperFailure("io-error", "A trace could not be read.");
+                    if (read == 0) break;
+                    sha.TransformBlock(buffer, 0, (int)read, null, 0);
+                    if (target != null)
+                    {
+                        uint written;
+                        if (!WriteFile(target, buffer, read, out written, IntPtr.Zero) || written != read)
+                            throw new HelperFailure("io-error", "A trace could not be staged.");
+                    }
+                    total += read;
+                }
+                sha.TransformFinalBlock(buffer, 0, 0);
+                if (total != expected || Length(source) != expected) throw new HelperFailure("busy", "A trace was still being written during collection.");
+                Digest digest = new Digest();
+                digest.Name = name;
+                digest.Bytes = total;
+                digest.Sha256 = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+                return digest;
+            }
+        }
+
+        static void Verify(SafeFileHandle directory, List<Digest> expected, bool publishedCopy)
+        {
+            List<Entry> entries = Enumerate(directory);
+            if (entries.Count != expected.Count) throw new HelperFailure("io-error", "The staged trace folder holds unexpected files.");
+            foreach (Digest digest in expected)
+            {
+                bool listed = false;
+                foreach (Entry entry in entries) if (entry.Name == digest.Name && !entry.Directory && !entry.Reparse) listed = true;
+                int status;
+                SafeFileHandle handle = listed ? NtOpen(directory, digest.Name, FILE_READ, FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY, out status) : null;
+                if (handle == null) throw new HelperFailure("io-error", publishedCopy ? "A published trace is missing." : "A staged trace is missing.");
+                using (handle)
+                {
+                    RequireRegularFile(handle);
+                    Digest actual = Copy(digest.Name, handle, null);
+                    if (actual.Bytes != digest.Bytes || actual.Sha256 != digest.Sha256)
+                        throw new HelperFailure("io-error", publishedCopy ? "A published trace does not match its source." : "A staged trace does not match its source.");
+                }
+            }
+        }
+
+        static object DescribeDestination(string name)
+        {
+            int status;
+            SafeFileHandle handle = NtOpen(run, name, DIRECTORY_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, out status);
+            if (handle == null)
+            {
+                if (status == STATUS_OBJECT_NAME_NOT_FOUND) return null;
+                if (status == STATUS_SHARING_VIOLATION) throw new HelperFailure("io-error", "The run's trace folder is being renamed or deleted.");
+                throw new HelperFailure("io-error", "The run's trace folder could not be opened.");
+            }
+            Hold(handle);
+            FILE_ATTRIBUTE_TAG_INFO info = Tag(handle);
+            Dictionary<string, object> description = new Dictionary<string, object>();
+            description["directory"] = (info.FileAttributes & 0x10) != 0;
+            description["reparse"] = (info.FileAttributes & 0x400) != 0;
+            List<object> members = new List<object>();
+            if ((info.FileAttributes & 0x10) != 0 && (info.FileAttributes & 0x400) == 0)
+            {
+                foreach (Entry entry in Enumerate(handle))
+                {
+                    Dictionary<string, object> item = new Dictionary<string, object>();
+                    item["name"] = entry.Name;
+                    item["directory"] = entry.Directory;
+                    item["reparse"] = entry.Reparse;
+                    if (!entry.Directory && !entry.Reparse)
+                    {
+                        SafeFileHandle member = NtOpen(handle, SafeName(entry.Name), FILE_READ, FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY, out status);
+                        if (member == null) throw new HelperFailure("io-error", "A trace in the run's trace folder could not be read.");
+                        Hold(member);
+                        RequireRegularFile(member);
+                        Digest digest = Copy(entry.Name, member, null);
+                        item["bytes"] = digest.Bytes;
+                        item["sha256"] = digest.Sha256;
+                    }
+                    members.Add(item);
+                }
+            }
+            description["members"] = members.ToArray();
+            return description;
+        }
+
+        static object ReadReceipt(string name)
+        {
+            int status;
+            SafeFileHandle handle = NtOpen(run, name, FILE_READ, FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
+            if (handle == null)
+            {
+                if (status == STATUS_OBJECT_NAME_NOT_FOUND) return null;
+                if (status == STATUS_FILE_IS_A_DIRECTORY || status == STATUS_STOPPED_ON_SYMLINK) throw new HelperFailure("unsafe-path", "The collection receipt is not a plain file.");
+                throw new HelperFailure("io-error", "The collection receipt could not be read.");
+            }
+            Hold(handle);
+            RequireRegularFile(handle);
+            long length = Length(handle);
+            if (length > ReceiptLimit) throw new HelperFailure("conflict", "The collection receipt is too large.");
+            byte[] bytes = new byte[length];
+            uint read;
+            if (length > 0 && (!ReadFile(handle, bytes, (uint)length, out read, IntPtr.Zero) || read != length))
+                throw new HelperFailure("io-error", "The collection receipt could not be read.");
+            return new UTF8Encoding(false, true).GetString(bytes);
+        }
+
+        static void SetDisposition(SafeFileHandle handle)
+        {
+            IntPtr info = Marshal.AllocHGlobal(4);
+            try
+            {
+                Marshal.WriteInt32(info, 1);
+                if (!SetFileInformationByHandle(handle, FileDispositionInfo, info, 1)) throw new HelperFailure("io-error", "Owned staging could not be removed.");
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(info);
+            }
+        }
+
+        // FILE_RENAME_INFORMATION with ReplaceIfExists = FALSE and the held parent as RootDirectory: no overwrite and no
+        // path lookup above the run folder.
+        static int Rename(SafeFileHandle item, SafeFileHandle parent, string name)
+        {
+            int pointer = IntPtr.Size;
+            int nameOffset = pointer * 2 + 4;
+            int size = nameOffset + name.Length * 2 + 2;
+            IntPtr info = Marshal.AllocHGlobal(size);
+            bool added = false;
+            try
+            {
+                parent.DangerousAddRef(ref added);
+                for (int index = 0; index < size; index += 1) Marshal.WriteByte(info, index, 0);
+                Marshal.WriteIntPtr(info, pointer, parent.DangerousGetHandle());
+                Marshal.WriteInt32(info, pointer * 2, name.Length * 2);
+                Marshal.Copy(name.ToCharArray(), 0, IntPtr.Add(info, nameOffset), name.Length);
+                IO_STATUS_BLOCK block;
+                return NtSetInformationFile(item, out block, info, (uint)size, FileRenameInformation);
+            }
+            finally
+            {
+                if (added) parent.DangerousRelease();
+                Marshal.FreeHGlobal(info);
+            }
+        }
+
+        // Removes only staging and receipt files this collector names, never a trace source or a published folder.
+        static void Discard(string name)
+        {
+            int status;
+            SafeFileHandle handle = NtOpen(run, name, DIRECTORY_READ | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, out status);
+            if (handle == null)
+            {
+                if (status == STATUS_OBJECT_NAME_NOT_FOUND) return;
+                throw new HelperFailure("io-error", "Owned staging could not be opened for removal.");
+            }
+            using (handle)
+            {
+                FILE_ATTRIBUTE_TAG_INFO info = Tag(handle);
+                if ((info.FileAttributes & 0x400) != 0) throw new HelperFailure("unsafe-path", "Owned staging is a junction or link; it was left untouched.");
+                if ((info.FileAttributes & 0x10) != 0) RemoveChildren(handle);
+                SetDisposition(handle);
+            }
+        }
+
+        static void RemoveChildren(SafeFileHandle directory)
+        {
+            foreach (Entry entry in Enumerate(directory))
+            {
+                if (entry.Directory) throw new HelperFailure("unsafe-path", "Owned staging holds a folder; it was left untouched.");
+                int status;
+                SafeFileHandle child = NtOpen(directory, SafeName(entry.Name), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
+                if (child == null) throw new HelperFailure("io-error", "Owned staging could not be removed.");
+                using (child) SetDisposition(child);
+            }
+        }
+
+        static void DiscardOwnStaging()
+        {
+            if (staging == null || published || staging.IsClosed) return;
+            try
+            {
+                RemoveChildren(staging);
+                SetDisposition(staging);
+            }
+            catch (Exception) { }
+            staging.Dispose();
+            staging = null;
+        }
+
+        static void WriteReceipt(string temporary, string name, string text)
+        {
+            byte[] bytes = new UTF8Encoding(false).GetBytes(text);
+            using (SafeFileHandle handle = Create(run, temporary, FILE_WRITE | DELETE, 0, FILE_NON_DIRECTORY_FILE))
+            {
+                bool renamed = false;
+                try
+                {
+                    uint written;
+                    if (!WriteFile(handle, bytes, (uint)bytes.Length, out written, IntPtr.Zero) || written != bytes.Length || !FlushFileBuffers(handle))
+                        throw new HelperFailure("io-error", "The collection receipt could not be written.");
+                    int status = Rename(handle, run, name);
+                    if (status == STATUS_OBJECT_NAME_COLLISION)
+                        throw new HelperFailure("conflict", "A collection receipt appeared during collection; it was left untouched.");
+                    if (status < 0) throw new HelperFailure("io-error", "The collection receipt could not be published (status 0x" + status.ToString("X8") + ").");
+                    renamed = true;
+                }
+                finally
+                {
+                    if (!renamed) try { SetDisposition(handle); } catch (Exception) { }
+                }
+            }
+        }
+    }
+}
+`;
