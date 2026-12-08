@@ -62,8 +62,8 @@ const refusedTargets = [
   'labview-benchmark-actor-plugins/labview-benchmark-actor',
   '', null, undefined, {}, ['labview-benchmark-actor-plugins/actor-framework'],
   ...[' ', '\n', '/', '.git', '?other=ni/actor-framework', '#fragment', '/issues'].map((suffix) => targets[1] + suffix),
-  ` ${targets[1]}`, `https://github.com/${targets[1]}`, targets[1].replace('/', '\\'),
-  targets[1].replace('/', '%2F'), `${targets[1]}/../../ni/actor-framework`,
+  ` ${targets[1]}`, `https://github.com/${targets[1]}`, targets[1].replaceAll('/', '\\'),
+  targets[1].replaceAll('/', '%2F'), `${targets[1]}/../../ni/actor-framework`,
   targets[1].replace('plugins', 'plugıns'), targets[1].replace('-', '\u2010'),
   targets[1].replace('benchmark', 'benchmar\u212A'), // Kelvin sign lowercases to ASCII k.
 ];
