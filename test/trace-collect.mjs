@@ -325,6 +325,20 @@ test('host-free: malformed responses, invalid receipts, a stuck helper and bad a
   killFails.process.stdin.removeAllListeners('finish');
   killFails.process.kill = () => { killFails.process.emit('error', Object.assign(new Error('EPERM'), { code: 'EPERM' })); return false; };
   assert.equal((await fake(killFails, { exitGraceMs: 20 })).status, 'io-error', 'a failed kill is not an exit');
+
+  const repeatedKill = fakeHelper((message, out) => {
+    if (message.op === 'open') out.emit(opened());
+  });
+  repeatedKill.process.stdin.removeAllListeners('finish');
+  let killAttempts = 0;
+  repeatedKill.process.kill = () => {
+    killAttempts += 1;
+    repeatedKill.process.emit('error', Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+    return false;
+  };
+  const failedTermination = await fake(repeatedKill, { timeoutMs: 20, exitGraceMs: 20 });
+  assert.equal(failedTermination.status, 'io-error');
+  assert.equal(killAttempts, 2, 'the timeout and close retry may both report EPERM without rejecting collection');
 });
 
 test('host-free: Linux and unsafe paths return before any helper starts', async () => {
@@ -369,6 +383,46 @@ function multipart(base = 'Session 7') {
     [`${base}.000003.xml`]: Buffer.from('<short/>'),
   };
   return parts;
+}
+
+function recoveryFixture() {
+  const payload = Buffer.alloc(64 * 1024 * 1024, 0x5a);
+  const fixture = tree({ [DETT]: payload, 'Capture.xml': '<a/>' });
+  const destination = join(fixture.run, 'NITraces');
+  mkdirSync(destination);
+  writeFileSync(join(destination, DETT), readFileSync(join(fixture.inbox, DETT)));
+  writeFileSync(join(destination, 'Capture.xml'), '<a/>');
+  return fixture;
+}
+
+function mutateDuringReceiptHash(fixture, mutation, delayMs = 20) {
+  let resolveMutation;
+  let rejectMutation;
+  const mutationDone = new Promise((resolve, reject) => {
+    resolveMutation = resolve;
+    rejectMutation = reject;
+  });
+  const spawn = (command, args) => {
+    const child = spawnTraceCollector(command, args);
+    const write = child.stdin.write.bind(child.stdin);
+    let scheduled = false;
+    child.stdin.write = (chunk, ...writeArgs) => {
+      if (!scheduled && typeof chunk === 'string' && chunk.includes('"op":"receipt"')) {
+        scheduled = true;
+        setTimeout(() => {
+          try {
+            mutation();
+            resolveMutation();
+          } catch (error) {
+            rejectMutation(error);
+          }
+        }, delayMs);
+      }
+      return write(chunk, ...writeArgs);
+    };
+    return child;
+  };
+  return { fixture, spawn, mutationDone };
 }
 
 async function expectCollected(fixture, expected) {
@@ -558,10 +612,55 @@ test('windows: a run folder on a SUBST drive rooted at the inbox is unsafe-path'
     rmSync(join(fixture.inbox, 'run-1'), { recursive: true });
     assert.deepEqual(inboxDigest(fixture), before);
     ran.push('SUBST drive at inbox');
+
+    execFileSync('subst', [`${letter}:`, '/D']);
+    const mappedRoot = join(fixture.inbox, 'mapped-root');
+    mkdirSync(mappedRoot);
+    execFileSync('subst', [`${letter}:`, mappedRoot]);
+    mkdirSync(`${letter}:\\run-2`);
+    const nested = await collectTraces({ inbox: fixture.inbox, runFolder: `${letter}:\\run-2`, timeoutMs: 120_000 });
+    assert.equal(nested.status, 'unsafe-path', nested.message);
+    assert.deepEqual(readdirSync(`${letter}:\\run-2`), [], 'nothing was staged under a SUBST root below the inbox');
+    rmSync(join(mappedRoot, 'run-2'), { recursive: true });
+    rmSync(mappedRoot, { recursive: true });
+    assert.deepEqual(inboxDigest(fixture), before);
+    ran.push('SUBST drive below inbox');
   } finally {
     execFileSync('subst', [`${letter}:`, '/D']);
     fixture.cleanup();
   }
+});
+
+test('windows: a split appearing during the final recovery hash prevents receipt recovery', native, async () => {
+  const fixture = recoveryFixture();
+  const latePart = 'Capture.000001.xml';
+  const recovery = mutateDuringReceiptHash(fixture, () => writeFileSync(join(fixture.inbox, latePart), '<late/>'));
+  try {
+    const result = await collect(fixture, { spawn: recovery.spawn });
+    await recovery.mutationDone;
+    assert.equal(result.status, 'changed', result.message);
+    assert.ok(listing(fixture.inbox).includes(latePart));
+    assert.deepEqual(listing(fixture.run), ['NITraces']);
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('split during recovery hash');
+});
+
+test('windows: a file added during the final destination hash is a conflict', native, async () => {
+  const fixture = recoveryFixture();
+  const extra = 'late-extra.txt';
+  const recovery = mutateDuringReceiptHash(fixture, () => writeFileSync(join(fixture.run, 'NITraces', extra), 'synthetic extra'));
+  try {
+    const result = await collect(fixture, { spawn: recovery.spawn });
+    await recovery.mutationDone;
+    assert.equal(result.status, 'conflict', result.message);
+    assert.equal(readFileSync(join(fixture.run, 'NITraces', extra), 'utf8'), 'synthetic extra');
+    assert.deepEqual(listing(fixture.run), ['NITraces']);
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('destination addition during final hash');
 });
 
 test('windows: a run folder reached through an 8.3 alias of the inbox is unsafe-path', native, async (t) => {

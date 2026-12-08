@@ -43,6 +43,7 @@ export interface TraceCollectorProcess {
   stdout: NodeJS.ReadableStream;
   stderr: NodeJS.ReadableStream;
   kill(): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
   once(event: 'error', listener: (error: Error) => void): unknown;
   once(event: 'exit', listener: () => void): unknown;
 }
@@ -143,7 +144,7 @@ class HelperSession {
     child.stdout.on('end', () => this.fail(new ProtocolError('The trace collection helper exited before it finished.')));
     child.stderr.on('data', () => undefined);
     child.stdin.on('error', () => this.fail(new ProtocolError('The trace collection helper stopped reading.')));
-    child.once('error', () => this.fail(new ProtocolError('The trace collection helper could not start.')));
+    child.on('error', () => this.fail(new ProtocolError('The trace collection helper could not start.')));
     this.timer = setTimeout(() => {
       this.fail(new ProtocolError('The trace collection helper timed out.'));
       this.child.kill();

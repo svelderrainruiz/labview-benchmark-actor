@@ -132,6 +132,8 @@ namespace LbaTraceCollect
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         static extern uint GetDriveTypeW(string root);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint QueryDosDeviceW(string deviceName, StringBuilder targetPath, int max);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, StringBuilder volumeName, uint volumeSize,
             IntPtr serial, IntPtr maxComponent, IntPtr flags, StringBuilder fileSystem, uint fileSystemSize);
 
@@ -283,10 +285,10 @@ namespace LbaTraceCollect
         static void RequireStable()
         {
             for (int index = 0; index < sources.Count; index += 1) RequireUnchanged(sources[index], snapshots[index]);
-            if (json.Serialize(Listing(Enumerate(inbox))) != approvedInbox)
-                throw new HelperFailure("changed", "The trace inbox changed during collection.");
             if (approvedDestination != null && json.Serialize(DescribeDestination(destinationName)) != approvedDestination)
                 throw new HelperFailure("conflict", "The run's trace folder changed during collection.");
+            if (json.Serialize(Listing(Enumerate(inbox))) != approvedInbox)
+                throw new HelperFailure("changed", "The trace inbox changed during collection.");
         }
 
         // The inbox changed after publication but before the receipt: the published folder is renamed back to owned
@@ -444,11 +446,15 @@ namespace LbaTraceCollect
             string root = path.Substring(0, 3);
             uint driveType = GetDriveTypeW(root);
             if (driveType != 2 && driveType != 3) throw new HelperFailure("unsafe-path", "Collection paths must be on a local fixed or removable drive.");
+            StringBuilder deviceTarget = new StringBuilder(32768);
+            if (QueryDosDeviceW(root.Substring(0, 2), deviceTarget, deviceTarget.Capacity) == 0
+                || deviceTarget.ToString().StartsWith("\\??\\", StringComparison.OrdinalIgnoreCase))
+                throw new HelperFailure("unsafe-path", "Collection paths must not use a SUBST drive.");
             SafeFileHandle current = CreateFileW("\\\\?\\" + root, DIRECTORY_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, 3,
                 0x02000000 | 0x00200000, IntPtr.Zero);
             if (current.IsInvalid) { current.Dispose(); throw new HelperFailure("io-error", "The drive could not be opened."); }
             Hold(current);
-            // A SUBST drive root is a folder elsewhere on its volume; its identity joins the chain like any component.
+            // The root identity is part of the chain so aliases cannot hide a shared folder.
             identities.Add(Identity(current));
             StringBuilder fileSystem = new StringBuilder(64);
             if (!GetVolumeInformationByHandleW(current, null, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, fileSystem, 64)
@@ -667,7 +673,8 @@ namespace LbaTraceCollect
             List<object> members = new List<object>();
             if ((info.FileAttributes & 0x10) != 0 && (info.FileAttributes & 0x400) == 0)
             {
-                foreach (Entry entry in Enumerate(handle))
+                List<Entry> entries = Enumerate(handle);
+                foreach (Entry entry in entries)
                 {
                     Dictionary<string, object> item = new Dictionary<string, object>();
                     item["name"] = entry.Name;
@@ -685,9 +692,26 @@ namespace LbaTraceCollect
                     }
                     members.Add(item);
                 }
+                if (!SameEntries(entries, Enumerate(handle)))
+                    throw new HelperFailure("conflict", "The run's trace folder changed during collection.");
             }
             description["members"] = members.ToArray();
             return description;
+        }
+
+        static bool SameEntries(List<Entry> first, List<Entry> second)
+        {
+            if (first.Count != second.Count) return false;
+            Dictionary<string, Entry> remaining = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+            foreach (Entry entry in first) remaining[entry.Name] = entry;
+            foreach (Entry entry in second)
+            {
+                Entry previous;
+                if (!remaining.TryGetValue(entry.Name, out previous) || previous.Name != entry.Name
+                    || previous.Directory != entry.Directory || previous.Reparse != entry.Reparse) return false;
+                remaining.Remove(entry.Name);
+            }
+            return remaining.Count == 0;
         }
 
         static object ReadReceipt(string name)
