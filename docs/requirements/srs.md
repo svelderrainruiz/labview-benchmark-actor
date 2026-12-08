@@ -166,6 +166,7 @@ progressively.
 | LBA-REQ-127 | The extension shall refuse any NI I/O Trace launch without a run-scoped safe-start confirmation, and refuse recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read back as required. | NI allows one I/O Trace instance, and Launch IO Trace has no capture-off input: saved startup preferences can record or log before a post-launch check. I/O Trace records the NI API calls of other applications and slows the whole system; a pause-and-dialog error action would block an unattended run, Large buffer mode records up to 64 KB per buffer, and a split log adds a second `.nitrace` that DRS-REQ-009 refuses (ADR-0099). | Before each launch, including export, require confirmation from the operator or separately authorized setup executor that capture on launch and Log to File were verified off for this account/installation, I/O Trace was closed and preferences have not changed; it is valid only for this run. Before Start Tracing, read back without changing all five required options and cancel Options. An unexpected active capture or startup mismatch invalidates confirmation, stops/closes only the owned instance and reports failure with possible launch-time capture, not a prevented-capture claim. Each refusal has a distinct exit code and one cause line. The runner never prepares or writes I/O Trace preferences, deletes a previous destination's files, or stops a foreign process. `capture-status.json` marks the run `ioTraceActive`, so its timings are not taken for untraced ones. | Test (T-127) |
 | LBA-REQ-128 | The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written. | A TDMS stop was only named in a warning and the Output channel, and its code reached only `tdms.json` at Stop. A live capture showed TDMS commits stalling while frames continued, with no stop event, so `capture-status.json` still read as a healthy capture to an agent polling it (#182). | `capture-status.json` gets an optional `tdms` object in the capturing beacons and the final `stopped` or `failed` beacon, with `state` (`writing`, `stalled` or `stopped`), `code` (the stop code, such as `TDMS_LOW_SPACE`, or `TDMS_START` when the sink could not start; null otherwise), `reason`, `framesWritten`, `lastFrameAt`, `stallThresholdMs` and `updatedAt`; a stop rewrites the capturing beacon at once with its code; frames that TDMS could take but does not hand over, while no TDMS frame has been committed for longer than `stallThresholdMs` (20 s, `TDMS_STALL_MS`), mark it `stalled` once, with an Output line and a rewrite, and its next commit marks it `writing` again; frames are seen as they arrive, so a PNG write that never completes does not hide a stall, and a frame the ring defers is not awaited as an offer; the first frame of each second of a stream to arrive is awaited with its arrival until it or a later frame of that second is offered or its second is taken, and a frame of a second already taken is not; the stall is measured from the oldest awaited frame's arrival or the last commit, whichever is later, and the wait ends only when none is awaited or in flight and none was skipped or deferred since the last commit; the ring's capacity bounds the frames awaited; every capturing rewrite reads TDMS as it is then, none is written once Stop starts and no stall or writing-again line is told then; the stop beacon's `framesWritten` and `lastFrameAt` (the capture time of the last frame) match `tdms.json`, recovered frames included; the schema id does not change and a capture without TDMS has no `tdms`. | Test (T-128) |
 | LBA-REQ-129 | The extension shall guide the developer, when a capture stops, to save the manual DETT and NI I/O Trace files into the run's `NITraces` folder, check them with the pinned station's read-only trace check, and gate **Open Capture in DIAdem Reviewer Station** on the check's verdict. | Both 3.0.0 release checks went wrong at the manual trace step: the traces were saved in the wrong places (#191, #193), and a missing DETT `.txt` export surfaced only when the station refused the run (#194). The station's `drs-trace-check@1` (DRS-REQ-024) judges a run's traces read-only (#196; ADR-0100). | On Windows, Stop creates the run's `NITraces` folder and shows a guide with Copy NITraces path, Reveal in File Explorer, Show steps (a before-capture NI I/O Trace Call history depth step, then the DETT and NI I/O Trace save steps) and Check traces; while it is open, each set of trace files whose names and sizes stay stable is checked once, with the host's UTC offset at the capture start; **Check Traces for Capture** checks the latest or a picked run; before DIAdem, a `fail` keeps DIAdem closed and shows each fail with its fix, any other `warn` asks with Open anyway, and a `pass` or the lone `no-traces` warn opens; a pinned station without `tools/check-traces.ps1` is named and DIAdem opens as before; Output and the status bar get the verdict, the aggregates and each finding with its fix, and no path or trace content. | Test (T-129) |
+| LBA-REQ-130 | The extension shall create issues and comments only on `labview-benchmark-actor-plugins/labview-icon-editor`, `labview-benchmark-actor-plugins/actor-framework`, `labview-benchmark-actor-plugins/diadem-reviewer-station` and `svelderrainruiz/labview-benchmark-actor`, and refuse every other target, including every `ni` repository, before sending any GitHub request that writes. | The plugins copies are frozen, permanent issue homes; a finding or report must never reach ni (#203, epic #202 decision 1; ADR-0101). | Exact case-insensitive owner/name matching; before each issue or comment POST resolve the current target with GET and require the same `full_name`; refuse malformed targets, foreign forks, renames, transfers and failed resolution with zero writes; disable redirects on writes too; read-only ni access remains possible. | Host-free fake-transport tests (T-130). |
 
 ---
 
@@ -4769,6 +4770,41 @@ progressively.
   accepted, a folder not named `run-<uuid>` is refused with a cause naming no path, and no run folder changes.
   The repeated stage 6 capture on 3.0.1 is the demonstration on the laptop, recorded as a verdict only.
 
+### LBA-REQ-130: Issues are filed only on the four allowlisted repositories
+
+- Status: Proposed
+- Area: Issue filing
+- Statement: The extension shall create issues and comments only on
+  `labview-benchmark-actor-plugins/labview-icon-editor`,
+  `labview-benchmark-actor-plugins/actor-framework`,
+  `labview-benchmark-actor-plugins/diadem-reviewer-station` and
+  `svelderrainruiz/labview-benchmark-actor`, and refuse every other
+  target, including every `ni` repository, before sending any GitHub request
+  that writes.
+- Rationale: The copies are frozen, permanent homes for these issues; a report
+  or finding must never reach ni (#203, epic #202 operator decision 1).
+- Acceptance Criteria:
+  - One code constant holds the four exact case-insensitive owner/name pairs.
+    No prefix/substring match, trimming, URL decoding, configurable allowlist
+    or bypass; malformed targets, look-alikes and foreign forks are refused.
+  - Immediately before every issue or comment write, resolve the requested
+    target using `GET /repos/{owner}/{repo}`. Require HTTP 200 and a string
+    `full_name` that equals the requested pair without regard to case.
+    Renames, transfers, different allowed names, invalid responses and failed
+    resolution produce a one-line refusal and zero write requests.
+  - Each write method takes the current confirmed target, checks it anew and
+    resolves it anew; an earlier success cannot authorize an edited preview
+    target or a target whose remote name changed. Redirects are disabled on
+    GET and POST; no write retry follows a redirect or uncertain outcome.
+  - Each allowed repository actually receives the intended fake issue/comment
+    POST after a successful GET in host-free tests; refusals send zero writes.
+    Reads of `ni/actor-framework` remain possible with no POST/PATCH/PUT to ni.
+- Verification: `test/github-issue-writer.mjs` (T-130), through an injected
+  recording transport; no network or customer payloads.
+- Change Guidance: Keep this slice to the reusable boundary (ADR-0101). Preview/confirmation, account
+  identity, evidence handling, dedup and filing commands are later issues;
+  this requirement does not claim their UI or live acceptance.
+
 ## Traceability (requirement → architecture view / test)
 
 | Requirement | Architecture view | Test items |
@@ -4902,3 +4938,4 @@ progressively.
 | LBA-REQ-127 | Actor / run-result (NI I/O Trace instance, process and options) | T-127 |
 | LBA-REQ-128 | Actor / run-result (TDMS stop/stall status) | T-128 |
 | LBA-REQ-129 | DIAdem Reviewer Station entry (trace guide and check) | T-129 |
+| LBA-REQ-130 | Issue-filing boundary (exact four-repository write targets) | T-130 |
