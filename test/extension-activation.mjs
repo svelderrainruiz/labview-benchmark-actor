@@ -592,9 +592,9 @@ try {
     drsLaunchError = undefined;
     const traceLines = () => outputLines.filter((line) => line.startsWith('[Traces]'));
     const startMs = Date.UTC(2025, 11, 7, 8, 0, 0);
-    writeFileSync(join(runDirs[0], 'capture.json'), JSON.stringify({ startMs }));
+    writeFileSync(join(runDirs[0], 'capture.json'), JSON.stringify({ startMs, meta: { utcOffsetMinutes: 345, stopUtcOffsetMinutes: 345 } }));
     utimesSync(join(runDirs[0], 'capture.json'), 1, 1);
-    const offsetMinutes = -new Date(startMs).getTimezoneOffset();
+    const offsetMinutes = 345;
     const expectedOffset = `${offsetMinutes < 0 ? '-' : '+'}${String(Math.floor(Math.abs(offsetMinutes) / 60)).padStart(2, '0')}:${String(Math.abs(offsetMinutes) % 60).padStart(2, '0')}`;
     drsTraceCheck = async () => stationCheck('fail', [
       traceFinding('dett-txt', 'fail', 'The DETT .txt export has relative times, not absolute times of day.', 'Export the .txt again with an absolute time of day.'),
@@ -607,7 +607,7 @@ try {
       && /absolute time of day/.test(warnMessages.at(-1)) && !/4 s before/.test(warnMessages.at(-1)),
     `a fail shows its fail findings with their fixes (got ${JSON.stringify(warnMessages.at(-1))})`);
     assert(drsTraceChecks.at(-1).request.runFolder === runDirs[0] && drsTraceChecks.at(-1).request.expectUtcOffset === expectedOffset,
-      'the check reads the chosen run and expects the host\'s UTC offset at the capture start');
+      'the check reads the chosen run and expects its capture-recorded UTC offset, not the review host timezone');
     assert(traceLines().some((line) => line.includes('fail dett-txt: The DETT .txt export has relative times') && line.includes('Fix: Export the .txt again'))
       && traceLines().some((line) => /verdict fail: DETT \.det and \.txt, NI I\/O Trace \.nitrace and export; DETT 40 event\(s\) from 0\.5 s to 11 s/.test(line)),
     'Output gives the verdict, the aggregates and each finding with its fix');
@@ -2376,14 +2376,25 @@ try {
       const piped = [png(7, 16), png(8, 24)];
       pipeChunks = reads(Buffer.concat(piped), 9);
       const spawnsBefore = spawnCalls.length;
-      await desktopCommand.handler();
+      const realTimezoneOffset = Date.prototype.getTimezoneOffset;
+      try {
+        Date.prototype.getTimezoneOffset = () => -345;
+        await desktopCommand.handler();
+      } finally {
+        Date.prototype.getTimezoneOffset = realTimezoneOffset;
+      }
       pipeChunks = [];
       const recorder = spawnCalls.slice(spawnsBefore).find((call) => call.args?.includes('gdigrab'));
       assert(recorder && recorder.args.slice(-9).join(' ') === '-i desktop -vsync passthrough -f image2pipe -c:v png pipe:1' && recorder.opts.stdio[1] === 'pipe',
         `Capture Desktop reads PNG frames from ffmpeg stdout, without duplicates (got ${recorder?.args.join(' ')})`);
       const runDir = join(root, 'captures', readdirSync(join(root, 'captures'))[0]);
       writeFileSync(join(runDir, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
-      await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      try {
+        Date.prototype.getTimezoneOffset = () => -300;
+        await registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture').handler();
+      } finally {
+        Date.prototype.getTimezoneOffset = realTimezoneOffset;
+      }
       const streamed = (n) => existsSync(join(runDir, `frame-0000${n}.png`)) && readFileSync(join(runDir, `frame-0000${n}.png`)).equals(piped[n - 1]);
       assert(streamed(1) && streamed(2), 'stopping waits for the ring to write every streamed frame to the drive');
       const records = readFileSync(join(runDir, 'frames.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
@@ -2397,6 +2408,9 @@ try {
       // LBA-REQ-117: this ffmpeg (node) prints no metadata filter help, so it has not said it can list grab times: the
       // frames are timed by their arrival, and capture-meta.json says so and why.
       const desktopMeta = JSON.parse(readFileSync(join(runDir, 'capture-meta.json'), 'utf8'));
+      assert(desktopMeta.utcOffsetMinutes === 345 && desktopMeta.stopUtcOffsetMinutes === 300
+        && record.meta?.utcOffsetMinutes === 345 && record.meta?.stopUtcOffsetMinutes === 300,
+      'T-141: Start and Stop independently observe the capture clock and assembly preserves both, including a change');
       const unanswered = 'ffmpeg did not say whether it can list the time it grabs each frame (-hide_banner -h filter=metadata printed nothing within 5 s)';
       assert(desktopMeta.frameClock === 'arrival' && desktopMeta.frameClockReason === unanswered && record.meta?.frameClock === 'arrival'
         && record.meta?.frameClockReason === unanswered && !recorder.args.includes('-copyts'),

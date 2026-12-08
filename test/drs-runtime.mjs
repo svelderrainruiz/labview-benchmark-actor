@@ -334,7 +334,20 @@ try {
   }
   const startMs = Date.UTC(2025, 6, 1, 12);
   await writeFile(path.join(offsetRun, 'capture.json'), JSON.stringify({ startMs }));
-  assert.equal(captureUtcOffset(offsetRun), utcOffsetText(-new Date(startMs).getTimezoneOffset()));
+  assert.equal(captureUtcOffset(offsetRun), undefined, 'historical captures never inherit the review host timezone');
+  for (const minutes of [-840, -345, 0, 330, 840]) {
+    await writeFile(path.join(offsetRun, 'capture.json'), JSON.stringify({ startMs, meta: { utcOffsetMinutes: minutes, stopUtcOffsetMinutes: minutes } }));
+    assert.equal(captureUtcOffset(offsetRun), utcOffsetText(minutes));
+  }
+  for (const meta of [
+    { utcOffsetMinutes: 60 }, { stopUtcOffsetMinutes: 60 }, { utcOffsetMinutes: null, stopUtcOffsetMinutes: null },
+    { utcOffsetMinutes: '60', stopUtcOffsetMinutes: 60 }, { utcOffsetMinutes: 0.5, stopUtcOffsetMinutes: 0.5 },
+    { utcOffsetMinutes: 841, stopUtcOffsetMinutes: 841 }, { utcOffsetMinutes: -841, stopUtcOffsetMinutes: -841 },
+    { utcOffsetMinutes: 60, stopUtcOffsetMinutes: 120 },
+  ]) {
+    await writeFile(path.join(offsetRun, 'capture.json'), JSON.stringify({ meta }));
+    assert.throws(() => captureUtcOffset(offsetRun), /UTC offset/);
+  }
 
   assert.deepEqual(traceCheckLines(failing), [
     'verdict fail: DETT .det and .txt, NI I/O Trace .nitrace and export; DETT 40 event(s) from 0.3 s to 11 s; '

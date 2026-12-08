@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { registerBenchmarkActorMcpServerProvider } from './mcp/benchmarkActorMcpServerProvider';
 import { ActiveCapturePlane, ActiveCaptureState, buildActiveCaptureSession, newCaptureRunId, writeActiveCaptureSession } from './captureSession';
 import { exportCaptureClip, parseClipArgs } from './captureClip';
+import { captureOffsetAtBoundary, captureOffsetPair } from './captureOffsets';
 import {
   appendCaptureMarker,
   isTwinMarker,
@@ -1134,6 +1135,7 @@ interface ActiveCapture {
   gpuSampler: GpuSampler;
   status: vscode.StatusBarItem;
   startedAt: string;
+  utcOffsetMinutes?: number;
 }
 let activeCapture: ActiveCapture | undefined;
 
@@ -1557,7 +1559,9 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
     `${JSON.stringify(captureMetadata, null, 2)}\n`,
   );
   // Handoff beacon: mark the capture in flight so the agent's poll knows one is running (LBA-REQ-055).
-  const startedAt = new Date().toISOString();
+  const startClock = new Date();
+  const startedAt = startClock.toISOString();
+  const utcOffsetMinutes = captureOffsetAtBoundary(process.platform, startClock);
   const capturingBeacon = writeCaptureStatusBeacon(context.extensionUri, dir, (b) => b.buildCapturingStatus({ runDir: dir, startedAt }), output);
   // LBA-REQ-116: ffmpeg's frames are counted as they arrive, against a stall threshold of ten frame periods (one frame
   // period is 1 / the maximum frame rate, or the desktop interval), at least 5 s. The GNOME recorder's frames are taken
@@ -1772,7 +1776,8 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
       sampler,
       gpuSampler,
       status,
-      startedAt
+      startedAt,
+      utcOffsetMinutes
     };
     activeCapture = captureOwner;
   } catch (err) {
@@ -1836,6 +1841,7 @@ async function stopCaptureCommand(context: vscode.ExtensionContext, output: vsco
 }
 
 async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.OutputChannel, cap: ActiveCapture): Promise<void> {
+  const stopUtcOffsetMinutes = captureOffsetAtBoundary(process.platform, new Date());
   // LBA-REQ-116: from here the recorder ends because Stop asked. One that exited before was reported then, and Stop
   // keeps the frames it sent instead of failing for that exit.
   const exitedBeforeStop = cap.frameSource.watch.state === 'stopped';
@@ -1932,7 +1938,7 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
         ringFailure = error;
       }
     }
-    recordFrameClock(cap, output);
+    recordFrameClock(cap, output, stopUtcOffsetMinutes);
     // The frames that did arrive are on the drive; a recorder that failed or never closed still fails the stop,
     // and names its own cause beside a ring failure it may have caused.
     const failures = [recorderStopFailure, ringFailure].filter((failure) => failure !== undefined);
@@ -1967,7 +1973,7 @@ function frameClockFallbackLine(state: FrameClockState): string {
  * LBA-REQ-117: once every frame has arrived, records in capture-meta.json, which assembly copies into capture.json's
  * `meta`, what the frame times are (see CaptureFrameClock) and, for arrival times, why and from which frame.
  */
-function recordFrameClock(cap: ActiveCapture, output: vscode.OutputChannel): void {
+function recordFrameClock(cap: ActiveCapture, output: vscode.OutputChannel, stopUtcOffsetMinutes: number | undefined): void {
   cap.frameStamper?.close();
   let clock: Pick<CaptureMetadata, 'frameClock' | 'frameClockReason' | 'frameClockFallbackFrame'>;
   const state = cap.frameStamper?.state();
@@ -1978,7 +1984,8 @@ function recordFrameClock(cap: ActiveCapture, output: vscode.OutputChannel): voi
   const metaFile = path.join(cap.dir, 'capture-meta.json');
   try {
     const meta = JSON.parse(readFileSync(metaFile, 'utf8')) as Record<string, unknown>;
-    writeFileSync(metaFile, `${JSON.stringify({ ...meta, ...clock }, null, 2)}\n`);
+    const offsets = captureOffsetPair(cap.utcOffsetMinutes, stopUtcOffsetMinutes);
+    writeFileSync(metaFile, `${JSON.stringify({ ...meta, ...clock, ...offsets }, null, 2)}\n`);
   } catch (error) {
     output.appendLine(`frame times: capture-meta.json could not record them as ${clock.frameClock} (${error instanceof Error ? error.message : String(error)})`);
   }
@@ -2617,7 +2624,7 @@ function drsPaths(context: vscode.ExtensionContext): DrsPaths {
 }
 
 /**
- * LBA-REQ-129: checks one run's traces with the pinned station, passing the host's UTC offset at the capture start.
+ * LBA-REQ-129/141: checks one run's traces with the pinned station, passing capture-recorded UTC offsets when present.
  * Every check of a run goes through `traceChecks`: one at a time per run, and a request waits for a running check and
  * gets a fresh one. Output and the status bar get the verdict, the aggregates and each finding with its fix, from the
  * most recently started check only; never a path or trace content.

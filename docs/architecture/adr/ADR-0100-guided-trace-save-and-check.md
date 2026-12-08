@@ -65,8 +65,10 @@
    most recently started check, so an older result never replaces a newer one.
 4. **The check.** LBA runs the verified pinned install's
    `tools/check-traces.ps1` with `powershell.exe -File`, the run folder and,
-   when `capture.json` has a `startMs`, the host's UTC offset at that time as
-   one argument (`-ExpectUtcOffset:-05:00`). It accepts only one stdout line
+   the capture-recorded UTC offset pair when present as one argument
+   (`-ExpectUtcOffset:-05:00`). ADR-0102 supersedes the original review-host
+   timezone inference: older missing metadata stays missing, and partial,
+   malformed or changed pairs produce a check error. It accepts only one stdout line
    in the `drs-trace-check@1` shape with a verdict that matches its findings,
    and an empty stderr. A pinned station without the script cannot check:
    LBA says so and changes nothing else.

@@ -129,6 +129,21 @@ binary layout behind the `.tdms` extension: the "TDMS-compatible 1.0" segments
 `TDSm`. The viewer refuses the transport files (`not a TDMS file: the TDSm tag is
 missing (at byte 0)`), so they are not reviewed in it.
 
+## 3.4 Windows trace inbox — not enabled yet
+
+The planned #215 workflow will collect `dett.txt` and all `niiotrace.xml`
+splits from the capture account's `%USERPROFILE%\NITraces` after Stop and an
+explicit **Traces saved** acknowledgement. It will not start NI applications,
+change their split size, or remove old traces.
+
+The current partial implementation adds filename/manifest validation and
+capture-clock UTC-offset metadata only. There is no collection command or
+setting: continue using the existing manual-save guide. Do not expect the
+released DRS v0.2.0 pin to accept text-only DETT plus split XML. The native
+filesystem backend, required-attachment workflow and compatible released DRS
+pin are still prerequisites; see the [full proposal](../proposals/3.1.0-ni-trace-inbox.md).
+Linux remains unchanged.
+
 ## 4. Run across multiple VMs (optional)
 
 1. Spawn the multi-VM topology (N Vagrant VMs), each with the extension

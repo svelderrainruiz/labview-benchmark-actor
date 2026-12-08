@@ -402,6 +402,19 @@ identity later. No cached preview approval, UI, auth or evidence policy is
 implemented in this slice. Read-only clients remain unrestricted by this
 write policy, including reads of `ni/actor-framework`.
 
+### 3.12 Trace inbox boundary view — addresses LBA-REQ-141
+
+The #215 partial slice provides pure exact-family/manifest validation in
+`src/traceInbox.ts` and capture-clock boundary hooks in `src/captureOffsets.ts`.
+Windows interactive Start/Stop observations travel together through
+`capture-meta.json`, assembly and the capture builder; trace-check expectations
+never substitute the review host's timezone. Legacy missing metadata stays absent.
+No inbox filesystem adapter, reservation or required-attachment workflow is
+enabled. [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) names the
+missing Windows safe-handle/no-replace primitives, the durable lifecycle boundary
+for #206/#207/#208, and the remaining native/release gates. The released DRS pin
+and default manual-save/Linux routes are unchanged.
+
 ## 4. Architecture decisions (42010 §5.7)
 
 | AD | Decision | Rationale | Traces to |
@@ -553,6 +566,7 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0099](adr/ADR-0099-ni-io-trace-beside-dett.md) | Record an NI I/O Trace capture beside the DETT trace | WIN |
 | [ADR-0100](adr/ADR-0100-guided-trace-save-and-check.md) | Guide the manual trace save and check the traces before DIAdem | WIN |
 | [ADR-0101](adr/ADR-0101-issue-write-target-boundary.md) | One exact four-repository issue/comment write boundary | WIN |
+| [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) | Trace inbox planning and the safe collection boundary | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |
