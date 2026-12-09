@@ -1652,6 +1652,106 @@ test('round 11 (d): an outcome that appears while the collector runs is never ov
   assert.equal(s.calls.length, 3);
 });
 
+/** The collector results without a receipt: a busy export, a conflicting run folder and a helper failure. */
+const NO_RECEIPT = [
+  busy,
+  { status: 'conflict', message: 'The run folder already holds a different trace set. Check it, then retry.' },
+  { status: 'io-error', message: 'Trace collection failed: synthetic helper failure.' },
+];
+
+/** A fresh station whose collector creates its helper, runs `during` on the run's record, then returns `result`. */
+async function collectWhile(t, result, during = () => {}) {
+  const s = station(t);
+  const window = s.store(100, START, undefined, { spawn: s.spawn });
+  const run = s.run('20261209-100000-aaaa');
+  window.arm(run);
+  window.markPending(run.runId);
+  const file = join(run.runFolder, TRACE_ATTACHMENT_FILE);
+  const own = JSON.parse(readFileSync(file, 'utf8'));
+  let text;
+  s.replies.push((request) => {
+    request.spawn('powershell.exe', []);
+    text = during(file, own);
+    return result;
+  });
+  const outcome = await window.collect(run.runId);
+  return { s, window, run, file, outcome, text };
+}
+
+test('round 12: a collection that ends without a receipt settles an outcome that appeared meanwhile; with none it writes the retry record', async (t) => {
+  for (const result of NO_RECEIPT) {
+    const label = result.status;
+    const abandoned = await collectWhile(t, result, (file, own) => {
+      const text = JSON.stringify({ ...own, state: 'abandoned', reason: 'abandoned meanwhile' });
+      writeFileSync(file, text);
+      return text;
+    });
+    assert.deepEqual([abandoned.outcome.status, abandoned.outcome.record?.reason], ['settled', 'abandoned meanwhile'], label);
+    assert.equal(readFileSync(abandoned.file, 'utf8'), abandoned.text, `${label}: the abandoned record and its reason are not overwritten`);
+    assert.equal(abandoned.window.reservation(), undefined, `${label}: the abandoned run is settled`);
+    assert.deepEqual(abandoned.s.checks, [], `${label}: an abandoned run is not checked`);
+
+    const copied = await collectWhile(t, result, (file, own) => {
+      const text = JSON.stringify({ ...own, state: 'copied', attempts: 7, files: { dett: 1, iotrace: 9 } });
+      writeFileSync(file, text);
+      return text;
+    });
+    assert.deepEqual([copied.outcome.status, copied.outcome.record?.attempts], ['settled', 7], label);
+    assert.equal(readFileSync(copied.file, 'utf8'), copied.text, `${label}: the copied record is not overwritten`);
+    assert.equal(copied.window.reservation(), undefined, `${label}: the copied run is settled`);
+    assert.deepEqual(copied.s.checks, [{ runFolder: copied.run.runFolder, runId: copied.run.runId }], `${label}: its one check is queued`);
+
+    const none = await collectWhile(t, result);
+    assert.deepEqual([none.outcome.status, none.outcome.remedy, none.outcome.result], ['pending', result.message, result], label);
+    const retry = readTraceAttachment(none.run.runFolder);
+    assert.deepEqual([retry.state, retry.attempts, retry.remedy], ['pending', 1, result.message], `${label}: the retry record is written`);
+    assert.deepEqual([none.window.reservation()?.state, none.window.reservation()?.attempts], ['pending', 1]);
+    assert.equal(none.window.reservation()?.helperPid, undefined, `${label}: the exited helper is not kept`);
+  }
+});
+
+test('round 12: a collection that ends without a receipt keeps a record that cannot be read or names another run, and an unconfirmed helper', async (t) => {
+  const kept = (done, label) => {
+    assert.equal(readFileSync(done.file, 'utf8'), done.text, `${label}: the record is not overwritten`);
+    const held = done.window.reservation();
+    assert.deepEqual([held?.runId, held?.state, held?.attempts, held?.remedy], [done.run.runId, 'pending', 1, done.outcome.result.message],
+      `${label}: the reservation is kept and records the attempt`);
+    assert.deepEqual(traceAttachmentPolicy(done.window.attachment(done.run.runId, done.run.runFolder)), BLOCKED, `${label}: the gates stay closed`);
+  };
+  for (const result of NO_RECEIPT) {
+    const label = result.status;
+    const unreadable = await collectWhile(t, result, (file) => {
+      writeFileSync(file, '{"schema": ');
+      return '{"schema": ';
+    });
+    assert.equal(unreadable.outcome.status, 'pending', label);
+    assert.ok(unreadable.outcome.remedy.includes(` in ${unreadable.file} (invalid contents), `), unreadable.outcome.remedy);
+    assert.ok(unreadable.outcome.remedy.endsWith(`Try again once that file can be read. This collection did not complete: ${result.message}`),
+      unreadable.outcome.remedy);
+    kept(unreadable, `${label} unreadable`);
+    assert.equal(unreadable.window.reservation()?.helperPid, undefined, `${label}: the exited helper is not kept`);
+
+    const other = await collectWhile(t, result, (file, own) => {
+      const text = JSON.stringify({ ...own, runId: '20261209-090000-zzzz' });
+      writeFileSync(file, text);
+      return text;
+    });
+    assert.equal(other.outcome.status, 'pending', label);
+    assert.ok(other.outcome.remedy.includes(`${other.file} (it names run "20261209-090000-zzzz")`), other.outcome.remedy);
+    kept(other, `${label} another run`);
+  }
+
+  // A helper whose exit is unconfirmed keeps its identity on the kept reservation, so no retry or abandon runs under it.
+  const unconfirmed = { status: 'io-error', cleanup: 'unconfirmed', message: 'The trace collection helper did not exit.' };
+  const running = await collectWhile(t, unconfirmed, (file) => {
+    writeFileSync(file, '{"schema": ');
+    return '{"schema": ';
+  });
+  assert.equal(running.outcome.status, 'pending');
+  kept(running, 'unconfirmed');
+  assert.equal(running.window.reservation()?.helperPid, HELPER, 'the unconfirmed helper is kept');
+});
+
 test('round 11: a stored outcome is read strictly: invalid contents or another run is unreadable, never absent; a digest name round-trips', (t) => {
   const s = station(t);
   const window = s.store(100);

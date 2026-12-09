@@ -243,7 +243,9 @@ and `src/extension.ts` wires it into the Windows capture commands.
     inbox. `copied` is not a trace pass.
 - Any refusal leaves the run `pending`, with the collector's specific remedy
   as the message and any `leftovers` named. A busy or late writer is one such
-  refusal. Nothing is partly published (ADR-0103).
+  refusal. Nothing is partly published (ADR-0103). The retry record is written
+  only after the run's decision is read again under the lock (see *Unreadable
+  is not absent* below).
 - The collection helper is recorded on the reservation as soon as it is
   created, before the collector sends it any work: its PID, and its creation
   time from the same Windows query as the owner's. A window that takes the run
@@ -341,12 +343,32 @@ An unreadable decision changes nothing: abandon is refused (above), `resume`
 neither settles nor releases the run, which stays pending, and the reconcile
 leaves that folder and the stored copy alone. A collection checks the decision
 before it calls the collector: unreadable means no collector call, the
-reservation is kept and the remedy names the file. It checks again under the
-lock just before it writes `copied`: a terminal outcome that appeared
-meanwhile is kept and the run is settled; an unreadable one keeps the run
-pending, with the copied traces in its folder and the remedy naming the file.
+reservation is kept and the remedy names the file. When the collector
+returns, the collection checks again under the lock before it writes
+anything, whether it returned a receipt or a refusal (busy, changed, conflict,
+I/O error):
+
+- a terminal outcome that appeared meanwhile is kept, and the run is settled;
+- an unreadable one keeps the run pending, its record as it is and the
+  reservation, with the remedy naming the file. After a receipt, the copied
+  traces are in the run folder. After a refusal, only the reservation's
+  attempts, remedy and helper are updated, and the helper is kept while its
+  exit is unconfirmed;
+- only `none` writes `copied` or the retry record.
+
 Gate lookups (`attachment()`) still fail closed as before; their own
 follow-ups are on #228.
+
+Every other write of the record or the reservation either reads this decision
+under the same lock (`resume`, `abandon`, settle) or cannot replace an outcome:
+
+- arm creates the reservation exclusively;
+- disarm releases only this window's armed run that never reached Stop;
+- Stop writes the run's first record;
+- the owner's start time and the collection helper are reservation fields
+  only;
+- the reconcile writes a stored abandonment, itself the decision, only where
+  the folder's record is none.
 
 ### Ownership, reload and windows
 
@@ -511,7 +533,12 @@ inbox folders, and covers:
   gates and a kept reservation, and once it can be read `resume` settles the
   run, still with no collection; an `abandoned`, `copied` or invalid record
   that appears while the collector runs is never overwritten by `copied`
-  (settled, with a copied run's one check, or kept pending);
+  (settled, with a copied run's one check, or kept pending); a collection that
+  ends without a receipt (`busy`, `conflict`, `io-error`) while the run's
+  record became `abandoned` or `copied` settles it with the record intact,
+  while it became invalid or names another run keeps the record, the
+  reservation and closed gates (keeping an unconfirmed helper, clearing an
+  exited one), and with no change writes the retry record;
 - stored outcomes read strictly (invalid JSON, a non-object, and each invalid
   field are unreadable; a run ID that is not a plain name is stored under its
   digest and written back from there), and the reconcile skipping a file not

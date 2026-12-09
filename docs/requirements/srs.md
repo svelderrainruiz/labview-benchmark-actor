@@ -4964,7 +4964,8 @@ progressively.
   it from LBA's state folder once it is back on this machine, and a run folder
   that is not there never releases a run; a record or stored outcome that
   cannot be read is never taken for no outcome: abandon and collection refuse
-  the run, which stays pending); `copied`
+  the run, which stays pending, and a collection, copied or refused, never
+  overwrites an outcome that appeared while it ran); `copied`
   releases the inbox and queues one check of the run copy, at most once per
   collection (a crash leaves it to Check Traces or the recheck at Open in
   DIAdem); pending runs are not checked or opened in DIAdem, abandoned runs

@@ -1123,9 +1123,10 @@ export class TraceAttachments {
    * Traces saved / Retry collection: calls the collector exactly once. Success records `copied`, releases the inbox and
    * queues exactly one normal check of the run copy; any refusal leaves the run pending with the collector's remedy. A
    * run already copied or abandoned is settled, and a recorded helper that may still run refuses the retry. A run whose
-   * record or stored outcome cannot be read is not collected: it stays pending with a remedy naming that file. Under the
-   * lock just before `copied` is written, the run's outcome is read again: one that appeared meanwhile is never
-   * overwritten (a terminal one is settled; an unreadable one keeps the run pending).
+   * record or stored outcome cannot be read is not collected: it stays pending with a remedy naming that file. When the
+   * collector returns, the run's outcome is read again under the lock before anything is written, whether it returned a
+   * receipt (`copied`) or not (the retry record): one that appeared meanwhile is never overwritten (a terminal one is
+   * settled; an unreadable one keeps the run pending and writes no record).
    */
   async collect(runId: string): Promise<TraceCollectOutcome> {
     if (this.collecting.has(runId)) return { status: 'in-progress' };
@@ -1218,9 +1219,13 @@ export class TraceAttachments {
     const remedy = unrecorded !== undefined && !kept
       ? `LBA could not record the trace collection helper on the inbox reservation (${unrecorded}), so it stopped the helper before it was given any work. Retry collection.${leftovers}`
       : `${settled.message}${leftovers}`;
-    this.locked(() => {
+    // The run's outcome is read again under the lock: one that appeared while the collector ran is never replaced by the
+    // retry record (a terminal one is settled; an unreadable one keeps the run pending and its record as it is).
+    const after = this.locked((): TraceDecision | undefined => {
       const current = this.owned(runId);
-      if (!current) return;
+      if (!current) return undefined;
+      const now = this.settle(current);
+      if (now.kind === 'terminal') return now;
       const next: TraceReservation = { ...current, attempts, remedy, updatedUtc: this.now().toISOString() };
       if (kept) Object.assign(next, { helperPid: kept.pid, helperStartedUtc: kept.startedUtc });
       else {
@@ -1228,8 +1233,16 @@ export class TraceAttachments {
         delete next.helperStartedUtc;
       }
       atomicWrite(this.file, next);
-      this.writeRecord(current.runFolder, { runId, state: 'pending', attempts, remedy });
+      if (now.kind === 'none') this.writeRecord(current.runFolder, { runId, state: 'pending', attempts, remedy });
+      return now;
     });
+    if (after?.kind === 'terminal') {
+      this.settled(held, after.record);
+      return { status: 'settled', record: after.record };
+    }
+    if (after?.kind === 'unreadable') {
+      return { status: 'pending', remedy: `${unreadableMessage(runId, after)} This collection did not complete: ${remedy}`, result: settled };
+    }
     return { status: 'pending', remedy, result: settled };
   }
 
