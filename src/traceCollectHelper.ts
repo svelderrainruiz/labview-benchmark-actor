@@ -197,11 +197,12 @@ namespace LbaTraceCollect
             return 0;
         }
 
-        // One collection attempt per run folder in this Windows logon session (the Local\ namespace). The key is the
-        // held run folder's identity (volume serial and file id), never its path, so a different case, an 8.3 short
-        // name or any other spelling of the same folder is the same key. There is no wait: a second attempt is refused
-        // as busy before it lists or creates anything. A previous holder that died without releasing it (abandoned)
-        // cannot still be collecting, so this attempt is admitted.
+        // One collection attempt per run folder in this Windows session, the same session ID (console or RDP session):
+        // Local\ is the per-session namespace, not per logon, so other credentials in this session reach the same mutex,
+        // subject to its security descriptor. The key is the held run folder's identity (volume serial and file id), never
+        // its path, so a different case, an 8.3 short name or any other spelling of the same folder is the same key. There
+        // is no wait: a second attempt is refused as busy before it lists or creates anything. A previous holder that died
+        // without releasing it (abandoned) cannot still be collecting, so this attempt is admitted.
         static void Admit()
         {
             string key = "Local\\LbaTraceCollect.Run." + Identity(run).Replace(':', '.');

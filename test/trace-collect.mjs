@@ -500,6 +500,24 @@ async function settledWithin(promise, ms) {
   }
 }
 
+const TERMINATION_TIMEOUT_MS = 10_000;
+
+/** A promise of `child`'s 'exit', already resolved when it has exited. */
+const exitOf = (child) => (child.exitCode !== null || child.signalCode !== null
+  ? Promise.resolve()
+  : new Promise((resolve) => child.once('exit', resolve)));
+
+/**
+ * Kills `child` unless it has already exited, then waits at most `timeoutMs` for `ended` (its 'close' or 'exit', a
+ * promise made before the kill). A process that does not end in time fails the test as "termination unconfirmed" rather
+ * than being reported as cleaned up; `cause` is the failure that led to the kill, if any.
+ */
+async function terminate(child, ended, label, { timeoutMs = TERMINATION_TIMEOUT_MS, cause } = {}) {
+  if (child.exitCode === null && child.signalCode === null) child.kill();
+  if (await settledWithin(ended.then(() => 'ended'), timeoutMs) === 'ended') return;
+  throw new Error(`Termination unconfirmed: ${label} did not end within ${timeoutMs} ms of being killed.`, cause === undefined ? undefined : { cause });
+}
+
 test('host-free: a callback that never settles is bounded by the deadline and by the helper\'s exit', async () => {
   const never = () => new Promise(() => undefined);
   const started = Date.now();
@@ -629,6 +647,7 @@ test('host-free: no timer outlives the result when the helper exits during eithe
   let stdout = '';
   let stderr = '';
   const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
+  const closed = new Promise((resolve) => child.once('close', resolve));
   const line = new Promise((resolve, reject) => {
     child.stdout.setEncoding('utf8').on('data', (chunk) => {
       stdout += chunk;
@@ -644,7 +663,7 @@ test('host-free: no timer outlives the result when the helper exits during eithe
     assert.deepEqual(JSON.parse(printed), [['busy', 0], ['busy', 0]], 'no timer is left running once the result is returned');
     assert.equal(await settledWithin(exited, 20_000), 0, 'nothing keeps the caller\'s process alive after the result');
   } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await terminate(child, closed, 'the timer probe');
   }
 });
 
@@ -1226,12 +1245,10 @@ test('windows: an interrupted transaction is recovered by verification on retry'
     let helper;
     const killed = await collect(fixture, {
       spawn: (command, args) => (helper = spawnTraceCollector(command, args)),
-      onReady: async () => {
-        const exited = new Promise((resolve) => helper.once('exit', resolve));
-        helper.kill();
-        await exited;
-      },
+      onReady: () => terminate(helper, exitOf(helper), 'the collection helper'),
     });
+    // An onReady failure (termination unconfirmed) on a live helper comes back as its cause.
+    if (killed.cause) throw killed.cause;
     assert.equal(killed.status, 'io-error');
     const leftover = listing(fixture.run);
     assert.equal(leftover.length, 1);
@@ -1760,24 +1777,29 @@ const OPLOCK_BOOTSTRAP = [
 ].join(';');
 
 const OPLOCK_ARM_TIMEOUT_MS = 30_000;
+const OPLOCK_EXIT_TIMEOUT_MS = 10_000;
 
 /**
  * Starts the oplock holder and returns at once, so a caller can register `stop` (kill the holder if it is still
- * running, then wait for it to exit) before waiting on `armed`. `armed` resolves to `{ broken, release }` once the
- * oplock is granted; otherwise, including when the holder is silent for `armTimeoutMs`, it stops the holder, waits for
- * it to exit and rejects.
+ * running, then wait at most `killTimeoutMs` for it to end, else reject as termination unconfirmed) before waiting on
+ * `armed`. `armed` resolves to `{ broken, release }` once the oplock is granted; otherwise, including when the holder is
+ * silent for `armTimeoutMs`, it stops the holder and rejects. `release` lets the holder close its handle and waits at
+ * most `exitTimeoutMs` for it to exit, then stops it.
  */
 function oplock(path, {
   armTimeoutMs = OPLOCK_ARM_TIMEOUT_MS,
+  exitTimeoutMs = OPLOCK_EXIT_TIMEOUT_MS,
+  killTimeoutMs = TERMINATION_TIMEOUT_MS,
+  spawn = spawnProcess,
   command = traceCollectorCommand().command,
   args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', OPLOCK_BOOTSTRAP],
 } = {}) {
-  const holder = spawnProcess(command, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const holder = spawn(command, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const exited = new Promise((resolve) => holder.once('close', resolve));
   holder.on('error', () => undefined);
   holder.stdin.on('error', () => undefined);
   holder.stderr.resume();
-  const stop = async () => { if (holder.exitCode === null && holder.signalCode === null) holder.kill(); await exited; };
+  const stop = (cause) => terminate(holder, exited, 'the test oplock holder', { timeoutMs: killTimeoutMs, cause });
   const lines = createInterface({ input: holder.stdout })[Symbol.asyncIterator]();
   const line = async () => (await lines.next()).value;
   holder.stdin.write(`${Buffer.from(OPLOCK_SOURCE, 'utf8').toString('base64')}\n${path}\n`);
@@ -1790,7 +1812,7 @@ function oplock(path, {
       const reply = await Promise.race([line(), deadline]);
       if (reply !== 'armed') throw new Error(`The test oplock was not granted: ${reply ?? 'the holder exited before arming'}`);
     } catch (error) {
-      await stop();
+      await stop(error);
       throw error;
     } finally {
       clearTimeout(timer);
@@ -1798,11 +1820,14 @@ function oplock(path, {
     return {
       /** Resolves 'broken' once another program's open of the file is waiting on the oplock. */
       broken: line(),
-      release: async () => { holder.stdin.end('release\n'); await exited; },
+      release: async () => {
+        holder.stdin.end('release\n');
+        if (await settledWithin(exited.then(() => 'closed'), exitTimeoutMs) !== 'closed') await stop();
+      },
     };
   })();
   armed.catch(() => undefined);
-  return { armed, stop, process: holder };
+  return { armed, stop: () => stop(), process: holder };
 }
 
 /**
@@ -1815,7 +1840,8 @@ function touchWhileOpening(fixture, held, touched, mtime, holderOptions = {}) {
   const state = { touched: false, done: Promise.resolve(), stop: async () => undefined };
   const spawn = (command, args) => {
     const child = spawnTraceCollector(command, args);
-    child.once('close', () => { void state.stop(); });
+    // Unconfirmed termination is reported by `done` and by the caller's own `stop`, not by this hook.
+    child.once('close', () => { state.stop().catch(() => undefined); });
     const write = child.stdin.write.bind(child.stdin);
     let planned = false;
     child.stdin.write = (chunk, ...writeArgs) => {
@@ -2062,39 +2088,30 @@ const ADMISSION_PROBE_EXIT_TIMEOUT_MS = 10_000;
 
 /**
  * Starts the admission probe. Each reply (`opened`, `held()`) is bounded by `replyTimeoutMs`: a probe that stays silent
- * is killed, its exit awaited, and the wait rejects. `close` ends its stdin and waits up to `exitTimeoutMs` for it to
- * exit, then kills it and waits for the exit, so neither a test nor its cleanup can hang on the probe.
+ * is killed and the wait rejects. `close` ends its stdin and waits up to `exitTimeoutMs` for it to exit, then kills it.
+ * After a kill it waits at most `killTimeoutMs` for the probe to end, else rejects as termination unconfirmed, so
+ * neither a test nor its cleanup can hang on the probe or report it gone while it may still run.
  */
 function admissionProbe(run, {
   command = 'powershell.exe',
   args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ADMISSION_PROBE, 'utf16le').toString('base64')],
+  spawn = spawnProcess,
   replyTimeoutMs = ADMISSION_PROBE_REPLY_TIMEOUT_MS,
   exitTimeoutMs = ADMISSION_PROBE_EXIT_TIMEOUT_MS,
+  killTimeoutMs = TERMINATION_TIMEOUT_MS,
 } = {}) {
-  const child = spawnProcess(command, args, { env: { ...process.env, LBA_ADMISSION_RUN: run }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const child = spawn(command, args, { env: { ...process.env, LBA_ADMISSION_RUN: run }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   const exited = new Promise((resolve) => child.once('close', resolve));
   child.on('error', () => undefined);
   child.stdin.on('error', () => undefined);
-  const kill = async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await exited;
-  };
-  const within = async (promise, ms, message) => {
-    let timer;
-    try {
-      return await Promise.race([promise, new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })]);
-    } finally {
-      clearTimeout(timer);
-    }
-  };
+  const kill = (cause) => terminate(child, exited, 'the admission probe', { timeoutMs: killTimeoutMs, cause });
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const next = async () => {
-    let reply;
-    try {
-      reply = await within(replies.next(), replyTimeoutMs, `The admission probe did not reply within ${replyTimeoutMs} ms.`);
-    } catch (error) {
-      await kill();
-      throw error;
+    const reply = await settledWithin(replies.next(), replyTimeoutMs);
+    if (reply === 'still pending') {
+      const silent = new Error(`The admission probe did not reply within ${replyTimeoutMs} ms.`);
+      await kill(silent);
+      throw silent;
     }
     if (reply.done) throw new Error('the admission probe ended');
     return reply.value;
@@ -2110,11 +2127,7 @@ function admissionProbe(run, {
     },
     close: async () => {
       child.stdin.end();
-      try {
-        await within(exited, exitTimeoutMs, 'The admission probe did not exit.');
-      } catch {
-        await kill();
-      }
+      if (await settledWithin(exited.then(() => 'closed'), exitTimeoutMs) !== 'closed') await kill();
     },
   };
 }
@@ -2130,6 +2143,41 @@ test('host-free: a silent admission probe is killed and awaited: its reply and i
   assert.ok(exited(stuck.process), 'close kills a probe that ignores the end of its stdin and waits for its exit');
 });
 
+test('host-free: a test process that survives its kill fails the test as termination unconfirmed, never as cleaned up', async () => {
+  // Real silent children whose kill is ignored; each is really killed afterwards, so none outlives the test.
+  const children = [];
+  const ignoresKill = (command, args, options) => {
+    const child = spawnProcess(command, args, options);
+    const closed = new Promise((resolve) => child.once('close', resolve));
+    const kill = child.kill.bind(child);
+    child.kill = () => true;
+    children.push({ child, closed, kill });
+    return child;
+  };
+  const silent = { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1 << 30)'], spawn: ignoresKill, killTimeoutMs: 200 };
+  const arms = { ...silent, args: ['-e', 'console.log("armed"); setInterval(() => {}, 1 << 30)'] };
+  const unconfirmed = (label) => new RegExp(`^Error: Termination unconfirmed: ${label} did not end within 200 ms of being killed\\.$`);
+  try {
+    const mute = admissionProbe('unused', { ...silent, replyTimeoutMs: 100 });
+    await assert.rejects(mute.opened, (error) => unconfirmed('the admission probe').test(String(error))
+      && /did not reply within 100 ms/.test(String(error.cause)));
+    const stuck = admissionProbe('unused', { ...silent, replyTimeoutMs: 600_000, exitTimeoutMs: 100 });
+    await assert.rejects(stuck.close(), unconfirmed('the admission probe'));
+    const unarmed = oplock('unused', { ...silent, armTimeoutMs: 100 });
+    await assert.rejects(unarmed.armed, (error) => unconfirmed('the test oplock holder').test(String(error))
+      && /did not arm within 100 ms/.test(String(error.cause)));
+    await assert.rejects(unarmed.stop(), unconfirmed('the test oplock holder'));
+    const armed = oplock('unused', { ...arms, exitTimeoutMs: 100 });
+    await assert.rejects((await armed.armed).release(), unconfirmed('the test oplock holder'));
+    const helper = ignoresKill(silent.command, silent.args, {});
+    await assert.rejects(terminate(helper, exitOf(helper), 'the collection helper', { timeoutMs: 200 }), unconfirmed('the collection helper'));
+    assert.ok(children.every(({ child }) => child.exitCode === null && child.signalCode === null), 'every child really was still running');
+  } finally {
+    for (const { kill } of children) kill();
+    assert.equal(await settledWithin(Promise.all(children.map(({ closed }) => closed)).then(() => 'closed'), 10_000), 'closed');
+  }
+});
+
 test('windows: an attempt that dies holding run admission does not block the run: the abandoned admission is taken over', native, async () => {
   const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
   const fixture = tree(inbox);
@@ -2142,11 +2190,11 @@ test('windows: an attempt that dies holding run admission does not block the run
       spawn: (command, args) => (helper = spawnTraceCollector(command, args)),
       onReady: async () => {
         ownedByAttempt = await probe.held();
-        const exited = new Promise((resolve) => helper.once('exit', resolve));
-        helper.kill();
-        await exited;
+        await terminate(helper, exitOf(helper), 'the collection helper');
       },
     });
+    // An onReady failure (a silent probe, termination unconfirmed) on a live helper comes back as its cause.
+    if (killed.cause) throw killed.cause;
     assert.equal(ownedByAttempt, true, 'the probe has the running attempt\'s own admission mutex open');
     assert.equal(killed.status, 'io-error');
     // The probe's handle kept the mutex object alive, so the killed owner abandoned it.

@@ -27,9 +27,10 @@ stops. DETT wrote 57–76 s after Stop across three runs. Therefore:
   post-acknowledgement API and nothing calls it on Stop.
 - A source still locked or still changing is `busy` (retryable), never copied
   half-written (see Path safety).
-- One collection attempt per run folder runs at a time in a Windows logon
-  session; another attempt on the same folder is `busy` (retryable) before it
-  lists, creates or changes anything (see Run admission).
+- One collection attempt per run folder runs at a time within one Windows
+  session (the same session ID: the console or one RDP session); another
+  attempt on the same folder is `busy` (retryable) before it lists, creates or
+  changes anything (see Run admission).
 - A late numbered part between planning and publication is caught by the
   re-plan at `recheck` and refused as `changed`; no family with a gap is
   published, and a retry collects the complete family.
@@ -191,10 +192,13 @@ the receipt commit. Any helper refusal arrives as `error` with a fixed code and 
 fixed path-free sentence; Node shows that text only when it is short printable
 ASCII without slashes. Malformed, out-of-order or missing output, an unknown
 code, an early exit or the deadline (10 minutes by default) is `io-error`, and
-the helper is killed. `collectTraces` returns only after the helper process has
-exited (stdin closed, then killed after 5 s if it lingers), so no held handle
-outlives the result, and no timer of the collection does either (a caller's
-process can end as soon as it has the result). If even the killed helper does not exit within the grace
+the helper is killed. `collectTraces` waits for the helper process to exit
+(stdin closed, then killed after 5 s if it lingers), and no timer of the
+collection outlives the result (a caller's process can end as soon as it has
+the result). Every result except `io-error` with `cleanup: 'unconfirmed'` is
+returned only once no helper process of the attempt is running (it exited, or
+none was started), so none of its held handles outlive that result. If even
+the killed helper does not exit within the grace
 period, the result is `io-error` with `cleanup: 'unconfirmed'` — never
 `collected`, and never the refusal it would otherwise have returned: a refusal
 such as `busy` or `changed` tells the caller a retry is safe, which is only
@@ -278,8 +282,8 @@ never its path, so another case, an 8.3 short name or any other spelling of
 the same folder gives the same key, and different run folders never share
 one. The helper tries the mutex once, without waiting (`WaitOne(0)`):
 
-- Held by another attempt: the result is `busy` ("another trace collection of
-  this run folder is in progress in this Windows logon session"), before any
+- Held by another attempt: the result is `busy` (another trace collection of
+  this run folder is in progress), before any
   listing, creation or change in the run folder, and without `leftovers`
   (nothing was listed). `busy` is retryable: the retry is admitted once that
   attempt has finished. Before `opened` this is the only `busy` the helper
@@ -292,16 +296,27 @@ one. The helper tries the mutex once, without waiting (`WaitOne(0)`):
 
 The helper holds the mutex until it has written its terminal reply and
 released every other handle, and releases it on every path (in a `finally`);
-Windows releases a killed helper's. Node returns only after the helper has
-exited, so a caller's sequential retry is never refused by the attempt it
-follows. Because one attempt at a time lists and creates in a run folder, the
+Windows releases a killed helper's. Every result except `io-error` with
+`cleanup: 'unconfirmed'` is returned only after the helper has exited, so a
+sequential retry after such a result is never refused by the attempt it
+follows. With `cleanup: 'unconfirmed'` the helper may still be running and
+holding admission and its handles (see Outcomes): the caller must not retry
+until the helper's exit is confirmed (a retry before then can be `busy`).
+Because one attempt at a time lists and creates in a run folder, the
 leftover limit (see Existing destinations and interruptions) is a bound for
 the run, not only for one listing.
 
-The scope is one Windows logon session: `Local\` is the session's namespace,
-so attempts in other logon sessions (another signed-in user, a service, a
-second remote session) do not see the mutex and are out of scope, as are
-non-Windows platforms (which never collect). A process in the same session
+The scope is one Windows session: the same session ID (the console session or
+one RDP session). `Local\` is that session's kernel object namespace
+([Kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)),
+which separates session IDs, not authentication logons (LSA logon IDs).
+Attempts in other sessions (another signed-in user's session, a service in
+session 0, another remote session) do not see the mutex and are out of scope,
+as are non-Windows platforms (which never collect). Within one session,
+processes running under other credentials or logons (for example through
+`runas`) reach the same mutex, subject to its security descriptor: an attempt
+that may open it is serialized with the others (`busy`), and one that is
+denied access is `io-error` before anything is listed. A process in the same session
 that opens and holds the mutex name can make attempts on that run folder
 `busy`, or `io-error` if it denies access; it cannot make one succeed.
 
@@ -382,8 +397,8 @@ that opens and holds the mutex name can make attempts on that run folder
   leftovers (`TRACE_COLLECTION_LEFTOVER_LIMIT`) are present, an attempt that
   could create another (a first collection, or receipt recovery) is refused
   as `conflict` before anything is created. Run admission makes this a bound
-  for the run rather than for one listing: no other attempt in the logon
-  session can list or create in the run folder between this attempt's listing
+  for the run rather than for one listing: no other attempt in the same
+  Windows session can list or create in the run folder between this attempt's listing
   and its creation, so with 3 leftovers the one admitted attempt brings the
   run to at most 4 of the collector's entries, and the next is refused.
   `leftovers` still names every exact match; it is never truncated. Checking
@@ -443,10 +458,14 @@ The inbox and run folder are explicit parameters; the module never derives
   must be checked there before the runner is enabled. A blocked compile is an
   `io-error`, never a partial success.
 - The helper starts in about a second (PowerShell plus compile) per transaction.
-- Run admission is scoped to one Windows logon session (`Local\`). A second
-  attempt on the same run folder from another logon session (another user, a
-  service, another remote session) is not serialized with it; the leftover
-  bound and the one-attempt-per-run guarantee do not cover it. The next slice
+- Run admission is scoped to one Windows session, the same session ID
+  (`Local\`: the console or one RDP session), not to an authentication logon.
+  A second attempt on the same run folder from another session (another
+  signed-in user's session, a service in session 0, another remote session) is
+  not serialized with it; the leftover bound and the one-attempt-per-run
+  guarantee do not cover it. Other credentials or logons in the same session
+  reach the same mutex, subject to its security descriptor: serialized
+  (`busy`) if they may open it, `io-error` if they are denied. The next slice
   runs collection from the operator's own session.
 - Published members are held read-shared only from their verification until
   the receipt is committed: within that window the committed receipt's

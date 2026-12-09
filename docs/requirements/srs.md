@@ -4862,9 +4862,11 @@ progressively.
   - Persist a run-local receipt outside NITraces; recover interruptions by
     verification, delete only what the current attempt created (never an
     earlier attempt's staging or temporary receipt, which is kept and
-    reported), admit one collection attempt per run folder at a time in a
-    Windows logon session (an overlapping attempt is a retryable `busy` that
-    lists, creates and changes nothing), and enqueue one deduplicated
+    reported), admit one collection attempt per run folder at a time within
+    one Windows session, the same session ID (console or RDP session): an
+    overlapping attempt is a retryable `busy` that lists, creates and changes
+    nothing, and after `io-error` with unconfirmed cleanup the caller does not
+    retry until the helper's exit is confirmed; and enqueue one deduplicated
     normal check of the published run copy. A copied set is not a trace pass.
   - Record integer minutes east of UTC at Start and Stop as
     `meta.utcOffsetMinutes` / `meta.stopUtcOffsetMinutes`, both or neither,
@@ -4907,8 +4909,13 @@ progressively.
   its held handle, so other spellings of the folder share it; taken before
   anything is listed and held until the terminal reply; an overlapping attempt
   is `busy` with nothing listed, created or changed, an abandoned one is taken
-  over, so the leftover limit holds for the run; attempts in other Windows
-  logon sessions are out of scope), inbox
+  over, so the leftover limit holds for the run; the scope is one Windows
+  session, the same session ID (console or RDP session; `Local\` separates
+  session IDs, not logons, per
+  [Kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)):
+  attempts in other sessions are out of scope, while other credentials or
+  logons in the same session reach the same mutex subject to its security
+  descriptor, serialized as `busy` or, if denied, `io-error`), inbox
   recheck (`changed`) comparing only the planner's
   candidate entries, so unrelated files stay ignored while late parts,
   competing exports and late names the planner refuses as not exact Windows
@@ -4925,8 +4932,9 @@ progressively.
   `io-error`, unless withdrawing the folder reports `conflict`, which takes
   precedence), success only when the helper's output ends cleanly after its
   terminal message, and `io-error` with unconfirmed cleanup instead of a
-  retryable refusal when the helper has not exited (also after a callback
-  exception, kept as `cause`), while a helper that could not be started at
+  retryable refusal when the helper has not exited (the caller must not retry
+  until its exit is confirmed; also after a callback exception, kept as
+  `cause`), while a helper that could not be started at
   all is `io-error` with `not-started` cleanup and no wait for an exit,
   tested host-free and with the real helper on synthetic Windows trees.
   Durable reservations, the Stop/acknowledgement/retry/abandon workflow,

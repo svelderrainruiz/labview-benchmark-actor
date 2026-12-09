@@ -20,9 +20,9 @@ const GENERATION = /^[0-9a-f]{32}$/;
 const OWNED = [/^\.lba-trace-staging-[0-9a-f]{32}$/, /^\.lba-trace-collection-[0-9a-f]{32}\.tmp$/];
 /**
  * With this many leftovers, an attempt that would create staging or a receipt is refused, so copies cannot pile up. The
- * helper admits one collection attempt per run folder at a time in a Windows logon session before the run is listed,
- * so this is a bound for the run (never more than this many of the collector's own entries at once), not only for one
- * listing.
+ * helper admits one collection attempt per run folder at a time within one Windows session (the same session ID: console
+ * or RDP session) before the run is listed, so this is a bound for the run (never more than this many of the collector's
+ * own entries at once), not only for one listing.
  */
 export const TRACE_COLLECTION_LEFTOVER_LIMIT = 4;
 const stagingName = (generation: string) => `.lba-trace-staging-${generation}`;
@@ -537,8 +537,11 @@ const within = (child: string, parent: string) => {
  * The caller must already hold the operator's "writers finished" acknowledgement; LBA Stop alone is never that signal
  * (NI I/O Trace and DETT write after Stop). A source still open, or one whose size or last-write time changes while it
  * is collected, is refused as busy (retryable); a late split part is refused as changed. Part sizes are never used.
- * One attempt per run folder runs at a time in this Windows logon session: another attempt on the same folder (by any
- * spelling) is refused as busy before it lists, creates or changes anything.
+ * One attempt per run folder runs at a time within this Windows session (the same session ID: console or RDP session;
+ * other credentials or logons in it reach the same admission mutex, subject to its security descriptor): another attempt
+ * on the same folder (by any spelling) is refused as busy before it lists, creates or changes anything. Every result
+ * except io-error with cleanup 'unconfirmed' is returned only after the helper has exited; after that one, do not retry
+ * until the helper's exit is confirmed.
  */
 export async function collectTraces(request: TraceCollectionRequest): Promise<TraceCollectionResult> {
   const platform = request.platform ?? process.platform;
