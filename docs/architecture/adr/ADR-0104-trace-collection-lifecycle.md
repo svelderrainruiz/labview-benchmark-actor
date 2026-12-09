@@ -63,10 +63,16 @@ and `src/extension.ts` wires it into the Windows capture commands.
     never reaches the creation-time comparison. `armedUtc` and `updatedUtc`
     decide nothing, so only their type is checked.
 - The reservation file is created exclusively: a hard link to a complete
-  temporary file, so an existing file means the inbox is held. Transitions run
-  under `reservation.lock`, which is created exclusively and removed when its
-  holder has died. Each one re-reads the reservation and writes it with a
-  temporary file and a rename.
+  temporary file, so an existing file means the inbox is held. The reservation
+  is then replaced by a single-link copy, and only after that is the claim name
+  removed. On Windows, a file that loses one of its two links can refuse every
+  later replace (EPERM, for minutes, with no process holding it), so the claim
+  link is never removed from the reservation's own file. If the copy cannot be
+  written, the claim is released and Start is refused (*The trace inbox could
+  not be reserved*).
+- Transitions run under `reservation.lock`, which is created exclusively and
+  removed when its holder has died. Each one re-reads the reservation and
+  writes it with a temporary file and a rename.
 - Arming happens inside the capture command, before the recorder starts:
   1. An unresolved earlier run refuses the Start and shows that run's guide.
      This window's pending run, or one whose window has gone, counts.
@@ -273,6 +279,10 @@ inbox folders, and covers:
   milliseconds making the reservation unreadable, with a live or dead owner
   PID: left byte for byte, never taken over by Resume, Abandon or Start, and
   never compared; a canonical time and `null` behave as before;
+- under a model of the Windows rule that a file which lost one of two links
+  refuses replacement, the first write after arm, a collection and the next
+  arm succeeding with no claim name left; and a reservation that cannot be
+  completed after its claim refusing Start and leaving nothing behind;
 - an unconfirmed helper exit blocking retry until that helper has gone;
 - the pending, copied and abandoned gates, with an unreadable record failing
   closed;

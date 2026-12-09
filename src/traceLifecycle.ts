@@ -344,19 +344,31 @@ function atomicWrite(file: string, value: unknown): void {
   }
 }
 
-/** Exclusive creation with complete content: the hard link fails if the file exists, across windows. */
+/**
+ * Exclusive creation with complete content: the hard link fails if the file exists, across windows. On Windows, a file
+ * that loses one of two links can refuse every later replace (EPERM, seen for minutes with no process holding it), so
+ * the claim link is never removed from the reservation's file: the reservation is first replaced by a single-link copy,
+ * and the claim name, then the old file's only link, is removed. If that fails, the claim is released.
+ */
 function createExclusive(file: string, value: unknown): boolean {
-  const temp = `${file}.${process.pid}.new`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  const claim = `${file}.${process.pid}.new`;
+  writeFileSync(claim, `${JSON.stringify(value, null, 2)}\n`);
   try {
-    linkSync(temp, file);
-    return true;
+    linkSync(claim, file);
   } catch (error) {
+    rmSync(claim, { force: true });
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw error;
-  } finally {
-    rmSync(temp, { force: true });
   }
+  try {
+    atomicWrite(file, value);
+  } catch (error) {
+    rmSync(file, { force: true });
+    throw error;
+  } finally {
+    rmSync(claim, { force: true });
+  }
+  return true;
 }
 
 const sleep = (ms: number): void => {

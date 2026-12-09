@@ -540,6 +540,74 @@ test('controls: a canonical creation time is compared as before, and null stays 
   assert.equal(traceOwnerState(100, null, s2.probe), 'unknown');
 });
 
+/**
+ * Windows (#227): when one of a file's two hard links is removed, the other name can refuse every later replace with
+ * EPERM, for minutes and with no process holding the file. This models that rule on the real file system, so it holds on
+ * every host: a reservation name whose file lost a link cannot be replaced.
+ */
+function windowsLinkRule(t) {
+  const fs = require('node:fs');
+  const real = { linkSync: fs.linkSync, rmSync: fs.rmSync, renameSync: fs.renameSync };
+  t.after(() => Object.assign(fs, real));
+  const fileId = (file) => {
+    try {
+      return fs.statSync(file, { bigint: true }).ino;
+    } catch {
+      return undefined;
+    }
+  };
+  const linkedTo = new Map();
+  const unreplaceable = new Set();
+  const refuse = new Set();
+  fs.linkSync = (from, to) => {
+    real.linkSync(from, to);
+    linkedTo.set(from, to);
+  };
+  fs.rmSync = (file, options) => {
+    const other = linkedTo.get(file);
+    linkedTo.delete(file);
+    const id = fileId(file);
+    if (other !== undefined && id !== undefined && id === fileId(other)) unreplaceable.add(id);
+    return real.rmSync(file, options);
+  };
+  fs.renameSync = (from, to) => {
+    const id = fileId(to);
+    if (refuse.has(to) || (id !== undefined && unreplaceable.has(id))) {
+      throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM' });
+    }
+    return real.renameSync(from, to);
+  };
+  return { unreplaceable, refuse };
+}
+
+test('a reservation stays replaceable after arm: the claim link is never removed from the reservation\'s file', async (t) => {
+  const rule = windowsLinkRule(t);
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  assert.equal(window.arm(one).status, 'armed');
+  assert.equal(window.markPending(one.runId)?.state, 'pending', 'the first write after arm replaces the reservation');
+  assert.equal(rule.unreplaceable.size, 0);
+  assert.deepEqual(readdirSync(s.stateDir), ['reservation.json'], 'no claim name is left');
+  s.replies.push({ status: 'collected', receipt });
+  assert.equal((await window.collect(one.runId)).status, 'copied');
+  assert.equal(window.arm(s.run('20261209-110000-bbbb')).status, 'armed', 'and the next run arms');
+  assert.equal(s.store(200, LATER).arm(s.run('20261209-120000-cccc')).status, 'reserved', 'still exclusive across windows');
+});
+
+test('a reservation that cannot be completed after its claim refuses Start and releases the claim', (t) => {
+  const rule = windowsLinkRule(t);
+  const s = station(t);
+  const window = s.store(100);
+  rule.refuse.add(join(s.stateDir, 'reservation.json'));
+  const refused = window.arm(s.run('20261209-100000-aaaa'));
+  assert.equal(refused.status, 'error');
+  assert.match(refused.message, /^The trace inbox could not be reserved: EPERM/);
+  assert.deepEqual(readdirSync(s.stateDir), [], 'neither the reservation nor its claim is left');
+  rule.refuse.clear();
+  assert.equal(window.arm(s.run('20261209-110000-bbbb')).status, 'armed', 'the next Start arms');
+});
+
 test('after an unconfirmed helper exit, a retry waits until that helper has gone', async (t) => {
   const s = station(t);
   const window = new TraceAttachments({
