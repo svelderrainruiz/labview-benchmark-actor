@@ -4942,12 +4942,13 @@ progressively.
   storage, claimed before the NI writers and refused while any earlier trace
   set remains (*Archive the previous traces, then recheck*; nothing deleted or
   moved), bound to the run, its folder and the owning extension host's
-  identity (its PID and start time), taken over after a reload, a closed
-  window or a crash whose PID Windows reused (a process created more than 2 s
-  after the recorded start), while a live owner, or one whose creation time
-  cannot be read, keeps it (no takeover, release or abandon; the refusal says
-  when the owner could not be verified), and never claimable by a second run
-  while unresolved; `pending` recorded at Stop before the stopped run is
+  identity (its PID and its Windows process creation time, never the wall
+  clock), taken over after a reload, a closed window or a crash whose PID
+  Windows reused (a process created at another time, earlier or later), while
+  a live owner, including one whose wall clock has moved, or one whose
+  creation time cannot be read, keeps it (no takeover, release or abandon; the
+  refusal says when the owner could not be verified), and never claimable by a
+  second run while unresolved; `pending` recorded at Stop before the stopped run is
   advertised, in the reservation and a pathless run-local
   `trace-attachment.json`; a post-Stop guide stating the stop order exactly,
   whose **Traces saved** runs the collector once; any refusal stays `pending`

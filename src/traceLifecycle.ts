@@ -8,6 +8,7 @@
  * moves a trace, and nothing here reads a profile on Linux. No vscode import: the extension supplies the UI.
  */
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -20,11 +21,14 @@ import { assertTraceInboxEmpty, TraceInboxError } from './traceInbox';
 export const TRACE_INBOX_FOLDER = 'NITraces';
 export const TRACE_ATTACHMENT_FILE = 'trace-attachment.json';
 export const TRACE_ATTACHMENT_SCHEMA = 'lba-trace-attachment@1';
-export const TRACE_RESERVATION_SCHEMA = 'lba-trace-inbox-reservation@2';
+export const TRACE_RESERVATION_SCHEMA = 'lba-trace-inbox-reservation@3';
 const RESERVATION_FILE = 'reservation.json';
 const LOCK_FILE = 'reservation.lock';
-/** An owner process created more than this after its recorded start is another process that reused the PID. */
-export const TRACE_OWNER_START_TOLERANCE_MS = 2000;
+/**
+ * The owner's recorded creation time and the one Windows reports for its PID now come from the same query, so they
+ * agree exactly for the same process; this only absorbs rounding. Any larger difference is another process.
+ */
+export const TRACE_OWNER_START_TOLERANCE_MS = 1000;
 /** The Windows creation-time query; past it the owner counts as unverified (fail closed). */
 const OWNER_QUERY_TIMEOUT_MS = 5000;
 /** A live or unverified verdict is reused this long, so one operator action queries a foreign owner at most once. */
@@ -65,11 +69,13 @@ export interface TraceReservation {
   runFolder: string;
   inbox: string;
   /**
-   * The extension host that owns the run: its PID and when it started. Another window takes the run over only once
-   * that process has gone, or the PID now names a process created after that start (Windows reused it).
+   * The extension host that owns the run: its PID, its Windows process creation time (null when it could not be read)
+   * and that host's random token. The token tells the owner window its own reservation. Another window takes the run
+   * over only once no process has the PID, or the process that has it was created at another time (Windows reused it).
    */
   ownerPid: number;
-  ownerStartedUtc: string;
+  ownerStartedUtc: string | null;
+  ownerToken: string;
   state: TraceReservationState;
   armedUtc: string;
   updatedUtc: string;
@@ -114,10 +120,15 @@ export interface TraceLifecycleDeps {
   /** Queues the one normal trace check of the published run copy. */
   queueCheck: (runFolder: string, runId: string) => void;
   pid?: number;
-  /** When this extension host started (ISO 8601 UTC); recorded with its PID as the owner identity. */
-  startedUtc?: string;
+  /**
+   * This extension host's Windows process creation time (ms since the epoch), or undefined when it cannot be read.
+   * Called at most once per store, by arm or collect only (default: one CIM query per process on Windows, none elsewhere).
+   */
+  hostCreated?: () => number | undefined;
+  /** This extension host's token (default: one random token per process). */
+  token?: string;
   /** Whether a foreign owner identity is still running (default `traceOwnerState`). */
-  ownerState?: (pid: number, startedUtc: string) => TraceOwnerState;
+  ownerState?: (pid: number, startedUtc: string | null) => TraceOwnerState;
   /** Whether a PID runs: the collection helper and the transition lock, whose identity is the PID alone. */
   alive?: (pid: number) => boolean;
   now?: () => Date;
@@ -126,8 +137,8 @@ export interface TraceLifecycleDeps {
 
 /**
  * A reservation owner: `live` (its process runs), `gone` (no process has the PID, or the process that has it was
- * created after the owner started, so Windows reused the PID) or `unknown` (the creation time could not be read).
- * Only `gone` permits a takeover; `unknown` is treated as live.
+ * created at another time, so Windows reused the PID) or `unknown` (a creation time, recorded or current, could not be
+ * read). Only `gone` permits a takeover; `unknown` is treated as live.
  */
 export type TraceOwnerState = 'live' | 'gone' | 'unknown';
 
@@ -154,10 +165,17 @@ export function processAlive(pid: number): boolean {
   }
 }
 
-/** When this extension host started, fixed once per process. */
-let hostStarted: string | undefined;
-export function hostStartedUtc(): string {
-  return hostStarted ??= new Date(Date.now() - process.uptime() * 1000).toISOString();
+/** One random token per extension host process: how a window knows its own reservation, whatever its start. */
+const hostToken = randomUUID();
+
+/** This process's Windows creation time, queried once per process and only on demand; undefined when unreadable. */
+let hostCreation: { value: number | undefined } | undefined;
+function processCreated(): number | undefined {
+  if (!hostCreation) {
+    const created = process.platform === 'win32' ? windowsProcessCreated(process.pid) : undefined;
+    hostCreation = { value: typeof created === 'number' ? created : undefined };
+  }
+  return hostCreation.value;
 }
 
 /**
@@ -186,17 +204,19 @@ const hostProbe: TraceOwnerProbe = {
 };
 
 /**
- * Whether the owner identity {pid, startedUtc} still runs. A process that took a reused PID was created after the
- * owner started (two live processes never share a PID); one created no later than that, within the tolerance, is the
- * owner itself, whose host starts after Windows creates it and whose recorded start a clock correction can move later.
+ * Whether the owner identity {pid, Windows creation time} still runs. Both times come from the same Windows query, so a
+ * wall-clock change moves neither. A PID that no process has is gone. A PID whose process was created at another time,
+ * earlier or later, is gone: after a backward clock change a reused PID can carry an earlier time. An owner whose
+ * creation time was never recorded, or whose PID's time cannot be read now, is unknown and is not queried needlessly.
  */
-export function traceOwnerState(pid: number, startedUtc: string, probe: TraceOwnerProbe = hostProbe): TraceOwnerState {
+export function traceOwnerState(pid: number, startedUtc: string | null, probe: TraceOwnerProbe = hostProbe): TraceOwnerState {
   if (!probe.exists(pid)) return 'gone';
+  const started = startedUtc === null ? Number.NaN : Date.parse(startedUtc);
+  if (!Number.isFinite(started)) return 'unknown';
   const created = probe.created(pid);
   if (created === 'exited') return 'gone';
-  const started = Date.parse(startedUtc);
-  if (created === undefined || !Number.isFinite(started)) return 'unknown';
-  return created - started > TRACE_OWNER_START_TOLERANCE_MS ? 'gone' : 'live';
+  if (created === undefined) return 'unknown';
+  return Math.abs(created - started) <= TRACE_OWNER_START_TOLERANCE_MS ? 'live' : 'gone';
 }
 
 /** Single-line, non-empty, at most 200 characters; returns the problem, or undefined when the reason is usable. */
@@ -241,8 +261,9 @@ function parseJson(file: string): Record<string, unknown> | undefined {
 
 function parseReservation(value: Record<string, unknown> | undefined): TraceReservation | undefined {
   if (!value || value.schema !== TRACE_RESERVATION_SCHEMA || typeof value.runId !== 'string' || typeof value.runFolder !== 'string'
-    || typeof value.inbox !== 'string' || !Number.isInteger(value.ownerPid) || typeof value.ownerStartedUtc !== 'string'
-    || !Number.isFinite(Date.parse(value.ownerStartedUtc)) || (value.state !== 'armed' && value.state !== 'pending')
+    || typeof value.inbox !== 'string' || !Number.isInteger(value.ownerPid) || typeof value.ownerToken !== 'string' || !value.ownerToken
+    || (value.ownerStartedUtc !== null && (typeof value.ownerStartedUtc !== 'string' || !Number.isFinite(Date.parse(value.ownerStartedUtc))))
+    || (value.state !== 'armed' && value.state !== 'pending')
     || typeof value.armedUtc !== 'string' || typeof value.updatedUtc !== 'string' || !Number.isInteger(value.attempts)) return undefined;
   return value as unknown as TraceReservation;
 }
@@ -328,8 +349,10 @@ const sleep = (ms: number): void => {
 /** One store per extension host. Every transition re-reads the reservation and never downgrades copied or abandoned. */
 export class TraceAttachments {
   private readonly pid: number;
-  private readonly startedUtc: string;
-  private readonly ownerState: (pid: number, startedUtc: string) => TraceOwnerState;
+  private readonly token: string;
+  private readonly hostCreated: () => number | undefined;
+  private hostStart?: { utc: string | null };
+  private readonly ownerState: (pid: number, startedUtc: string | null) => TraceOwnerState;
   private readonly alive: (pid: number) => boolean;
   private readonly now: () => Date;
   private readonly listInbox: (inbox: string) => string[];
@@ -338,27 +361,40 @@ export class TraceAttachments {
 
   constructor(private readonly deps: TraceLifecycleDeps) {
     this.pid = deps.pid ?? process.pid;
-    this.startedUtc = deps.startedUtc ?? hostStartedUtc();
+    this.token = deps.token ?? hostToken;
+    this.hostCreated = deps.hostCreated ?? processCreated;
     this.ownerState = deps.ownerState ?? ((pid, startedUtc) => traceOwnerState(pid, startedUtc));
     this.alive = deps.alive ?? processAlive;
     this.now = deps.now ?? (() => new Date());
     this.listInbox = deps.listInbox ?? ((inbox) => readdirSync(inbox));
   }
 
-  /** Whether a reservation is this window's: this host's PID and start. */
-  isMine(reservation: Pick<TraceReservation, 'ownerPid' | 'ownerStartedUtc'>): boolean {
-    return reservation.ownerPid === this.pid
-      && Math.abs(Date.parse(reservation.ownerStartedUtc) - Date.parse(this.startedUtc)) <= TRACE_OWNER_START_TOLERANCE_MS;
+  /** Whether a reservation is this window's: this host's PID and token, whether or not its start could be read. */
+  isMine(reservation: Pick<TraceReservation, 'ownerPid' | 'ownerToken'>): boolean {
+    return reservation.ownerPid === this.pid && reservation.ownerToken === this.token;
   }
 
   /**
-   * A reservation's owner. This PID with another start is a dead earlier host (this process holds the PID now), so it
+   * This host's start as recorded in a reservation: its Windows process creation time, or null when it cannot be read.
+   * The query runs at most once, and only when `query` (arm and collect, both operator actions). Resume never runs it,
+   * so activation never does: a takeover before the first query records null, and the first collect fills it in.
+   */
+  private startedUtc(query: boolean): string | null {
+    if (!this.hostStart && query) {
+      const created = this.hostCreated();
+      this.hostStart = { utc: created !== undefined && Number.isFinite(created) ? new Date(created).toISOString() : null };
+    }
+    return this.hostStart?.utc ?? null;
+  }
+
+  /**
+   * A reservation's owner. This PID with another token is a dead earlier host (this process holds the PID now), so it
    * needs no query; a foreign PID is queried at most once per action, and a `gone` verdict is final.
    */
   private ownerOf(reservation: TraceReservation): 'mine' | TraceOwnerState {
     if (this.isMine(reservation)) return 'mine';
     if (reservation.ownerPid === this.pid) return 'gone';
-    const key = `${reservation.ownerPid}@${reservation.ownerStartedUtc}`;
+    const key = `${reservation.ownerPid}@${reservation.ownerStartedUtc ?? 'unknown'}@${reservation.ownerToken}`;
     const known = this.verdicts.get(key);
     if (known && (known.state === 'gone' || performance.now() - known.at < OWNER_VERDICT_TTL_MS)) return known.state;
     const state = this.ownerState(reservation.ownerPid, reservation.ownerStartedUtc);
@@ -445,9 +481,10 @@ export class TraceAttachments {
    */
   arm(request: { runId: string; runFolder: string; inbox: string }): TraceArmResult {
     const { runId, runFolder, inbox } = request;
+    const ownerStartedUtc = this.startedUtc(true);
     const at = this.now().toISOString();
     const reservation: TraceReservation = {
-      schema: TRACE_RESERVATION_SCHEMA, runId, runFolder, inbox, ownerPid: this.pid, ownerStartedUtc: this.startedUtc, state: 'armed',
+      schema: TRACE_RESERVATION_SCHEMA, runId, runFolder, inbox, ownerPid: this.pid, ownerStartedUtc, ownerToken: this.token, state: 'armed',
       armedUtc: at, updatedUtc: at, attempts: 0,
     };
     try {
@@ -499,9 +536,9 @@ export class TraceAttachments {
 
   /**
    * After a reload or in another window: the pending run this window owns, or takes over because its owner has gone
-   * (its process ended, its PID now names a later process, or it is this PID's earlier host). An armed run whose owner
-   * has gone stopped without Stop, so it becomes pending (or is released when its folder was never created). A live or
-   * unverified owner's run, including this window's capture in progress, is left alone.
+   * (its process ended, its PID now names a process created at another time, or it is this PID's earlier host). An
+   * armed run whose owner has gone stopped without Stop, so it becomes pending (or is released when its folder was never
+   * created). A live or unverified owner's run, including this window's capture in progress, is left alone.
    */
   resume(): TraceReservation | undefined {
     if (!this.exists()) return undefined;
@@ -529,7 +566,8 @@ export class TraceAttachments {
         this.writeRecord(current.runFolder, { runId: current.runId, state: 'pending', attempts: current.attempts });
       }
       const next: TraceReservation = {
-        ...current, ownerPid: this.pid, ownerStartedUtc: this.startedUtc, state: 'pending', updatedUtc: this.now().toISOString(),
+        ...current, ownerPid: this.pid, ownerStartedUtc: this.startedUtc(false), ownerToken: this.token, state: 'pending',
+        updatedUtc: this.now().toISOString(),
       };
       atomicWrite(this.file, next);
       return next;
@@ -554,6 +592,16 @@ export class TraceAttachments {
         status: 'lost',
         message: `Run ${runId} no longer holds the trace inbox reservation, so LBA does not collect into it (the inbox may hold another run's traces). Abandon its traces with a reason.`,
       };
+    }
+    if (held.ownerStartedUtc === null) {
+      // A takeover records no start (resume never queries it); record it now, so a later crash's reused PID is told apart.
+      const ownerStartedUtc = this.startedUtc(true);
+      if (ownerStartedUtc !== null) {
+        this.locked(() => {
+          const current = this.owned(runId);
+          if (current?.ownerStartedUtc === null) atomicWrite(this.file, { ...current, ownerStartedUtc, updatedUtc: this.now().toISOString() });
+        });
+      }
     }
     if (held.helperPid !== undefined && this.alive(held.helperPid)) {
       return {

@@ -41,19 +41,20 @@ and `src/extension.ts` wires it into the Windows capture commands.
 
 ### Arm at Start
 
-- The reservation is `lba-trace-inbox-reservation@2` in
+- The reservation is `lba-trace-inbox-reservation@3` in
   `<globalStorage>/trace-inbox/reservation.json`. Every window of this VS Code
   installation and profile shares it. It holds:
   - the run ID, the run folder and the inbox;
-  - the owning extension host's identity: its PID (`ownerPid`) and when it
-    started (`ownerStartedUtc`, the host's start fixed once per process);
+  - the owning extension host's identity: its PID (`ownerPid`), its Windows
+    process creation time (`ownerStartedUtc`, or `null` when it could not be
+    read) and a random token of that host (`ownerToken`);
   - `armed` or `pending`;
   - the attempt count, and the last remedy;
   - with an unconfirmed helper exit, that helper's PID.
-- A reservation that cannot be parsed (including an `@1` reservation, which
-  has no start time) is never taken over or released: Start in inbox mode
-  stays refused with *The trace inbox reservation could not be read*, and
-  only removing the file clears it.
+- A reservation that cannot be parsed (including an `@1` or `@2` reservation
+  from a pre-release test build, which has no token) is never taken over or
+  released: Start in inbox mode stays refused with *The trace inbox
+  reservation could not be read*, and only removing the file clears it.
 - The reservation file is created exclusively: a hard link to a complete
   temporary file, so an existing file means the inbox is held. Transitions run
   under `reservation.lock`, which is created exclusively and removed when its
@@ -135,27 +136,40 @@ and `src/extension.ts` wires it into the Windows capture commands.
 
 ### Ownership, reload and windows
 
-- The owner is the extension host process, identified by its PID and start
-  time. Only this host's PID with its start (within 2 s) is this window. The
-  owner of another reservation is:
+- The owner is the extension host process. Its identity is its PID and its
+  Windows process creation time, both read from Windows. The wall clock and
+  the process uptime are never used, so a clock change after the owner starts
+  moves neither side. The host's random token tells it its own reservation,
+  even when its creation time could not be read. Only this host's PID with its
+  token is this window. The owner of another reservation is:
 
   | The recorded owner | Verdict |
   | --- | --- |
-  | this PID, another start | gone: an earlier host (this process holds the PID now); no query |
+  | this PID, another token | gone: an earlier host (this process holds the PID now); no query |
   | a PID no process has | gone; no query |
-  | a live PID created more than 2 s after the recorded start | gone: Windows reused the PID |
-  | a live PID created no later than 2 s after the recorded start | live |
+  | a live PID, no recorded creation time | unknown: treated as live; no query |
+  | a live PID created at the recorded time (within 1 s) | live |
+  | a live PID created at another time, earlier or later | gone: Windows reused the PID |
   | a live PID whose creation time cannot be read, or not in 5 s | unknown: treated as live |
 
-  A process that took over a reused PID was created after the owner started,
-  because two live processes never share a PID. One created earlier is the
-  owner itself: its host starts after Windows creates it, and a clock
-  correction (for example a VM's time sync) can move its recorded start later.
+  Both times come from the same query, so the same process matches exactly;
+  the 1 s only absorbs rounding. A mismatch in either direction is another
+  process: after a backward clock change, a reused PID can carry an earlier
+  time than the owner's.
 - The creation time comes from one Windows PowerShell 5.1 (System32, no
   profile) reading `Win32_Process.CreationDate` through CIM, bounded at 5 s.
-  The PID is an integer, so the command holds no untrusted text. It runs only
-  when a reservation names a live foreign PID, at most once per operator
-  action. Elsewhere the result is unknown.
+  The PID is an integer, so the command holds no untrusted text. A foreign
+  owner is queried only when its PID is live and its creation time was
+  recorded, at most once per operator action. Elsewhere the result is
+  unknown.
+- This host's own creation time is queried lazily, at most once per host, and
+  only by Start (arming) and by a collection. Creating the store and `resume`
+  never query it, so extension activation adds no query. A takeover before
+  that query records `null`, and the run's first collection records the
+  creation time. When it cannot be read (failure, timeout, or not Windows), it
+  stays `null`: the owner window still collects or abandons its run through
+  its token, and every other window treats the owner as unknown while its PID
+  exists.
 - When the owner has gone, `resume` takes the run over (a reload starts a new
   host, so this is the usual case):
   - a pending run stays pending;
@@ -200,14 +214,16 @@ and `src/extension.ts` wires it into the Windows capture commands.
 - The reservation is scoped to one VS Code installation and profile, through
   its global storage. Two different VS Code profiles or editions on one
   Windows account do not serialize their arming. The capture account runs one.
-- Ownership is a PID and the host's start time, so a crashed owner's PID
-  reused by an unrelated process no longer keeps the run (#227 review). An
-  owner whose creation time cannot be read fails closed: Start stays refused,
-  saying the owner could not be verified, until the query succeeds or that
-  process ends. If the system clock moves back between the owner's start and
-  the PID's reuse, the reused PID can still look live (fail closed). The
-  transition lock and the collection helper are still identified by PID
-  alone (#228).
+- Ownership is a PID and that process's Windows creation time, so a crashed
+  owner's PID reused by an unrelated process no longer keeps the run, and a
+  wall-clock change in either direction never ends a live owner (#227
+  reviews). An owner whose creation time cannot be read, recorded or now,
+  fails closed: Start stays refused, saying the owner could not be verified,
+  until the query succeeds or that PID's process ends. A run taken over
+  stays in that state until its first collection records the new owner's
+  creation time. The transition lock and the collection helper are still
+  identified by PID alone, and activation can still query a foreign owner
+  synchronously (#228).
 - The operator still has to know when the writers have finished. A paused
   writer can look idle, and `busy` only catches a writer that holds a file.
   The guide's stop order and the retry cover this.
@@ -234,13 +250,18 @@ inbox folders, and covers:
 - a second selection during a collection starting nothing;
 - abandon requiring a valid reason and releasing the inbox;
 - a lost reservation never collecting;
-- owner identity: a crashed owner's PID reused by a process created 60 s
-  later is taken over (resume, collect, abandon, then the next run arms); a
+- owner identity: a crashed owner's PID reused by a process created a minute
+  earlier or later is taken over (resume, collect, abandon, then the next run
+  arms), with no self-query by resume and one by the first collect; a live
+  owner keeps the run through a 10-minute wall-clock change either way; a
   live owner and an unverifiable owner keep the run (no takeover, release or
-  abandon; the latter's refusal says it could not be verified); this PID with
-  another start is a dead earlier host; a dead PID is taken over without a
-  query; and the production check (on Windows, the real CIM query) reads this
-  process as live and a minute-earlier start as a reused PID;
+  abandon; the latter's refusal says it could not be verified); a window
+  whose own creation time cannot be read keeps, collects and abandons its run
+  while other windows leave it alone; this PID with another token is a dead
+  earlier host; a dead PID is taken over without a query; the recorded start
+  ignores a shifted wall clock and uptime; and the production check (on
+  Windows, the real CIM query) reads this process as live and a minute-earlier
+  or minute-later time as a reused PID;
 - an unconfirmed helper exit blocking retry until that helper has gone;
 - the pending, copied and abandoned gates, with an unreadable record failing
   closed;
