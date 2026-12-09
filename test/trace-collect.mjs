@@ -565,15 +565,17 @@ test('host-free: once the helper has exited, no abort reply is awaited from it, 
 test('host-free: no timer outlives the result when the helper exits during either shutdown wait', async () => {
   // A fresh Node process, so its active resources are the collector's alone: the result is checked for live timers at
   // once, and the process must then end by itself. Each helper refuses the open; the first exits when its stdin
-  // closes (the first shutdown wait), the second only when it is killed (the second wait).
+  // closes (the first shutdown wait), the second only when it is killed (the second wait). The script is constant
+  // text; its inputs travel as data in the environment.
   const script = [
     'import { EventEmitter } from \'node:events\';',
     'import { PassThrough } from \'node:stream\';',
     'import { createRequire } from \'node:module\';',
-    `const { collectTraces } = createRequire(${JSON.stringify(import.meta.url)})('../out/traceCollect.js');`,
+    'const probe = JSON.parse(process.env.LBA_TIMER_PROBE);',
+    'const { collectTraces } = createRequire(probe.base)(\'../out/traceCollect.js\');',
     fakeHelper.toString(),
     'const refusing = () => fakeHelper((_message, out) => out.emit({ event: \'error\', code: \'busy\', message: \'Synthetic refusal.\' }));',
-    `const run = (helper, exitGraceMs) => collectTraces({ inbox: ${JSON.stringify('C:\\Users\\synthetic\\NITraces')}, runFolder: ${JSON.stringify('D:\\runs\\run-1')}, platform: 'win32', spawn: helper.spawn, generation: ${JSON.stringify(GEN)}, timeoutMs: 60000, exitGraceMs });`,
+    'const run = (helper, exitGraceMs) => collectTraces({ inbox: probe.inbox, runFolder: probe.runFolder, platform: \'win32\', spawn: helper.spawn, generation: probe.generation, timeoutMs: 60000, exitGraceMs });',
     'const timers = () => process.getActiveResourcesInfo().filter((resource) => resource === \'Timeout\').length;',
     'const onClose = await run(refusing(), 60000);',
     'const afterClose = timers();',
@@ -583,7 +585,8 @@ test('host-free: no timer outlives the result when the helper exits during eithe
     'const afterKill = timers();',
     'console.log(JSON.stringify([[onClose.status, afterClose], [onKill.status, afterKill]]));',
   ].join('\n');
-  const child = spawnProcess(process.execPath, ['--input-type=module'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const LBA_TIMER_PROBE = JSON.stringify({ base: import.meta.url, inbox: 'C:\\Users\\synthetic\\NITraces', runFolder: 'D:\\runs\\run-1', generation: GEN });
+  const child = spawnProcess(process.execPath, ['--input-type=module'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, LBA_TIMER_PROBE } });
   let stdout = '';
   let stderr = '';
   const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
