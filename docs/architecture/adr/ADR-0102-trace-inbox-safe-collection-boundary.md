@@ -144,8 +144,9 @@ not the collector's still-missing safe-handle/race-proof transaction.
   reject aliases/reparse traversal, hash/length verify and re-enumerate for
   late rollover. Publish atomically without overwrite. Identical destinations
   are no-ops only after full verification; different destinations conflict.
-  Recover interrupted publication by verification, never assumption; remove
-  only owned staging. Keep the durable run-local receipt outside NITraces.
+  Recover interrupted publication by verification, never assumption; delete
+  only what the current attempt created (an earlier attempt's staging is
+  kept and reported, never deleted; ADR-0103). Keep the durable run-local receipt outside NITraces.
   **Implemented as an exported API only** by
   [ADR-0103](ADR-0103-trace-collection-transaction.md) (`src/traceCollect.ts`);
   nothing calls it yet. The other items in this section remain pending.

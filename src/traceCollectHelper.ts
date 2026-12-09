@@ -2,7 +2,7 @@
  * LBA-REQ-141 (ADR-0103): the Windows trace collection helper. Windows PowerShell 5.1 compiles this C# 5 source with
  * Add-Type; one helper process holds every handle of a collection transaction and follows `src/traceCollect.ts` over
  * JSON lines. It has no naming policy: the planner in `src/traceInbox.ts` chooses the members and every name it
- * creates or discards arrives in the protocol. Messages never contain paths or account names.
+ * creates arrives in the protocol. It deletes only what it created itself. Messages never contain paths or account names.
  */
 export const TRACE_COLLECT_HELPER_TYPE = 'LbaTraceCollect.Helper';
 
@@ -144,6 +144,9 @@ namespace LbaTraceCollect
         static SafeFileHandle inbox, run, staging;
         static string stagingName;
         static bool published;
+        // Set when the folder holds anything else or its ownership could not be established: it is then kept as it is.
+        static bool stagingKept;
+        static bool ownershipUnknown;
         static string destinationName;
         static string approvedInbox;
         static string approvedDestination;
@@ -215,7 +218,6 @@ namespace LbaTraceCollect
             if (Text(plan, "op") == "abort") { Emit("aborted", null); return; }
             List<string> members = new List<string>();
             foreach (string name in Names(plan, "members")) members.Add(SafeName(name));
-            foreach (string name in Names(plan, "discard")) Discard(SafeName(name), members);
             foreach (string name in members)
             {
                 // Each snapshot is taken as soon as its source is open: an attribute-only write to an earlier source
@@ -388,7 +390,8 @@ namespace LbaTraceCollect
         // A refusal after publication but before the receipt withdraws the published folder only while it provably holds
         // nothing but what this helper staged (OwnsStaging): it is renamed back to its staging name (never replacing
         // anything) and only those files are deleted, so no incomplete set stays published. Anything else in it is
-        // someone else's: the folder is left, or put back, in place as a conflict, without a receipt.
+        // someone else's, and an inspection that fails establishes nothing: either way the folder is left, or put back,
+        // in place as a conflict, without a receipt, and excluded from any further automatic cleanup (stagingKept).
         static void Withdraw()
         {
             if (!OwnsStaging()) throw LeftInPlace();
@@ -412,31 +415,46 @@ namespace LbaTraceCollect
                 published = true;
                 throw LeftInPlace();
             }
+            stagingKept = true;
             throw new HelperFailure("conflict", "A file was added to the trace folder while it was withdrawn; it was left in the run's staging folder.");
         }
 
         static HelperFailure LeftInPlace()
         {
-            return new HelperFailure("conflict", "The published trace folder holds files this collector did not stage; it was left in place without a receipt.");
+            stagingKept = true;
+            return new HelperFailure("conflict", ownershipUnknown
+                ? "The published trace folder's ownership could not be established; it was left in place without a receipt."
+                : "The published trace folder holds files this collector did not stage; it was left in place without a receipt.");
         }
 
         // True only while staging (or the published folder, through the same handle) holds exactly the files this helper
-        // staged: the same names, case included, as plain files with the identities recorded when they were created.
+        // staged: the same names, case included, as plain files with the identities recorded when they were created. A
+        // listing or identity read that fails proves nothing, so it is a mismatch too, never an io-error that would skip
+        // restoring the published folder or let a later cleanup delete it.
         static bool OwnsStaging()
         {
-            List<Entry> entries = Enumerate(staging);
-            if (entries.Count != stagedIdentities.Count) return false;
-            foreach (Entry entry in entries)
+            try
             {
-                string identity;
-                if (entry.Directory || entry.Reparse || !stagedIdentities.TryGetValue(entry.Name, out identity)) return false;
-                int status;
-                SafeFileHandle handle = NtOpen(staging, entry.Name, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
-                if (handle == null) return false;
-                using (handle) if (Identity(handle) != identity) return false;
+                List<Entry> entries = Enumerate(staging);
+                if (entries.Count != stagedIdentities.Count) return false;
+                foreach (Entry entry in entries)
+                {
+                    string identity;
+                    if (entry.Directory || entry.Reparse || !stagedIdentities.TryGetValue(entry.Name, out identity)) return false;
+                    int status;
+                    SafeFileHandle handle = NtOpen(staging, entry.Name, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
+                    if (handle == null) return false;
+                    using (handle) if (Identity(handle) != identity) return false;
+                }
+                return true;
             }
-            return true;
+            catch (Exception)
+            {
+                ownershipUnknown = true;
+                stagingKept = true;
+                return false;
+            }
         }
 
         static Dictionary<string, object> Expect(params string[] ops)
@@ -948,43 +966,11 @@ namespace LbaTraceCollect
             }
         }
 
-        // Removes only staging and receipt files this collector names, never a trace source or a published folder. A
-        // leftover staging folder from an earlier attempt is emptied only if it holds nothing but plain files named as
-        // this plan's members (the names an attempt on this inbox stages; their identities died with that attempt).
-        // Anything else in it is not provably the collector's, so the whole leftover is left untouched.
-        static void Discard(string name, List<string> members)
-        {
-            int status;
-            SafeFileHandle handle = NtOpen(run, name, DIRECTORY_READ | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, out status);
-            if (handle == null)
-            {
-                if (status == STATUS_OBJECT_NAME_NOT_FOUND) return;
-                throw new HelperFailure("io-error", "Owned staging could not be opened for removal.");
-            }
-            using (handle)
-            {
-                FILE_ATTRIBUTE_TAG_INFO info = Tag(handle);
-                if ((info.FileAttributes & 0x400) != 0) throw new HelperFailure("unsafe-path", "Owned staging is a junction or link; it was left untouched.");
-                if ((info.FileAttributes & 0x10) != 0)
-                {
-                    List<Entry> entries = Enumerate(handle);
-                    foreach (Entry entry in entries)
-                    {
-                        if (entry.Directory) throw new HelperFailure("unsafe-path", "Owned staging holds a folder; it was left untouched.");
-                        if (entry.Reparse || !members.Contains(entry.Name)) return;
-                    }
-                    foreach (Entry entry in entries)
-                    {
-                        SafeFileHandle child = NtOpen(handle, SafeName(entry.Name), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
-                        if (child == null) throw new HelperFailure("io-error", "Owned staging could not be removed.");
-                        using (child) SetDisposition(child);
-                    }
-                }
-                SetDisposition(handle);
-            }
-        }
-
+        // Cleanup deletes only what this attempt created, each object re-checked by identity on the handle that deletes it.
+        // An earlier attempt's staging or temporary receipt is never opened or deleted: nothing proves the collector still
+        // owns it (a name proves nothing, and an identity recorded by a process that has gone, or one shared by a hard
+        // link, is no record of who created the entry), so Node only reports it as a leftover.
+        //
         // Deletes only the files this helper staged, each only while it is still the file created under that name, then
         // the folder itself. False when the folder could not be removed, for example because it holds someone else's file.
         static bool RemoveOwnStaging()
@@ -1010,7 +996,8 @@ namespace LbaTraceCollect
 
         static void DiscardOwnStaging()
         {
-            if (staging == null || published || staging.IsClosed) return;
+            // A folder whose ownership could not be established, or that holds anything else, is kept as it is.
+            if (staging == null || published || staging.IsClosed || stagingKept) return;
             RemoveOwnStaging();
             staging.Dispose();
             staging = null;

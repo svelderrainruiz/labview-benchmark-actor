@@ -4860,7 +4860,9 @@ progressively.
     detection. Publish the entire directory atomically without overwriting;
     identical verified retries are no-ops and any difference conflicts.
   - Persist a run-local receipt outside NITraces; recover interruptions by
-    verification, discard only owned staging, and enqueue one deduplicated
+    verification, delete only what the current attempt created (never an
+    earlier attempt's staging or temporary receipt, which is kept and
+    reported), and enqueue one deduplicated
     normal check of the published run copy. A copied set is not a trace pass.
   - Record integer minutes east of UTC at Start and Stop as
     `meta.utcOffsetMinutes` / `meta.stopUtcOffsetMinutes`, both or neither,
@@ -4878,17 +4880,24 @@ progressively.
   implemented as an exported API: a Windows PowerShell 5.1 `Add-Type` helper
   with held handle-relative reparse-refusing paths, read-share-only sources
   snapshotted as each is opened (`busy`), staging/verification on the run volume (the published folder is
-  listed again after hashing; a file added before the receipt is `conflict`
-  and left in place; published members stay open read-shared only until the
+  listed again after hashing and once more immediately before the receipt
+  rename; a file present at either listing is `conflict` and left in place;
+  published members stay open read-shared only until the
   receipt is committed, so a writer, rename or delete of a member in that
   window is refused and the receipt's digests are the committed bytes, while
-  membership is guaranteed as of the last listing immediately before the
-  receipt rename and a later addition makes a retry `conflict`; a member
+  membership is guaranteed only as of that last listing: an entry created
+  after it is not prevented and, if it persists, makes a retry or recovery
+  `conflict`, though a retry does not prove that a transient entry never
+  existed; a member
   already open in another program is `conflict` with no receipt, on first
   publication and on a retry or recovery alike), withdrawal and staging
-  cleanup that delete only files the helper staged (by name and recorded file
-  identity), leaving a folder that holds anything else in place as
-  `conflict`, inbox
+  cleanup that delete only objects this attempt's helper created (each
+  re-checked by name and recorded file identity on its deletion handle),
+  leaving a folder that holds anything else, or whose ownership check fails,
+  in place as `conflict`; an earlier attempt's staging folder or temporary
+  receipt is never opened, emptied or deleted but reported by name as
+  `leftovers` (each attempt uses a fresh generation, and an attempt that
+  could add a fifth is refused as `conflict`), inbox
   recheck (`changed`) comparing only the planner's
   candidate entries, so unrelated files stay ignored while late parts,
   competing exports and late names the planner refuses as not exact Windows
@@ -4897,9 +4906,12 @@ progressively.
   timestamps (`publishedUtc` read when publication is requested), recovery by
   verification, a matching-receipt no-op confirmed only after a final
   stability check, a private frozen staged manifest that callbacks cannot
-  change, callbacks bounded by the deadline and the helper's exit, a
+  change, callbacks bounded by the deadline and the helper's exit, no reply
+  awaited from a helper known to have exited (its remaining output is only
+  drained), a
   `verified` reply that must equal the staged manifest exactly (else
-  `io-error`), success only when the helper's output ends cleanly after its
+  `io-error`, unless withdrawing the folder reports `conflict`, which takes
+  precedence), success only when the helper's output ends cleanly after its
   terminal message, and `io-error` with unconfirmed cleanup instead of a
   retryable refusal when the helper has not exited (also after a callback
   exception, kept as `cause`), while a helper that could not be started at

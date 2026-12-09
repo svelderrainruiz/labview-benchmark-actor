@@ -16,8 +16,10 @@ export const TRACE_COLLECTION_DESTINATION = 'NITraces';
 export const TRACE_COLLECTION_RECEIPT = 'trace-collection.json';
 export const TRACE_COLLECTION_SCHEMA = 'lba-trace-collection@1';
 const GENERATION = /^[0-9a-f]{32}$/;
-// Names this collector creates in a run folder; only these are ever discarded, and only on a later attempt.
+// Names this collector creates in a run folder. An earlier attempt's are leftovers: reported, never opened or deleted.
 const OWNED = [/^\.lba-trace-staging-[0-9a-f]{32}$/, /^\.lba-trace-collection-[0-9a-f]{32}\.tmp$/];
+/** With this many leftovers, an attempt that would create staging or a receipt is refused, so copies cannot pile up. */
+export const TRACE_COLLECTION_LEFTOVER_LIMIT = 4;
 const stagingName = (generation: string) => `.lba-trace-staging-${generation}`;
 const receiptTempName = (generation: string) => `.lba-trace-collection-${generation}.tmp`;
 
@@ -39,11 +41,19 @@ export interface TraceCollectionReceipt {
   members: TraceInboxDigest[];
 }
 
+/**
+ * `leftovers`: present only when non-empty. The names (never paths) of staging folders and temporary receipts that
+ * earlier, interrupted attempts left in the run folder. Nothing proves that the collector still owns them, so they are
+ * never opened, emptied or deleted; each attempt uses a fresh generation, so its own names never collide with them.
+ * They lie beside `NITraces`, never in it, so they take no part in `already-collected` or any membership check. The
+ * operator may remove them once no collection is running.
+ */
 export type TraceCollectionResult =
-  | { status: 'collected' | 'already-collected'; receipt: TraceCollectionReceipt }
+  | { status: 'collected' | 'already-collected'; receipt: TraceCollectionReceipt; leftovers?: string[] }
   | {
     status: TraceCollectionRefusal;
     message: string;
+    leftovers?: string[];
     /**
      * Present only with `io-error`. `unconfirmed`: a helper process was created and could not be confirmed to have
      * exited; it may still hold the sources, staging or the published folder, so the caller must not retry until it
@@ -94,7 +104,10 @@ export interface TraceCollectionRequest {
   onReady?: (staged: readonly TraceInboxDigest[]) => void | Promise<void>;
   /** Called after the recheck approved the inbox, immediately before publication is requested (a test seam). */
   beforePublish?: () => void | Promise<void>;
-  /** How long to wait for the helper to exit after stdin closes, and again after it is killed (default 5000 ms). */
+  /**
+   * How long to wait for the helper to exit after stdin closes, and again after it is killed (default 5000 ms); also
+   * how long a read waits for the rest of an exited helper's output before the collection fails.
+   */
   exitGraceMs?: number;
 }
 
@@ -163,6 +176,8 @@ class HelperSession {
   private failure?: Error;
   private corrupt = false;
   private readonly timer: NodeJS.Timeout;
+  private exitTimer?: NodeJS.Timeout;
+  private exited = false;
   private readonly ended: Promise<'exited' | 'not-started'>;
   private readonly outputEnded: Promise<true>;
   private terminate!: (error: Error) => void;
@@ -171,7 +186,7 @@ class HelperSession {
     this.terminate = reject;
   });
 
-  constructor(private readonly child: TraceCollectorProcess, timeoutMs: number) {
+  constructor(private readonly child: TraceCollectorProcess, timeoutMs: number, graceMs: number) {
     this.terminated.catch(() => undefined);
     this.ended = new Promise((resolve) => {
       // Only a real exit counts: an 'error' can be a failed kill while the helper still holds handles. A failed spawn
@@ -182,8 +197,14 @@ class HelperSession {
       });
     });
     this.outputEnded = new Promise((resolve) => child.stdout.once('end', () => resolve(true)));
-    // The helper's death ends a pending callback wait at once; reads still drain what it wrote before it exited.
-    child.once('exit', () => this.terminate(new ProtocolError('The trace collection helper exited before it finished.')));
+    // The helper's death ends a pending callback wait at once. Reads still drain what it wrote before it exited, but
+    // Node reports 'exit' apart from stdout closing, so they wait for that output at most `graceMs` (never until the
+    // deadline): an exited helper cannot answer anything sent after it exited.
+    child.once('exit', () => {
+      this.exited = true;
+      this.terminate(new ProtocolError('The trace collection helper exited before it finished.'));
+      this.exitTimer = setTimeout(() => this.fail(new ProtocolError('The trace collection helper exited before it finished.')), graceMs);
+    });
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => this.receive(chunk));
     child.stdout.on('end', () => this.fail(new ProtocolError('The trace collection helper exited before it finished.')));
@@ -266,13 +287,17 @@ class HelperSession {
     return message;
   }
 
-  /** Best effort: lets the helper remove its own staging before the process ends. Returns its answer, if any. */
+  /**
+   * Best effort: lets the helper remove (or, if it is not provably its own, keep) its staging before the process ends,
+   * and returns its answer, if any. A helper already known to have exited is not asked: it cannot answer.
+   */
   async abort(): Promise<Json | undefined> {
+    if (this.exited) return undefined;
     try {
       this.send({ op: 'abort' });
       return await this.next();
     } catch {
-      // The helper discards its staging on any failure, and a later attempt discards leftovers.
+      // The helper removes its own staging on any failure; an earlier attempt's leftovers are never touched.
       return undefined;
     }
   }
@@ -307,6 +332,7 @@ class HelperSession {
    */
   async close(graceMs: number): Promise<'exited' | 'not-started' | 'unconfirmed'> {
     clearTimeout(this.timer);
+    clearTimeout(this.exitTimer);
     if (!this.failure) this.failure = new ProtocolError('The trace collection session is closed.');
     try {
       this.child.stdin.end();
@@ -499,6 +525,9 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
   let session: HelperSession | undefined;
   let result: TraceCollectionResult | undefined;
   let unexpected: { error: unknown } | undefined;
+  const leftovers: string[] = [];
+  // Every result after the run folder was listed names the earlier attempts' leftovers it found there.
+  const noting = (outcome: TraceCollectionResult): TraceCollectionResult => (leftovers.length ? { ...outcome, leftovers: [...leftovers] } : outcome);
   try {
     const inbox = localPath(request.inbox);
     const run = localPath(request.runFolder);
@@ -511,10 +540,10 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
     const startedUtc = now().toISOString();
     const { command, args } = traceCollectorCommand();
     const child = (request.spawn ?? spawnTraceCollector)(command, args);
-    session = new HelperSession(child, request.timeoutMs ?? 10 * 60_000);
+    session = new HelperSession(child, request.timeoutMs ?? 10 * 60_000, graceMs);
     child.stdin.write(`${Buffer.from(TRACE_COLLECT_HELPER_SOURCE, 'utf8').toString('base64')}\n`);
     result = await transact(session, {
-      inbox, run, generation, startedUtc, now, onReady: request.onReady, beforePublish: request.beforePublish,
+      inbox, run, generation, startedUtc, now, onReady: request.onReady, beforePublish: request.beforePublish, leftovers,
     });
   } catch (error) {
     if (error instanceof Refusal) {
@@ -531,12 +560,12 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
   const ended = session ? await session.close(graceMs) : 'exited';
   if (ended === 'unconfirmed') {
     const after = unexpected ? ' after an unexpected error' : result && !('receipt' in result) ? ` after refusing (${result.status})` : '';
-    return {
+    return noting({
       status: 'io-error',
       cleanup: 'unconfirmed',
       message: `The trace collection helper did not exit${after}; it may still hold the traces or its staging, so do not retry until it has exited. ${MESSAGES['io-error']}`,
       ...(unexpected ? { cause: unexpected.error } : {}),
-    };
+    });
   }
   if (unexpected) throw unexpected.error;
   if (ended === 'not-started') {
@@ -548,12 +577,12 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
     };
   }
   if (result && 'receipt' in result && !(await session!.closedCleanly(graceMs))) {
-    return {
+    return noting({
       status: 'io-error',
       message: `The trace collection helper wrote unexpected output after it finished, so its success is not trusted. ${MESSAGES['io-error']}`,
-    };
+    });
   }
-  return result!;
+  return noting(result!);
 }
 
 interface Transaction {
@@ -564,6 +593,8 @@ interface Transaction {
   now: () => Date;
   onReady?: TraceCollectionRequest['onReady'];
   beforePublish?: TraceCollectionRequest['beforePublish'];
+  /** Filled with the earlier attempts' leftovers found in the run folder. */
+  leftovers: string[];
 }
 
 /** A re-enumerated inbox must plan to exactly the same plain members; anything else (a late part) is `changed`. */
@@ -589,6 +620,9 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
     staging: stagingName(tx.generation), receiptTemp: receiptTempName(tx.generation), candidates: [...TRACE_INBOX_CANDIDATE_SUFFIXES],
   });
   const state = opened(await session.expect('opened'));
+  // Earlier attempts' staging and temporary receipts: nothing proves they are still the collector's, so they are only
+  // reported (never opened, emptied or deleted) and this attempt creates its own under a fresh generation.
+  tx.leftovers.push(...state.run.map((entry) => entry.name).filter((name) => OWNED.some((pattern) => pattern.test(name))).sort());
   let plan: TraceInboxMember[];
   try {
     plan = planned(state.inbox.map((entry) => entry.name));
@@ -598,13 +632,21 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
     if (!state.destination && state.receipt !== null) {
       throw new Refusal('conflict', `The run has a collection receipt but no ${TRACE_COLLECTION_DESTINATION} folder; both were left untouched.`);
     }
+    // A random generation is fresh; an injected one whose names a leftover already uses is refused, never reused.
+    const own = [stagingName(tx.generation), receiptTempName(tx.generation)].map((name) => name.toLowerCase());
+    if (state.run.some((entry) => own.includes(entry.name.toLowerCase()))) {
+      throw new Refusal('conflict', 'The run folder already holds this attempt\'s staging or temporary receipt name; it was left untouched.');
+    }
+    // Only a matching-receipt check creates nothing; any other attempt could leave one more copy if it is interrupted.
+    if (tx.leftovers.length >= TRACE_COLLECTION_LEFTOVER_LIMIT && !(state.destination && state.receipt !== null)) {
+      throw new Refusal('conflict', `The run folder holds ${tx.leftovers.length} staging folders or temporary receipts left by interrupted collections; they were left untouched. Check and remove them, then retry.`);
+    }
   } catch (error) {
     await session.abort();
     throw error;
   }
-  const discard = state.run.map((entry) => entry.name).filter((name) => OWNED.some((pattern) => pattern.test(name)));
   const mode = state.destination ? 'compare' : 'stage';
-  session.send({ op: 'plan', mode, members: plan.map((member) => member.name), discard });
+  session.send({ op: 'plan', mode, members: plan.map((member) => member.name) });
   const receipt = (members: readonly TraceInboxDigest[], recovered: boolean, publishedUtc = tx.now().toISOString()): TraceCollectionReceipt => ({
     schema: TRACE_COLLECTION_SCHEMA, status: 'collected', generation: tx.generation, startedUtc: tx.startedUtc,
     publishedUtc, recovered, members: copied(members),
@@ -690,7 +732,9 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
       throw new ProtocolError('The trace collection helper published a copy that does not match the staged traces.');
     }
   } catch (error) {
-    // Withdrawing the published folder can find files this collector did not stage: then it is left in place.
+    // Withdrawing the published folder can find files this collector did not stage, or fail to establish its ownership:
+    // the folder is then left in place, and that conflict takes precedence over the protocol io-error, because the
+    // caller must know that an unsealed NITraces remains.
     const reply = await session.abort();
     if (reply?.event === 'error' && reply.code === 'conflict') throw new Refusal('conflict', helperMessage('conflict', reply.message));
     throw error;

@@ -16,7 +16,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { collectTraces, parseTraceCollectionReceipt, spawnTraceCollector, traceCollectorCommand } = require('../out/traceCollect.js');
+const { collectTraces, parseTraceCollectionReceipt, spawnTraceCollector, traceCollectorCommand, TRACE_COLLECTION_LEFTOVER_LIMIT } = require('../out/traceCollect.js');
 const { TRACE_COLLECT_HELPER_SOURCE } = require('../out/traceCollectHelper.js');
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -110,7 +110,7 @@ test('host-free: the protocol stages, rechecks and publishes, and reports succes
     receipt: 'trace-collection.json', staging: `.lba-trace-staging-${GEN}`, receiptTemp: `.lba-trace-collection-${GEN}.tmp`,
     candidates: ['.txt', '.xml', '.det', '.nitrace', '.csv'],
   });
-  assert.deepEqual(plan, { op: 'plan', mode: 'stage', members: [DETT, 'Capture.xml'], discard: [] });
+  assert.deepEqual(plan, { op: 'plan', mode: 'stage', members: [DETT, 'Capture.xml'] });
   assert.deepEqual(seal, { op: 'seal' });
   assert.deepEqual(staged.map((member) => member.name), [DETT, 'Capture.xml']);
   const receipt = JSON.parse(publish.receipt);
@@ -234,7 +234,7 @@ const compare = (state, steps = {}) => scripted({
   ...steps,
 });
 
-test('host-free: existing destinations are verified no-ops or conflicts, and owned leftovers alone are discarded', async () => {
+test('host-free: existing destinations are verified no-ops or conflicts, and earlier attempts\' leftovers are reported, never discarded', async () => {
   const same = compare({ destination: destination(readyMembers), receipt: JSON.stringify(previous) });
   const noop = await fake(same);
   assert.equal(noop.status, 'already-collected');
@@ -282,10 +282,36 @@ test('host-free: existing destinations are verified no-ops or conflicts, and own
   const linked = scripted({ open: (_m, out) => out.emit(opened({ destination: { directory: true, reparse: true, members: [] } })) });
   assert.equal((await fake(linked)).status, 'unsafe-path');
 
-  const leftovers = scripted({ open: (_m, out) => out.emit(opened({ run: [entry(`.lba-trace-staging-${'a'.repeat(32)}`, { directory: true }),
-    entry(`.lba-trace-collection-${'b'.repeat(32)}.tmp`), entry('.lba-trace-staging-mine'), entry('capture.json'), entry('NITraces.old', { directory: true })] })) });
-  assert.equal((await fake(leftovers)).status, 'collected');
-  assert.deepEqual(leftovers.sent[1].discard, [`.lba-trace-staging-${'a'.repeat(32)}`, `.lba-trace-collection-${'b'.repeat(32)}.tmp`]);
+  const owned = [`.lba-trace-collection-${'b'.repeat(32)}.tmp`, `.lba-trace-staging-${'a'.repeat(32)}`];
+  const leftovers = scripted({ open: (_m, out) => out.emit(opened({ run: [entry(owned[1], { directory: true }),
+    entry(owned[0]), entry('.lba-trace-staging-mine'), entry('capture.json'), entry('NITraces.old', { directory: true })] })) });
+  const kept = await fake(leftovers);
+  assert.equal(kept.status, 'collected');
+  assert.deepEqual(kept.leftovers, owned, 'reported by name, sorted');
+  assert.deepEqual(Object.keys(leftovers.sent[1]).sort(), ['members', 'mode', 'op'], 'the helper is never told to discard anything');
+  assert.equal((await fake(scripted())).leftovers, undefined, 'present only when there are leftovers');
+  // This attempt's own names are never reused: an injected generation that a leftover (in any case) already uses.
+  const taken = scripted({ open: (_m, out) => out.emit(opened({ run: [entry(`.LBA-TRACE-STAGING-${GEN.toUpperCase()}`, { directory: true })] })) });
+  const collision = await fake(taken);
+  assert.equal(collision.status, 'conflict');
+  assert.match(collision.message, /this attempt's staging/);
+  assert.deepEqual(taken.sent.map((message) => message.op), ['open', 'abort']);
+  // Bounded: with TRACE_COLLECTION_LEFTOVER_LIMIT leftovers, nothing that could leave another copy is started.
+  const many = Array.from({ length: TRACE_COLLECTION_LEFTOVER_LIMIT }, (_, index) => entry(`.lba-trace-staging-${String(index).repeat(32)}`, { directory: true }));
+  const crowded = scripted({ open: (_m, out) => out.emit(opened({ run: many })) });
+  const refused = await fake(crowded);
+  assert.equal(refused.status, 'conflict');
+  assert.match(refused.message, /interrupted collections; they were left untouched/);
+  assert.equal(refused.leftovers.length, TRACE_COLLECTION_LEFTOVER_LIMIT);
+  assert.deepEqual(crowded.sent.map((message) => message.op), ['open', 'abort']);
+  const crowdedRecovery = compare({ run: many, destination: destination(readyMembers) });
+  assert.equal((await fake(crowdedRecovery)).status, 'conflict', 'a recovery would create a temporary receipt');
+  const crowdedNoop = compare({ run: many, destination: destination(readyMembers), receipt: JSON.stringify(previous) });
+  const noopCrowded = await fake(crowdedNoop);
+  assert.equal(noopCrowded.status, 'already-collected', 'a matching receipt creates nothing, so it is still confirmed');
+  assert.equal(noopCrowded.leftovers.length, TRACE_COLLECTION_LEFTOVER_LIMIT);
+  const fewer = scripted({ open: (_m, out) => out.emit(opened({ run: many.slice(1) })) });
+  assert.equal((await fake(fewer)).status, 'collected');
 });
 
 test('host-free: malformed responses, invalid receipts, a stuck helper and bad arguments are refused safely', async () => {
@@ -500,7 +526,43 @@ test('host-free: a callback that never settles is bounded by the deadline and by
   assert.ok(Date.now() - started < 5000, 'every wait was bounded');
 });
 
-test('host-free: an inconsistent verified reply is a protocol io-error, never an inbox outcome', async () => {
+/** A scripted helper whose stdout stays open after it exits, as Node allows ('exit' and stdio closure are separate). */
+function exitsWithOutputOpen(steps) {
+  const helper = scripted(steps);
+  helper.process.removeAllListeners('exit');
+  return helper;
+}
+
+test('host-free: once the helper has exited, no abort reply is awaited from it, while its last output is still drained', async () => {
+  const never = () => new Promise(() => undefined);
+  // Exit known before the abort: the callback wait ends at the exit, and the exited helper is not asked anything.
+  const exited = exitsWithOutputOpen({ abort: () => undefined });
+  let started = Date.now();
+  const early = await settledWithin(fake(exited, { onReady: () => { exited.process.emit('exit', 0); return never(); }, timeoutMs: 10_000 }), 3000);
+  assert.notEqual(early, 'still pending', 'the collector waited for an abort reply from a helper that had exited');
+  assert.equal(early.status, 'io-error');
+  assert.match(early.message, /exited before it finished/);
+  assert.equal(exited.sent.some((message) => message.op === 'abort'), false, 'no abort handshake with an exited helper');
+  assert.ok(Date.now() - started < 3000);
+  // Exit while the abort reply is awaited: that read is bounded by the exit grace period, not the session deadline.
+  const leaving = exitsWithOutputOpen({
+    publish: (_message, out) => out.emit({ event: 'verified', members: [readyMembers[0]] }),
+    abort: () => leaving.process.emit('exit', 0),
+  });
+  started = Date.now();
+  const late = await settledWithin(fake(leaving, { timeoutMs: 10_000, exitGraceMs: 200 }), 3000);
+  assert.notEqual(late, 'still pending', 'the abort reply was awaited until the deadline');
+  assert.equal(late.status, 'io-error');
+  assert.match(late.message, /does not match the staged traces/);
+  assert.ok(Date.now() - started < 3000);
+  // A terminal message the helper wrote just before its exit was reported is still read: success is not lost.
+  const finishing = exitsWithOutputOpen({
+    seal: (_message, out) => { finishing.process.emit('exit', 0); setImmediate(() => { out.emit({ event: 'published' }); out.end(); }); },
+  });
+  assert.equal((await fake(finishing, { exitGraceMs: 1000 })).status, 'collected');
+});
+
+test('host-free: an inconsistent verified reply is a protocol io-error, never an inbox outcome, unless withdrawal reports a conflict', async () => {
   for (const members of [
     [digest(DETT, ''), readyMembers[1]],
     [readyMembers[1], readyMembers[0]],
@@ -512,6 +574,14 @@ test('host-free: an inconsistent verified reply is a protocol io-error, never an
     assert.equal(result.status, 'io-error', JSON.stringify(members));
     assert.equal(helper.sent.at(-1).op, 'abort');
   }
+  // Except that a conflict the helper reports while withdrawing (the folder was left in place) takes precedence.
+  const kept = scripted({
+    publish: (_message, out) => out.emit({ event: 'verified', members: [readyMembers[0]] }),
+    abort: (_message, out) => out.emit({ event: 'error', code: 'conflict', message: 'The published trace folder holds files this collector did not stage; it was left in place without a receipt.' }),
+  });
+  const precedence = await fake(kept);
+  assert.equal(precedence.status, 'conflict');
+  assert.match(precedence.message, /left in place without a receipt/);
 });
 
 test('host-free: output after the terminal message, malformed or not, never reports success', async () => {
@@ -1037,19 +1107,29 @@ test('windows: an interrupted transaction is recovered by verification on retry'
     const leftover = listing(fixture.run);
     assert.equal(leftover.length, 1);
     assert.match(leftover[0], /^\.lba-trace-staging-[0-9a-f]{32}$/);
-    await expectCollected(fixture, inbox);
+    const staged = Object.fromEntries(listing(join(fixture.run, leftover[0])).map((name) => [name, sha(readFileSync(join(fixture.run, leftover[0], name)))]));
+    // The killed attempt's identities died with it: its staging is a leftover the retry reports and never deletes.
+    const retry = await collect(fixture);
+    assert.equal(retry.status, 'collected', retry.message);
+    assert.deepEqual(retry.leftovers, leftover);
+    assert.deepEqual(listing(fixture.run), [...leftover, 'NITraces', 'trace-collection.json'].sort());
+    assert.deepEqual(Object.fromEntries(listing(join(fixture.run, leftover[0])).map((name) => [name, sha(readFileSync(join(fixture.run, leftover[0], name)))])), staged);
+    assert.deepEqual(listing(join(fixture.run, 'NITraces')), Object.keys(inbox).sort());
   } finally {
     fixture.cleanup();
   }
   const published = tree(inbox);
+  const partial = `.lba-trace-collection-${'c'.repeat(32)}.tmp`;
   try {
     mkdirSync(join(published.run, 'NITraces'));
     for (const [name, data] of Object.entries(inbox)) writeFileSync(join(published.run, 'NITraces', name), data);
-    writeFileSync(join(published.run, `.lba-trace-collection-${'c'.repeat(32)}.tmp`), 'partial');
+    writeFileSync(join(published.run, partial), 'partial');
     const result = await collect(published);
     assert.equal(result.status, 'already-collected', result.message);
     assert.equal(result.receipt.recovered, true);
-    assert.deepEqual(listing(published.run), ['NITraces', 'trace-collection.json']);
+    assert.deepEqual(result.leftovers, [partial]);
+    assert.deepEqual(listing(published.run), [partial, 'NITraces', 'trace-collection.json'].sort());
+    assert.equal(readFileSync(join(published.run, partial), 'utf8'), 'partial', 'the earlier temporary receipt is untouched');
     assert.deepEqual(parseTraceCollectionReceipt(readFileSync(join(published.run, 'trace-collection.json'), 'utf8')), result.receipt);
     assert.equal((await collect(published)).status, 'already-collected');
   } finally {
@@ -1325,12 +1405,122 @@ test('windows: abandoned staging cleanup deletes only the files the collector st
     assert.equal(readFileSync(join(staging, 'Capture.xml'), 'utf8'), 'replaced by someone else', 'a replaced staged name is not deleted');
     const retry = await collect(fixture);
     assert.equal(retry.status, 'collected', retry.message);
+    assert.deepEqual(retry.leftovers, [basename(staging)], 'reported to the caller as a leftover');
     assert.deepEqual(listing(fixture.run), [basename(staging), 'NITraces', 'trace-collection.json'], 'a later attempt leaves it too');
     assert.deepEqual(listing(staging), ['Capture.xml', 'operator.txt']);
   } finally {
     fixture.cleanup();
   }
   ran.push('staging cleanup by identity');
+});
+
+test('windows: an earlier attempt\'s staging and temporary receipt are never deleted on retry, even holding only member names', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  const staging = `.lba-trace-staging-${'d'.repeat(32)}`;
+  const temporary = `.lba-trace-collection-${'e'.repeat(32)}.tmp`;
+  try {
+    // Exactly what an interrupted attempt leaves, a plan member's name in staging, but nothing proves who made it.
+    mkdirSync(join(fixture.run, staging));
+    writeFileSync(join(fixture.run, staging, 'Capture.xml'), 'someone else\'s bytes under a member name');
+    writeFileSync(join(fixture.run, temporary), 'not a receipt');
+    const result = await collect(fixture);
+    assert.equal(result.status, 'collected', result.message);
+    assert.deepEqual(result.leftovers, [temporary, staging]);
+    assert.deepEqual(listing(fixture.run), [temporary, staging, 'NITraces', 'trace-collection.json']);
+    assert.deepEqual(listing(join(fixture.run, staging)), ['Capture.xml']);
+    assert.equal(readFileSync(join(fixture.run, staging, 'Capture.xml'), 'utf8'), 'someone else\'s bytes under a member name');
+    assert.equal(readFileSync(join(fixture.run, temporary), 'utf8'), 'not a receipt');
+    assert.deepEqual(listing(join(fixture.run, 'NITraces')), Object.keys(inbox).sort());
+    const again = await collect(fixture);
+    assert.equal(again.status, 'already-collected', 'leftovers beside NITraces take no part in the receipt check');
+    assert.deepEqual(again.leftovers, [temporary, staging]);
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('earlier staging and temporary receipt kept');
+});
+
+test('windows: an earlier attempt\'s leftover of the wrong type is kept too, and the retry collects', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const staging = `.lba-trace-staging-${'d'.repeat(32)}`;
+  const temporary = `.lba-trace-collection-${'e'.repeat(32)}.tmp`;
+  for (const [label, prepare, intact] of [
+    ['a staging name that is a file', (run) => writeFileSync(join(run, staging), 'a file, not a folder'),
+      (run) => assert.equal(readFileSync(join(run, staging), 'utf8'), 'a file, not a folder')],
+    ['a temporary receipt name that is a folder holding a member name', (run) => {
+      mkdirSync(join(run, temporary));
+      writeFileSync(join(run, temporary, 'Capture.xml'), 'inside');
+    }, (run) => assert.equal(readFileSync(join(run, temporary, 'Capture.xml'), 'utf8'), 'inside')],
+    ['a member name that is a folder in staging', (run) => {
+      mkdirSync(join(run, staging, 'Capture.xml'), { recursive: true });
+      writeFileSync(join(run, staging, 'Capture.xml', 'nested.txt'), 'nested');
+    }, (run) => assert.equal(readFileSync(join(run, staging, 'Capture.xml', 'nested.txt'), 'utf8'), 'nested')],
+  ]) {
+    const fixture = tree(inbox);
+    try {
+      prepare(fixture.run);
+      const before = listing(fixture.run);
+      const result = await collect(fixture);
+      assert.equal(result.status, 'collected', `${label}: ${result.message}`);
+      assert.deepEqual(result.leftovers, before, label);
+      assert.deepEqual(listing(fixture.run), [...before, 'NITraces', 'trace-collection.json'].sort(), label);
+      intact(fixture.run);
+    } finally {
+      fixture.cleanup();
+    }
+  }
+  ran.push('earlier staging-named file kept', 'earlier temporary-receipt-named folder kept', 'earlier staging with a member-named folder kept');
+});
+
+/**
+ * The real helper with its `n`th ownership inspection failing, as a listing or identity read can: a deterministic seam
+ * that patches the helper source the collector sends (the anchors exist exactly once, before and after the fix).
+ */
+const failingInspection = (n, launch = spawnTraceCollector) => (command, args) => {
+  const child = launch(command, args);
+  const write = child.stdin.write.bind(child.stdin);
+  let patched = false;
+  child.stdin.write = (chunk, ...writeArgs) => {
+    if (patched || typeof chunk !== 'string') return write(chunk, ...writeArgs);
+    patched = true;
+    let source = Buffer.from(chunk.trim(), 'base64').toString('utf8');
+    for (const [anchor, replacement] of [
+      ['static bool OwnsStaging()', 'static int lbaInspections; static bool OwnsStaging()'],
+      ['List<Entry> entries = Enumerate(staging);',
+        `if (++lbaInspections == ${n}) throw new HelperFailure("io-error", "Injected ownership inspection failure."); List<Entry> entries = Enumerate(staging);`],
+    ]) {
+      assert.equal(source.split(anchor).length, 2, anchor);
+      source = source.replace(anchor, replacement);
+    }
+    return write(`${Buffer.from(source, 'utf8').toString('base64')}\n`, ...writeArgs);
+  };
+  return child;
+};
+
+test('windows: an ownership inspection that fails while withdrawing at the seal pause keeps or restores the folder as a conflict', native, async () => {
+  const inbox = { [DETT]: 'synthetic dett', 'Capture.xml': '<a/>' };
+  for (const [label, replace] of sealReplacements) {
+    // 1: the check while the folder is still published; 2: the check after it was renamed back, before any deletion.
+    for (const n of [1, 2]) {
+      const fixture = tree(inbox);
+      const published = join(fixture.run, 'NITraces');
+      try {
+        const result = await collect(fixture, { spawn: failingInspection(n, replacingSeal(replace)) });
+        assert.equal(result.status, 'conflict', `${label} #${n}: ${result.message}`);
+        assert.match(result.message, /ownership could not be established/);
+        assert.deepEqual(listing(fixture.run), ['NITraces'], `${label} #${n}: kept as NITraces, no staging, nothing deleted, no receipt`);
+        assert.deepEqual(listing(published), Object.keys(inbox).sort());
+        for (const [name, data] of Object.entries(inbox)) assert.equal(readFileSync(join(published, name), 'utf8'), data, name);
+        const retry = await collect(fixture);
+        assert.equal(retry.status, 'already-collected', `${label} #${n}: the kept folder still verifies: ${retry.message}`);
+        assert.equal(retry.receipt.recovered, true);
+      } finally {
+        fixture.cleanup();
+      }
+    }
+  }
+  ran.push('failed ownership inspection keeps the published folder', 'failed ownership inspection restores the withdrawn folder');
 });
 
 test('windows: a published trace open in another program on a retry is a conflict, as on first publication', native, async () => {
