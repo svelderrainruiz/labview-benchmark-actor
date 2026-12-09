@@ -2057,28 +2057,78 @@ while ($null -ne [Console]::In.ReadLine()) {
 $mutex.Dispose()
 `;
 
-function admissionProbe(run) {
-  const child = spawnProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ADMISSION_PROBE, 'utf16le').toString('base64')],
-    { env: { ...process.env, LBA_ADMISSION_RUN: run }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-  const exited = new Promise((resolve) => child.once('exit', resolve));
+const ADMISSION_PROBE_REPLY_TIMEOUT_MS = 30_000;
+const ADMISSION_PROBE_EXIT_TIMEOUT_MS = 10_000;
+
+/**
+ * Starts the admission probe. Each reply (`opened`, `held()`) is bounded by `replyTimeoutMs`: a probe that stays silent
+ * is killed, its exit awaited, and the wait rejects. `close` ends its stdin and waits up to `exitTimeoutMs` for it to
+ * exit, then kills it and waits for the exit, so neither a test nor its cleanup can hang on the probe.
+ */
+function admissionProbe(run, {
+  command = 'powershell.exe',
+  args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ADMISSION_PROBE, 'utf16le').toString('base64')],
+  replyTimeoutMs = ADMISSION_PROBE_REPLY_TIMEOUT_MS,
+  exitTimeoutMs = ADMISSION_PROBE_EXIT_TIMEOUT_MS,
+} = {}) {
+  const child = spawnProcess(command, args, { env: { ...process.env, LBA_ADMISSION_RUN: run }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const exited = new Promise((resolve) => child.once('close', resolve));
+  child.on('error', () => undefined);
+  child.stdin.on('error', () => undefined);
+  const kill = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  };
+  const within = async (promise, ms, message) => {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const next = async () => {
-    const { value, done } = await replies.next();
-    if (done) throw new Error('the admission probe ended');
-    return value;
+    let reply;
+    try {
+      reply = await within(replies.next(), replyTimeoutMs, `The admission probe did not reply within ${replyTimeoutMs} ms.`);
+    } catch (error) {
+      await kill();
+      throw error;
+    }
+    if (reply.done) throw new Error('the admission probe ended');
+    return reply.value;
   };
+  const opened = next();
+  opened.catch(() => undefined);
   return {
-    opened: next(),
+    opened,
+    process: child,
     held: async () => {
       child.stdin.write('probe\n');
       return (await next()) === 'held';
     },
     close: async () => {
       child.stdin.end();
-      await exited;
+      try {
+        await within(exited, exitTimeoutMs, 'The admission probe did not exit.');
+      } catch {
+        await kill();
+      }
     },
   };
 }
+
+test('host-free: a silent admission probe is killed and awaited: its reply and its shutdown are bounded', async () => {
+  const silent = { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1 << 30)'] };
+  const exited = (child) => child.exitCode !== null || child.signalCode !== null;
+  const mute = admissionProbe('unused', { ...silent, replyTimeoutMs: 200 });
+  await assert.rejects(mute.opened, /^Error: The admission probe did not reply within 200 ms\.$/);
+  assert.ok(exited(mute.process), 'the probe has exited once its reply deadline rejects');
+  const stuck = admissionProbe('unused', { ...silent, replyTimeoutMs: 600_000, exitTimeoutMs: 200 });
+  await stuck.close();
+  assert.ok(exited(stuck.process), 'close kills a probe that ignores the end of its stdin and waits for its exit');
+});
 
 test('windows: an attempt that dies holding run admission does not block the run: the abandoned admission is taken over', native, async () => {
   const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
