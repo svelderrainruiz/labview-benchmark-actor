@@ -21,7 +21,7 @@
   trace files found by kind, aggregates and findings `{id, level, reason,
   message, fix}`. A run without traces is a `warn` whose only finding is
   `no-traces`. DRS v0.1.0, the first pin, has no `check-traces.ps1`; DRS
-  v0.2.0 has it.
+  v0.2.0 and v0.3.0 have it.
 - ADR-0097 lets LBA read back only the exit code and one line of cause from
   the station's entry. The check's line is a structured result instead, made of
   aggregates and findings, never trace content.
@@ -121,8 +121,8 @@
 - Until LBA pins DRS v0.2.0 (#195), every check says that the pinned station
   cannot check traces, and DIAdem opens as before. The #194 export hint stays
   for that case. `test/drs-trace-check-real.mjs` runs the real check from
-  the pinned v0.2.0 archive on synthetic runs; the other host-free tests use
-  a fake station check.
+  the pinned archive (DRS v0.3.0 since #216) on synthetic runs; the other
+  host-free tests use a fake station check.
 - Every run stopped on Windows has a `NITraces` folder, empty when no trace
   was saved.
 - The station remains the only judge of trace timing, so the gate and the

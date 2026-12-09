@@ -6,6 +6,20 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+### Changed
+
+- LBA now bundles DIAdem Reviewer Station (DRS) v0.3.0 in place of v0.2.0 (#216). `drs/drs-pin.json` names the
+  immutable release's `diadem-reviewer-station-v0.3.0.zip` by its SHA-256
+  (`7c341b42b758ec2970bb9f5c9483ca0f6704eed4b6b08ddd520520ad42e3e2e3`), which matches the release's `SHA256SUMS`.
+  With it, the trace check and *Open Capture in DIAdem Reviewer Station* accept a DETT `.txt` export without its
+  `.det` and an NI I/O Trace XML export split into numbered parts, read XML times with a decimal comma, and date local
+  trace times from the UTC offsets in the capture's `capture.json`. A station root under a profile that holds the
+  `NITraces` inbox is accepted, and any `NITraces` folder is refused. `run.tdms` records a `source_digest` of the run's
+  inputs, so a run changed after conversion must be converted again before findings are drafted; the station marker
+  step refuses a marker file another writer is locking as `busy`. The release adds the `tools\draft-findings.ps1`
+  findings drafts (`drs-findings-draft@1`), which LBA does not call yet. Host-free tests do not establish native
+  acceptance.
+
 ## [3.0.1] - 2026-12-08
 
 ### Added
