@@ -360,6 +360,9 @@ type TraceDecision =
   | { kind: 'terminal'; record: TraceAttachmentRecord }
   | { kind: 'unreadable'; file: string; problem: string };
 
+/** A terminal outcome whose reservation is kept: its recorded collection helper may still hold the inbox or run folder. */
+type HeldDecision = { kind: 'held'; record: TraceAttachmentRecord; helper: 'live' | 'unknown'; reservation: TraceReservation };
+
 /** A decision file's text; `none` when the read fails with one of the codes of verified absence, else `unreadable` with its errno. */
 function readDecisionFile(file: string, absentCodes: readonly string[]): string | TraceDecision {
   try {
@@ -688,11 +691,15 @@ export class TraceAttachments {
    * Under the lock, and only for this window's reservation or a gone owner's, it is released instead of offering the run
    * again, so no retry can overwrite that outcome. The interrupted collection never queued its check (that follows the
    * release), so the caller does. Returns the run's decision: an unreadable one releases nothing, so the run stays
-   * pending until it can be read.
+   * pending until it can be read. A terminal one is released only when its recorded helper (`helper`, the caller's
+   * verdict, queried before the lock) is gone; while it is live or unverified it is `held`: the reservation and its helper
+   * identity are kept and no record is written, so no new run can Start into an inbox the helper may still be moving.
    */
-  private settle(current: TraceReservation): TraceDecision {
+  private settle(current: TraceReservation, helper: TraceOwnerState): TraceDecision | HeldDecision {
     const decision = this.decision(current.runId, current.runFolder);
-    if (decision.kind === 'terminal') rmSync(this.file, { force: true });
+    if (decision.kind !== 'terminal') return decision;
+    if (helper !== 'gone') return { kind: 'held', record: decision.record, helper, reservation: current };
+    rmSync(this.file, { force: true });
     return decision;
   }
 
@@ -1073,26 +1080,30 @@ export class TraceAttachments {
    * Stop could not mark it pending. Its run folder existed when it was armed, so a folder that is not there now (moved,
    * another disk at its drive letter, an unplugged drive) never releases it. A pending run's missing record is written
    * again first, once its folder takes it, so its traces stay required. A run whose record is already copied or
-   * abandoned, or whose abandonment is stored, is settled instead (released, and a copied run checked once); one whose
-   * record or stored outcome cannot be read is neither settled nor released, and stays pending. A live or unverified
-   * owner's run, including this window's capture in progress, is left alone.
+   * abandoned, or whose abandonment is stored, is settled instead (released, and a copied run checked once), but only once
+   * its recorded collection helper is gone: while that helper is live or unverified, the run is kept pending, its
+   * reservation and helper identity kept and no record written. One whose record or stored outcome cannot be read is
+   * neither settled nor released, and stays pending. A live or unverified owner's run, including this window's capture
+   * in progress, is left alone.
    */
   resume(): TraceReservation | undefined {
     this.reconcile();
     if (!this.exists()) return undefined;
     const seen = this.reservation();
     if (!seen) return undefined;
-    // The owner query runs before the lock, so another window never waits on it; under the lock it is reused.
-    this.ownerOf(seen);
+    // The owner and helper queries run before the lock, so another window never waits on them. Under the lock the owner
+    // verdict and a helper that may still run are reused; a gone helper is checked again (cached, or by its PID alone).
+    const seenOwner = this.ownerOf(seen);
+    const helper = seenOwner === 'mine' || seenOwner === 'gone' ? this.helperOf(seen) : 'gone';
     const outcome = this.locked((): { run?: TraceReservation; settled?: [TraceReservation, TraceAttachmentRecord] } => {
       const current = this.reservation();
       if (!current) return {};
       const owner = this.ownerOf(current);
       if (owner === 'live' || owner === 'unknown') return {};
-      const decision = this.settle(current);
+      const decision = this.settle(current, helper === 'gone' ? this.helperOf(current) : helper);
       if (decision.kind === 'terminal') return { settled: [current, decision.record] };
       if (owner === 'mine' && current.state === 'armed' && !this.stopped.has(current.runId)) return {};
-      if (readTraceAttachment(current.runFolder) === undefined) {
+      if (decision.kind !== 'held' && readTraceAttachment(current.runFolder) === undefined) {
         try {
           this.writeRecord(current.runFolder, {
             runId: current.runId, state: 'pending', attempts: current.attempts, ...(current.remedy ? { remedy: current.remedy } : {}),
@@ -1122,11 +1133,13 @@ export class TraceAttachments {
   /**
    * Traces saved / Retry collection: calls the collector exactly once. Success records `copied`, releases the inbox and
    * queues exactly one normal check of the run copy; any refusal leaves the run pending with the collector's remedy. A
-   * run already copied or abandoned is settled, and a recorded helper that may still run refuses the retry. A run whose
+   * run already copied or abandoned is settled once its recorded helper is gone, and a recorded helper that may still run
+   * refuses the retry (and keeps the reservation, whatever the run's outcome). A run whose
    * record or stored outcome cannot be read is not collected: it stays pending with a remedy naming that file. When the
    * collector returns, the run's outcome is read again under the lock before anything is written, whether it returned a
    * receipt (`copied`) or not (the retry record): one that appeared meanwhile is never overwritten (a terminal one is
-   * settled; an unreadable one keeps the run pending and writes no record).
+   * settled, or held with the helper of an unconfirmed cleanup; an unreadable one keeps the run pending and writes no
+   * record).
    */
   async collect(runId: string): Promise<TraceCollectOutcome> {
     if (this.collecting.has(runId)) return { status: 'in-progress' };
@@ -1136,9 +1149,12 @@ export class TraceAttachments {
     };
     const held = this.owned(runId);
     if (!held) return lost;
-    const found = this.locked((): TraceDecision | undefined => {
+    // Before the lock, so no other window waits on it; under the lock this verdict is reused (only this window's collect,
+    // never running now, records a helper on this window's reservation).
+    const earlier = this.helperOf(held);
+    const found = this.locked((): TraceDecision | HeldDecision | undefined => {
       const current = this.owned(runId);
-      return current ? this.settle(current) : undefined;
+      return current ? this.settle(current, earlier) : undefined;
     });
     if (!found) return lost;
     if (found.kind === 'terminal') {
@@ -1156,7 +1172,6 @@ export class TraceAttachments {
         });
       }
     }
-    const earlier = this.helperOf(held);
     if (earlier !== 'gone') return { status: 'pending', remedy: this.helperRefusal(held, earlier, 'retry collection') };
     this.collecting.add(runId);
     let helper: { pid: number; startedUtc: string | null } | undefined;
@@ -1220,11 +1235,12 @@ export class TraceAttachments {
       ? `LBA could not record the trace collection helper on the inbox reservation (${unrecorded}), so it stopped the helper before it was given any work. Retry collection.${leftovers}`
       : `${settled.message}${leftovers}`;
     // The run's outcome is read again under the lock: one that appeared while the collector ran is never replaced by the
-    // retry record (a terminal one is settled; an unreadable one keeps the run pending and its record as it is).
-    const after = this.locked((): TraceDecision | undefined => {
+    // retry record (a terminal one is settled; an unreadable one keeps the run pending and its record as it is). After an
+    // unconfirmed cleanup the helper may still run, so a terminal one is held instead: the reservation keeps that helper.
+    const after = this.locked((): TraceDecision | HeldDecision | undefined => {
       const current = this.owned(runId);
       if (!current) return undefined;
-      const now = this.settle(current);
+      const now = this.settle(current, kept ? 'unknown' : 'gone');
       if (now.kind === 'terminal') return now;
       const next: TraceReservation = { ...current, attempts, remedy, updatedUtc: this.now().toISOString() };
       if (kept) Object.assign(next, { helperPid: kept.pid, helperStartedUtc: kept.startedUtc });
@@ -1234,11 +1250,14 @@ export class TraceAttachments {
       }
       atomicWrite(this.file, next);
       if (now.kind === 'none') this.writeRecord(current.runFolder, { runId, state: 'pending', attempts, remedy });
-      return now;
+      return now.kind === 'held' ? { ...now, reservation: next } : now;
     });
     if (after?.kind === 'terminal') {
       this.settled(held, after.record);
       return { status: 'settled', record: after.record };
+    }
+    if (after?.kind === 'held') {
+      return { status: 'pending', remedy: this.helperRefusal(after.reservation, after.helper, 'retry collection'), result: settled };
     }
     if (after?.kind === 'unreadable') {
       return { status: 'pending', remedy: `${unreadableMessage(runId, after)} This collection did not complete: ${remedy}`, result: settled };

@@ -19,7 +19,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   wall clock: a crashed window's reservation is taken over even when Windows reused its PID, a clock change never ends
   a live window's run, and a window that cannot be verified keeps it, with a refusal that says so. The collection helper
   is recorded the same way as soon as it starts, so no window retries, abandons or releases the inbox while it may still
-  run, and a run already copied or abandoned is never collected again. An interrupted Stop never makes a run's traces
+  run (a run already copied or abandoned stays reserved until that helper has gone), and a run already copied or
+  abandoned is never collected again. An interrupted Stop never makes a run's traces
   optional: while the reservation names the run, a missing record counts as pending and is written again, and a Stop
   that cannot update the reservation keeps the run's traces required. Start creates the run folder before it reserves
   the inbox, so a run folder that is not there (moved, or on an unplugged drive) never releases a run: its traces stay

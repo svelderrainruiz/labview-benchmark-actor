@@ -1752,6 +1752,113 @@ test('round 12: a collection that ends without a receipt keeps a record that can
   assert.equal(running.window.reservation()?.helperPid, HELPER, 'the unconfirmed helper is kept');
 });
 
+/** This window's pending run whose collection ended with its helper's exit unconfirmed: the helper is still running. */
+async function unconfirmedRun(s, window) {
+  const run = s.run('20261209-100000-aaaa');
+  window.arm(run);
+  window.markPending(run.runId);
+  s.replies.push(startedHelper(s, unconfirmedExit));
+  assert.equal((await window.collect(run.runId)).status, 'pending');
+  assert.equal(window.reservation()?.helperPid, HELPER);
+  return { ...run, file: join(run.runFolder, TRACE_ATTACHMENT_FILE) };
+}
+
+/** The run's record turned terminal by a transition that ended before it released the reservation. */
+function terminalRecord(file, state) {
+  const own = JSON.parse(readFileSync(file, 'utf8'));
+  const text = JSON.stringify(state === 'copied'
+    ? { ...own, state, attempts: 7, files: { dett: 1, iotrace: 9 } }
+    : { ...own, state, reason: 'abandoned meanwhile' });
+  writeFileSync(file, text);
+  return text;
+}
+
+test('round 12b (a): an outcome that appears while a collection\'s helper exit is unconfirmed keeps the reservation and that helper', async (t) => {
+  for (const state of ['copied', 'abandoned']) {
+    const s = station(t);
+    s.live.add(100);
+    s.created.set(HELPER, Date.parse(HELPER_START));
+    const window = s.store(100, START, undefined, { spawn: s.spawn });
+    const run = s.run('20261209-100000-aaaa');
+    window.arm(run);
+    window.markPending(run.runId);
+    const file = join(run.runFolder, TRACE_ATTACHMENT_FILE);
+    let text;
+    s.replies.push((request) => {
+      s.live.add(HELPER);
+      request.spawn('powershell.exe', []);
+      text = terminalRecord(file, state);
+      return unconfirmedExit;
+    });
+    const outcome = await window.collect(run.runId);
+    assert.equal(outcome.status, 'pending', state);
+    assert.ok(outcome.remedy.endsWith('(Windows PowerShell, PID 4242) could not be verified to have exited, so LBA neither collects nor '
+      + 'releases the trace inbox. Wait for it to end, then retry collection.'), outcome.remedy);
+    assert.equal(readFileSync(file, 'utf8'), text, `${state}: the terminal record is unchanged`);
+    const held = window.reservation();
+    assert.deepEqual([held?.runId, held?.state, held?.attempts, held?.helperPid, held?.helperStartedUtc],
+      [run.runId, 'pending', 1, HELPER, HELPER_START], `${state}: the reservation is kept with the helper's identity`);
+    assert.deepEqual(s.checks, [], `${state}: nothing is checked before the release`);
+    s.live.delete(HELPER);
+    const retry = await window.collect(run.runId);
+    assert.deepEqual([retry.status, retry.record?.state], ['settled', state], `${state}: Retry settles once the helper is gone`);
+    assert.equal(window.reservation(), undefined, `${state}: released`);
+    assert.equal(readFileSync(file, 'utf8'), text);
+    assert.deepEqual(s.checks, state === 'copied' ? [{ runFolder: run.runFolder, runId: run.runId }] : [], `${state}: a copied run is checked once`);
+    assert.equal(s.calls.length, 1, `${state}: the settled run is not collected again`);
+  }
+});
+
+test('round 12b (b): a Retry of a run already copied or abandoned while its recorded helper may run releases nothing', async (t) => {
+  for (const [state, verdict] of [['copied', 'live'], ['abandoned', 'unknown']]) {
+    const s = station(t);
+    s.live.add(100);
+    if (verdict === 'unknown') s.unreadable.add(HELPER);
+    const window = s.store(100, START, undefined, { spawn: s.spawn });
+    const run = await unconfirmedRun(s, window);
+    const text = terminalRecord(run.file, state);
+    const retry = await window.collect(run.runId);
+    assert.equal(retry.status, 'pending', `${state}, ${verdict} helper`);
+    assert.match(retry.remedy, verdict === 'live' ? /PID 4242\) has not exited yet\. Wait for it to end, then retry collection\./
+      : /PID 4242\) could not be verified to have exited, so LBA neither collects nor releases the trace inbox\./);
+    assert.deepEqual([window.reservation()?.runId, window.reservation()?.helperPid], [run.runId, HELPER], `${state}: the inbox stays reserved`);
+    assert.equal(readFileSync(run.file, 'utf8'), text, `${state}: the record is unchanged`);
+    assert.deepEqual([s.calls.length, s.checks.length], [1, 0], `${state}: no collection and no check`);
+    s.live.delete(HELPER);
+    assert.equal((await window.collect(run.runId)).status, 'settled', `${state}: settled once the helper is gone`);
+    assert.equal(window.reservation(), undefined);
+    assert.equal(s.checks.length, state === 'copied' ? 1 : 0);
+  }
+});
+
+test('round 12b (c): a resume of a run already copied or abandoned while its recorded helper may run releases nothing', async (t) => {
+  for (const [state, verdict] of [['copied', 'live'], ['abandoned', 'unknown']]) {
+    const s = station(t);
+    s.live.add(100).add(200);
+    if (verdict === 'unknown') s.unreadable.add(HELPER);
+    const window = s.store(100, START, undefined, { spawn: s.spawn });
+    const run = await unconfirmedRun(s, window);
+    const text = terminalRecord(run.file, state);
+    const label = `${state}, ${verdict} helper`;
+    assert.equal(window.resume()?.runId, run.runId, `${label}: its own window keeps the run pending`);
+    assert.equal(window.reservation()?.helperPid, HELPER, `${label}: its own window releases nothing`);
+    // After a reload (the owner has gone) the next window takes the run over, with its helper, and still releases nothing.
+    s.live.delete(100);
+    const next = s.store(200);
+    const taken = next.resume();
+    assert.deepEqual([taken?.runId, taken?.state, taken?.ownerPid, taken?.helperPid], [run.runId, 'pending', 200, HELPER], label);
+    assert.deepEqual([next.reservation()?.ownerPid, next.reservation()?.helperPid], [200, HELPER], `${label}: the inbox stays reserved`);
+    assert.equal(readFileSync(run.file, 'utf8'), text, `${label}: no record is written`);
+    assert.equal(next.attachment(run.runId, run.runFolder)?.state, state, `${label}: the run still reads as its first outcome`);
+    assert.deepEqual(s.checks, [], `${label}: nothing is checked before the release`);
+    s.live.delete(HELPER);
+    assert.equal(next.resume(), undefined, `${label}: settled once the helper is gone`);
+    assert.equal(next.reservation(), undefined);
+    assert.equal(readFileSync(run.file, 'utf8'), text);
+    assert.deepEqual(s.checks, state === 'copied' ? [{ runFolder: run.runFolder, runId: run.runId }] : [], `${label}: a copied run is checked once`);
+  }
+});
+
 test('round 11: a stored outcome is read strictly: invalid contents or another run is unreadable, never absent; a digest name round-trips', (t) => {
   const s = station(t);
   const window = s.store(100);

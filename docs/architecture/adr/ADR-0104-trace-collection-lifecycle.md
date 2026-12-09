@@ -321,6 +321,18 @@ and `src/extension.ts` wires it into the Windows capture commands.
   then gets its one check of the run copy, which the interrupted collection
   had not queued yet (it follows the release). Retry collection reports
   *already copied* or *already abandoned* and closes the guide.
+- The release waits for the run's recorded collection helper, at every
+  settle (`resume`, the start of a collection, and a collection that ends
+  without a receipt). While that helper is live or unknown, the reservation
+  is kept with its helper identity, no record is written (the terminal record
+  stays as it is), and the run stays pending: a retry gets the helper
+  refusal, and `resume` keeps (or takes over) the pending run. A collection
+  whose cleanup is unconfirmed keeps its helper in the same way. The helper
+  query runs before the lock, and its verdict is reused under it. Once the
+  helper has gone, the next retry or `resume` settles the run as above. A
+  receipt comes only after the helper has exited (ADR-0103), so it settles at
+  once. Otherwise a new run could Start into the inbox while the old helper
+  still moves files, and traces from two runs would be mixed.
 - This applies to this window's reservation and to one whose window has gone.
   A live or unverified owner's reservation is left to that window.
 
@@ -348,7 +360,9 @@ returns, the collection checks again under the lock before it writes
 anything, whether it returned a receipt or a refusal (busy, changed, conflict,
 I/O error):
 
-- a terminal outcome that appeared meanwhile is kept, and the run is settled;
+- a terminal outcome that appeared meanwhile is kept, and the run is settled
+  (or, after an unconfirmed cleanup, kept pending with its helper until that
+  helper has gone; see *Terminal records*);
 - an unreadable one keeps the run pending, its record as it is and the
   reservation, with the remedy naming the file. After a receipt, the copied
   traces are in the run folder. After a refusal, only the reservation's
@@ -417,7 +431,8 @@ under the same lock (`resume`, `abandon`, settle) or cannot replace an outcome:
     record is written into a folder that is not there; a later `resume`
     writes it once the folder is back. Such a run is collected or abandoned
     (see *Abandon* for an abandonment its folder cannot take);
-  - a run whose record is already terminal is settled instead.
+  - a run whose record is already terminal is settled instead, once its
+    recorded helper has gone (until then it is taken over as pending).
 - A live or unknown owner's reservation is left alone: no takeover, no
   release, and no abandon. An unknown owner's refusal says that the window
   could not be verified, not that it is active. A second run cannot claim an
@@ -593,6 +608,12 @@ inbox folders, and covers:
   owner has gone, releases it without calling the collector, keeps the record
   and its reason, and queues the one check of a copied run; a live owner's
   reservation is left alone;
+- a terminal record and a recorded helper that is live or unknown: a
+  collection that ends with an unconfirmed cleanup while the record became
+  `copied` or `abandoned`, a retry, and a `resume` (its own window, and a new
+  window that takes the run over) keep the reservation with the helper's
+  identity, write no record and queue no check; once the helper has gone, the
+  next retry or `resume` settles the run, with a copied run's one check;
 - the pending, copied and abandoned gates, with an unreadable record failing
   closed;
 - Stop interrupted between its writes: a pending reservation whose record is
