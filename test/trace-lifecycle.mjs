@@ -296,4 +296,5 @@ test('only a Windows profile has an inbox, and only a local run folder outside i
   assert.ok(traceInboxPathsProblem('\\\\server\\captures\\run-1', 'C:\\Users\\operator\\NITraces'));
   assert.ok(traceInboxPathsProblem('C:\\Users\\operator\\NITraces\\run-1', 'C:\\Users\\operator\\NITraces'));
   assert.ok(traceInboxPathsProblem('c:\\users\\operator', 'C:\\Users\\operator\\NITraces'));
+  assert.ok(traceInboxPathsProblem('C:\\Users\\operator\\NITraces\\\\', 'C:/Users/operator/NITraces/'));
 });

@@ -139,13 +139,20 @@ export function validateAbandonReason(text: string): string | undefined {
  */
 export function traceInboxPathsProblem(runFolder: string, inbox: string): string | undefined {
   const local = /^[A-Za-z]:[\\/]/;
-  const x = path.win32.normalize(runFolder).replace(/\\+$/, '').toLowerCase();
-  const y = path.win32.normalize(inbox).replace(/\\+$/, '').toLowerCase();
+  const x = trimTrailingBackslashes(path.win32.normalize(runFolder)).toLowerCase();
+  const y = trimTrailingBackslashes(path.win32.normalize(inbox)).toLowerCase();
   if (!local.test(runFolder) || !local.test(inbox) || x === y || x.startsWith(`${y}\\`) || y.startsWith(`${x}\\`)) {
     return 'Trace collection needs the capture folder on a local drive, outside %USERPROFILE%\\NITraces. Set '
       + 'labviewBenchmarkActor.captureStorageRoot to such a folder, or rename the NITraces folder to capture without collecting traces.';
   }
   return undefined;
+}
+
+// A linear scan instead of /\\+$/, which backtracks polynomially on long runs of backslashes.
+function trimTrailingBackslashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x5c) end--;
+  return value.slice(0, end);
 }
 
 function parseJson(file: string): Record<string, unknown> | undefined {
