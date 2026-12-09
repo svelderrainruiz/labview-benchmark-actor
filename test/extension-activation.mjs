@@ -1695,6 +1695,25 @@ try {
             assert(!existsSync(reservation) && !existsSync(folderAtPrompt) && readdirSync(captures).length === 0,
               'a cancelled Start disarms the inbox and removes its empty run folder, so it never becomes the latest run');
           }
+          // Round 14: a capture storage root reached through a junction (`mklink /J`) is refused before the inbox is armed,
+          // as the collector would refuse every collection of the run, and the run folder Start made is removed.
+          {
+            const alias = `${storage}-junction`;
+            symlinkSync(storage, alias, 'junction');
+            const warningsBefore = warnMessages.length;
+            const spawnsBefore = spawnCalls.length;
+            configStore.captureStorageRoot = alias;
+            try {
+              await desktopCommand.handler();
+            } finally {
+              configStore.captureStorageRoot = storage;
+              rmSync(alias, { force: true });
+            }
+            assert(warnMessages.slice(warningsBefore).some((message) => message.startsWith(`Trace collection cannot use ${alias}: it is a junction or symbolic link.`)
+              && message.includes('no junction, symbolic link, SUBST drive or mapped network drive'))
+              && !existsSync(reservation) && readdirSync(join(storage, 'captures')).length === 0 && spawnCalls.length === spawnsBefore,
+            'Start refuses a capture storage root reached through a junction before it arms the inbox, and removes its run folder');
+          }
           const checksBefore = drsTraceChecks.length;
           const spawnsAtFirst = spawnCalls.length;
           const itemsAtFirst = statusBarItems.length;

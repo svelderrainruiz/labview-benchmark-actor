@@ -4943,7 +4943,9 @@ progressively.
   when `%USERPROFILE%\NITraces` exists at Start: a durable reservation in global
   storage, claimed before the NI writers and refused while any earlier trace
   set remains (*Archive the previous traces, then recheck*; nothing deleted or
-  moved), bound to the run, its folder (created before it is armed) and the owning extension host's
+  moved) or while the capture folder or inbox is reached through a junction,
+  symbolic link, SUBST drive or mapped network drive (each folder `lstat`ed and
+  only drive roots resolved, so 8.3 short names pass), bound to the run, its folder (created before it is armed) and the owning extension host's
   identity (its PID and its Windows process creation time, never the wall
   clock), taken over after a reload, a closed window or a crash whose PID
   Windows reused (a process created at another time, earlier or later), while

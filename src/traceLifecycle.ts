@@ -9,7 +9,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type {
@@ -254,15 +254,59 @@ export function validateAbandonReason(text: string): string | undefined {
 
 /**
  * Why the collector (which needs absolute local-drive folders that do not nest) could not collect a run folder from
- * this inbox, checked before arming so the capture never starts armed for a collection that cannot run.
+ * this inbox, checked before arming so the capture never starts armed for a collection that cannot run. Each path must
+ * also be reached through plain local folders, as far as Node can tell cheaply (`plainFolderProblem`).
  */
-export function traceInboxPathsProblem(runFolder: string, inbox: string): string | undefined {
+export function traceInboxPathsProblem(runFolder: string, inbox: string, probe: TraceFolderProbe = hostFolderProbe): string | undefined {
   const local = /^[A-Za-z]:[\\/]/;
-  const x = trimTrailingBackslashes(path.win32.normalize(runFolder)).toLowerCase();
-  const y = trimTrailingBackslashes(path.win32.normalize(inbox)).toLowerCase();
+  const run = trimTrailingBackslashes(path.win32.normalize(runFolder));
+  const box = trimTrailingBackslashes(path.win32.normalize(inbox));
+  const x = run.toLowerCase();
+  const y = box.toLowerCase();
   if (!local.test(runFolder) || !local.test(inbox) || x === y || x.startsWith(`${y}\\`) || y.startsWith(`${x}\\`)) {
     return 'Trace collection needs the capture folder on a local drive, outside %USERPROFILE%\\NITraces. Set '
       + 'labviewBenchmarkActor.captureStorageRoot to such a folder, or rename the NITraces folder to capture without collecting traces.';
+  }
+  return plainFolderProblem(run, probe) ?? plainFolderProblem(box, probe);
+}
+
+/** The file system calls Start's folder check makes; tests inject their own. `driveRoot` is only given a drive root. */
+export interface TraceFolderProbe {
+  lstat(folder: string): { isDirectory(): boolean; isSymbolicLink(): boolean };
+  driveRoot(root: string): string;
+}
+
+const hostFolderProbe: TraceFolderProbe = { lstat: lstatSync, driveRoot: realpathSync.native };
+
+const TRACE_FOLDER_REMEDY = 'Set labviewBenchmarkActor.captureStorageRoot to a plain local folder and keep %USERPROFILE%\\NITraces a plain '
+  + 'local folder, with no junction, symbolic link, SUBST drive or mapped network drive on either path, or rename the NITraces folder '
+  + 'to capture without collecting traces.';
+
+/**
+ * Why the collector would refuse a folder's path, as far as Node tells cheaply and reliably: its drive root must resolve
+ * to itself (a SUBST drive resolves to its target folder, a mapped network drive to its share), and no folder on it may
+ * be a junction or symbolic link (on Windows, lstat reports both as links). Each folder is checked on its own, never by
+ * comparing the whole path with its realpath, which differs for a valid folder reached through an 8.3 short name. A
+ * folder that cannot be checked is refused. The collector stays the final authority: it also refuses a volume that is
+ * not NTFS or ReFS, and any other reparse point.
+ */
+function plainFolderProblem(folder: string, probe: TraceFolderProbe): string | undefined {
+  const [drive, ...names] = folder.split('\\');
+  let current = `${drive}\\`;
+  try {
+    const resolved = trimTrailingBackslashes(probe.driveRoot(current));
+    if (resolved.toLowerCase() !== drive.toLowerCase()) {
+      return `Trace collection cannot use drive ${drive}: it is a SUBST drive or a mapped network drive (it leads to ${resolved}). ${TRACE_FOLDER_REMEDY}`;
+    }
+    for (const name of names) {
+      current = path.win32.join(current, name);
+      const stat = probe.lstat(current);
+      if (stat.isSymbolicLink()) return `Trace collection cannot use ${current}: it is a junction or symbolic link. ${TRACE_FOLDER_REMEDY}`;
+      if (!stat.isDirectory()) return `Trace collection cannot use ${current}: it is not a folder. ${TRACE_FOLDER_REMEDY}`;
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code ?? (error instanceof Error ? error.message : String(error));
+    return `Trace collection could not check ${current} (${code}). ${TRACE_FOLDER_REMEDY}`;
   }
   return undefined;
 }

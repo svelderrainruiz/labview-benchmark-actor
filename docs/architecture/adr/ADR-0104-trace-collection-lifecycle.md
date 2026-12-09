@@ -38,6 +38,21 @@ and `src/extension.ts` wires it into the Windows capture commands.
   contain it, because the collector refuses any other layout. Otherwise Start
   is refused with a remedy: set `captureStorageRoot`, or rename `NITraces` to
   capture without collecting traces.
+- Both paths must also be plain local folders, because the collector refuses
+  (`unsafe-path`) a reparse point on any component, a SUBST drive and a
+  network drive, and would fail every retry of a run that Start let record.
+  Before it arms, Start (`traceInboxPathsProblem`) resolves only each drive
+  root: a root that does not resolve to itself is a SUBST or mapped network
+  drive. It then `lstat`s every folder of both paths: a junction or symbolic
+  link, a file, or a folder it cannot check refuses Start, naming the path and
+  the cause, with the remedy above. It never compares a whole path's real path
+  with its spelling, so an 8.3 short name (`C:\Users\OPERAT~1`) still passes.
+  The refusal takes the existing path: Start disarms and removes its empty run
+  folder. The collector stays the final authority for what Start does not
+  check: a volume that is not NTFS or ReFS, a reparse point Node does not
+  report as a link (cloud placeholders, a volume mounted in a folder), other
+  drive types, and a path changed after Start. Each fails collection as
+  `unsafe-path`, and the run stays pending (retry or abandon).
 
 ### Arm at Start
 
@@ -530,6 +545,14 @@ inbox folders, and covers:
 
 - arming refused while each earlier trace kind remains, with the inbox
   untouched and `desktop.ini` ignored;
+- Start's plain-folder check, with injected `lstat` and drive-root probes: a
+  junction on the inbox, its parent or a run-folder ancestor, a SUBST or
+  mapped drive on either path, a file on the path and a folder that cannot be
+  checked are refused, a plain pair passes after every folder and both drive
+  roots are checked, and an 8.3 short name passes with only drive roots
+  resolved; on Windows, a real `mklink /J` junction is refused and a real 8.3
+  name passes, and through the extension a junctioned capture root refuses
+  Start before anything is armed or spawned, with the run folder removed;
 - a second run unable to claim an unresolved inbox, from this window or
   another;
 - `pending` surviving a reload, and an armed run whose window has gone

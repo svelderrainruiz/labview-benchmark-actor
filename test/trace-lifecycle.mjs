@@ -2080,9 +2080,118 @@ test('only a Windows profile has an inbox, and only a local run folder outside i
   assert.equal(traceInboxPath('win32', {}), undefined);
   assert.equal(traceInboxPath('win32', { USERPROFILE: '\\\\server\\profile' }), undefined);
   assert.equal(traceInboxPath('win32', { USERPROFILE: 'C:\\Users\\operator' }), 'C:\\Users\\operator\\NITraces');
-  assert.equal(traceInboxPathsProblem('D:\\captures\\run-1', 'C:\\Users\\operator\\NITraces'), undefined);
+  assert.equal(traceInboxPathsProblem('D:\\captures\\run-1', 'C:\\Users\\operator\\NITraces', folderProbe()), undefined);
   assert.ok(traceInboxPathsProblem('\\\\server\\captures\\run-1', 'C:\\Users\\operator\\NITraces'));
   assert.ok(traceInboxPathsProblem('C:\\Users\\operator\\NITraces\\run-1', 'C:\\Users\\operator\\NITraces'));
   assert.ok(traceInboxPathsProblem('c:\\users\\operator', 'C:\\Users\\operator\\NITraces'));
   assert.ok(traceInboxPathsProblem('C:\\Users\\operator\\NITraces\\\\', 'C:/Users/operator/NITraces/'));
+});
+
+/**
+ * Round 14: a synthetic Windows file system for Start's folder check. Every folder is plain unless the case names it a
+ * link, a file or an error, and every drive root resolves to itself unless the case maps it elsewhere. `resolve` stands
+ * in for what a whole-path realpath would give (an 8.3 short name expanded); the check must never rely on it.
+ */
+function folderProbe({ links = [], files = [], drives = {}, errors = {}, resolve = (folder) => folder } = {}) {
+  const calls = [];
+  return {
+    calls,
+    lstat(folder) {
+      calls.push(`lstat ${folder}`);
+      if (errors[folder]) throw Object.assign(new Error(`${errors[folder]}: ${folder}`), { code: errors[folder] });
+      const link = links.includes(folder);
+      const file = files.includes(folder);
+      return { isSymbolicLink: () => link, isDirectory: () => !link && !file };
+    },
+    driveRoot(root) {
+      calls.push(`root ${root}`);
+      return drives[root] ?? resolve(root);
+    },
+  };
+}
+
+const RUN = 'D:\\lba\\captures\\run-1';
+const INBOX = 'C:\\Users\\operator\\NITraces';
+const PLAIN_LOCAL = /no junction, symbolic link, SUBST drive or mapped network drive on either path/;
+
+test('Start refuses an inbox that is, or is reached through, a junction or symbolic link', () => {
+  for (const link of [INBOX, 'C:\\Users\\operator']) {
+    const problem = traceInboxPathsProblem(RUN, INBOX, folderProbe({ links: [link] }));
+    assert.match(problem ?? '', new RegExp(`^Trace collection cannot use ${link.replace(/\\/g, '\\\\')}: it is a junction or symbolic link\\.`));
+    assert.match(problem, PLAIN_LOCAL);
+  }
+});
+
+test('Start refuses a run folder whose ancestor is a junction', () => {
+  const probe = folderProbe({ links: ['D:\\lba'] });
+  const problem = traceInboxPathsProblem(RUN, INBOX, probe);
+  assert.match(problem ?? '', /^Trace collection cannot use D:\\lba: it is a junction or symbolic link\. /);
+  assert.match(problem, /labviewBenchmarkActor\.captureStorageRoot/);
+  assert.deepEqual(probe.calls, ['root D:\\', 'lstat D:\\lba'], 'the walk stops at the first link');
+});
+
+test('Start refuses a SUBST drive or a mapped network drive on either path', () => {
+  for (const [root, target, runFolder, inbox] of [
+    ['D:\\', 'C:\\subst-target', RUN, INBOX],
+    ['Z:\\', '\\\\server\\share\\', 'Z:\\lba\\captures\\run-1', INBOX],
+    ['C:\\', 'E:\\profiles', RUN, INBOX],
+  ]) {
+    const problem = traceInboxPathsProblem(runFolder, inbox, folderProbe({ drives: { [root]: target } }));
+    assert.match(problem ?? '', new RegExp(`^Trace collection cannot use drive ${root[0]}:: it is a SUBST drive or a mapped network drive`), root);
+    assert.match(problem, PLAIN_LOCAL);
+  }
+});
+
+test('Start refuses a path with a file on it, or a folder it cannot check', () => {
+  assert.match(traceInboxPathsProblem(RUN, INBOX, folderProbe({ files: [INBOX] })) ?? '',
+    /^Trace collection cannot use C:\\Users\\operator\\NITraces: it is not a folder\. /);
+  assert.match(traceInboxPathsProblem(RUN, INBOX, folderProbe({ errors: { 'D:\\lba\\captures': 'EACCES' } })) ?? '',
+    /^Trace collection could not check D:\\lba\\captures \(EACCES\)\. /);
+  assert.match(traceInboxPathsProblem(RUN, INBOX, { lstat: () => ({}), driveRoot: () => { throw new Error('no drive'); } }) ?? '',
+    /^Trace collection could not check D:\\ \(no drive\)\. /);
+  assert.match(traceInboxPathsProblem(RUN, INBOX, { lstat: () => ({}), driveRoot: () => { throw 'gone'; } }) ?? '',
+    /^Trace collection could not check D:\\ \(gone\)\. /);
+});
+
+test('a plain local pair passes once every folder of both paths and both drive roots are checked', () => {
+  const probe = folderProbe();
+  assert.equal(traceInboxPathsProblem(`${RUN}\\`, 'c:/Users/operator/NITraces', probe), undefined);
+  assert.deepEqual(probe.calls, [
+    'root D:\\', 'lstat D:\\lba', 'lstat D:\\lba\\captures', 'lstat D:\\lba\\captures\\run-1',
+    'root c:\\', 'lstat c:\\Users', 'lstat c:\\Users\\operator', 'lstat c:\\Users\\operator\\NITraces',
+  ]);
+});
+
+test('a plain folder reached through an 8.3 short name passes: no whole-path realpath comparison', () => {
+  // As on a host whose %TEMP% is C:\Users\OPERAT~1\AppData\Local\Temp: its realpath spells the long name.
+  const longName = (folder) => folder.replace(/OPERAT~1/i, 'operator-with-a-long-name');
+  const probe = folderProbe({ resolve: longName });
+  const run = 'C:\\Users\\OPERAT~1\\AppData\\Local\\Temp\\lba\\captures\\run-1';
+  assert.equal(traceInboxPathsProblem(run, 'C:\\Users\\OPERAT~1\\NITraces', probe), undefined);
+  assert.ok(probe.calls.includes('lstat C:\\Users\\OPERAT~1') && probe.calls.filter((call) => call.startsWith('root ')).every((call) => /^root [A-Za-z]:\\$/.test(call)),
+    'the short-named folder is checked on its own, and only drive roots are resolved');
+});
+
+test('on Windows, a real junction on the capture storage root is refused and a real 8.3 short name is not', { skip: process.platform !== 'win32' }, (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'lba-trace-plain-folder-check-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const storage = join(base, 'storage-with-a-long-name');
+  const inbox = join(base, 'profile', 'NITraces');
+  mkdirSync(join(storage, 'captures', 'run-1'), { recursive: true });
+  mkdirSync(inbox, { recursive: true });
+  // `mklink /J` without administrator rights: a directory junction, which Windows lstat reports as a link.
+  const alias = join(base, 'storage-junction');
+  const cmd = (line) => spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true });
+  const made = cmd(`mklink /J "${alias}" "${storage}"`);
+  assert.equal(made.status, 0, made.stderr);
+  assert.match(traceInboxPathsProblem(join(alias, 'captures', 'run-1'), inbox) ?? '',
+    new RegExp(`^Trace collection cannot use ${alias.replace(/\\/g, '\\\\')}: it is a junction or symbolic link\\.`));
+  assert.equal(traceInboxPathsProblem(join(storage, 'captures', 'run-1'), inbox), undefined);
+  const short = cmd(`for %I in ("${storage}") do @echo %~sI`).stdout.trim();
+  if (short && short.toLowerCase() !== storage.toLowerCase()) {
+    assert.notEqual(fsModule.realpathSync.native(short).toLowerCase(), short.toLowerCase(), 'the short name expands under realpath');
+    assert.equal(traceInboxPathsProblem(join(short, 'captures', 'run-1'), inbox), undefined, `the 8.3 spelling ${short} passes`);
+  } else {
+    t.diagnostic('8.3 short names are off on this volume; the synthetic case pins the rule');
+  }
 });
