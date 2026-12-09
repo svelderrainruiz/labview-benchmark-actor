@@ -4862,7 +4862,9 @@ progressively.
   - Persist a run-local receipt outside NITraces; recover interruptions by
     verification, delete only what the current attempt created (never an
     earlier attempt's staging or temporary receipt, which is kept and
-    reported), and enqueue one deduplicated
+    reported), admit one collection attempt per run folder at a time in a
+    Windows logon session (an overlapping attempt is a retryable `busy` that
+    lists, creates and changes nothing), and enqueue one deduplicated
     normal check of the published run copy. A copied set is not a trace pass.
   - Record integer minutes east of UTC at Start and Stop as
     `meta.utcOffsetMinutes` / `meta.stopUtcOffsetMinutes`, both or neither,
@@ -4896,8 +4898,17 @@ progressively.
   leaving a folder that holds anything else, or whose ownership check fails,
   in place as `conflict`; an earlier attempt's staging folder or temporary
   receipt is never opened, emptied or deleted but reported by name as
-  `leftovers` (each attempt uses a fresh generation, and an attempt that
-  could add a fifth is refused as `conflict`), inbox
+  `leftovers` once Node has received a valid `opened` (every match, never
+  truncated, `[]` when there are none; omitted on a result that ended before
+  it, which is not proof that the run folder holds none; each attempt uses a
+  fresh generation, and an attempt that could add a fifth is refused as
+  `conflict`), run admission of one attempt per run folder (a named
+  `Local\` mutex keyed by the run folder's volume serial and file ID read from
+  its held handle, so other spellings of the folder share it; taken before
+  anything is listed and held until the terminal reply; an overlapping attempt
+  is `busy` with nothing listed, created or changed, an abandoned one is taken
+  over, so the leftover limit holds for the run; attempts in other Windows
+  logon sessions are out of scope), inbox
   recheck (`changed`) comparing only the planner's
   candidate entries, so unrelated files stay ignored while late parts,
   competing exports and late names the planner refuses as not exact Windows
@@ -4906,9 +4917,10 @@ progressively.
   timestamps (`publishedUtc` read when publication is requested), recovery by
   verification, a matching-receipt no-op confirmed only after a final
   stability check, a private frozen staged manifest that callbacks cannot
-  change, callbacks bounded by the deadline and the helper's exit, no reply
-  awaited from a helper known to have exited (its remaining output is only
-  drained), a
+  change, callbacks bounded by the deadline and the helper's exit, nothing
+  sent to and no reply awaited from a helper known to have exited (a
+  nonterminal reply read after its exit is not answered; its remaining output
+  is only drained), a
   `verified` reply that must equal the staged manifest exactly (else
   `io-error`, unless withdrawing the folder reports `conflict`, which takes
   precedence), success only when the helper's output ends cleanly after its

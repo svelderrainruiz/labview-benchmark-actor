@@ -156,6 +156,8 @@ namespace LbaTraceCollect
         static readonly List<string> snapshots = new List<string>();
         static readonly List<SafeFileHandle> verifiedMembers = new List<SafeFileHandle>();
         static readonly Dictionary<string, string> stagedIdentities = new Dictionary<string, string>(StringComparer.Ordinal);
+        // This attempt's admission to its run folder (see Admit); held until the terminal reply has been written.
+        static System.Threading.Mutex admission;
 
         public static int Run()
         {
@@ -184,8 +186,54 @@ namespace LbaTraceCollect
                 ReleaseVerified();
                 if (staging != null) staging.Dispose();
                 for (int index = held.Count - 1; index >= 0; index -= 1) held[index].Dispose();
+                // Last, after the terminal reply and every handle: the next attempt on this run finds nothing still held.
+                if (admission != null)
+                {
+                    try { admission.ReleaseMutex(); } catch (Exception) { }
+                    admission.Dispose();
+                    admission = null;
+                }
             }
             return 0;
+        }
+
+        // One collection attempt per run folder in this Windows logon session (the Local\ namespace). The key is the
+        // held run folder's identity (volume serial and file id), never its path, so a different case, an 8.3 short
+        // name or any other spelling of the same folder is the same key. There is no wait: a second attempt is refused
+        // as busy before it lists or creates anything. A previous holder that died without releasing it (abandoned)
+        // cannot still be collecting, so this attempt is admitted.
+        static void Admit()
+        {
+            string key = "Local\\LbaTraceCollect.Run." + Identity(run).Replace(':', '.');
+            System.Threading.Mutex mutex;
+            try
+            {
+                mutex = new System.Threading.Mutex(false, key);
+            }
+            catch (Exception)
+            {
+                throw new HelperFailure("io-error", "The run folder's collection lock could not be opened.");
+            }
+            bool acquired;
+            try
+            {
+                acquired = mutex.WaitOne(0);
+            }
+            catch (System.Threading.AbandonedMutexException)
+            {
+                acquired = true;
+            }
+            catch (Exception)
+            {
+                mutex.Dispose();
+                throw new HelperFailure("io-error", "The run folder's collection lock could not be acquired.");
+            }
+            if (!acquired)
+            {
+                mutex.Dispose();
+                throw new HelperFailure("busy", "Another trace collection of this run folder is in progress.");
+            }
+            admission = mutex;
         }
 
         static void Execute()
@@ -205,6 +253,8 @@ namespace LbaTraceCollect
             // The TypeScript path check cannot see aliases such as 8.3 short names; held identities can.
             if (runChain.Contains(inboxChain[inboxChain.Count - 1]) || inboxChain.Contains(runChain[runChain.Count - 1]))
                 throw new HelperFailure("unsafe-path", "The run folder and the trace inbox must be separate folders.");
+            // Before any listing: the leftover limit Node applies to the run listing is then a bound for the whole run.
+            Admit();
             destinationName = SafeName(Text(open, "destination"));
 
             Dictionary<string, object> opened = new Dictionary<string, object>();

@@ -18,7 +18,12 @@ export const TRACE_COLLECTION_SCHEMA = 'lba-trace-collection@1';
 const GENERATION = /^[0-9a-f]{32}$/;
 // Names this collector creates in a run folder. An earlier attempt's are leftovers: reported, never opened or deleted.
 const OWNED = [/^\.lba-trace-staging-[0-9a-f]{32}$/, /^\.lba-trace-collection-[0-9a-f]{32}\.tmp$/];
-/** With this many leftovers, an attempt that would create staging or a receipt is refused, so copies cannot pile up. */
+/**
+ * With this many leftovers, an attempt that would create staging or a receipt is refused, so copies cannot pile up. The
+ * helper admits one collection attempt per run folder at a time in a Windows logon session before the run is listed,
+ * so this is a bound for the run (never more than this many of the collector's own entries at once), not only for one
+ * listing.
+ */
 export const TRACE_COLLECTION_LEFTOVER_LIMIT = 4;
 const stagingName = (generation: string) => `.lba-trace-staging-${generation}`;
 const receiptTempName = (generation: string) => `.lba-trace-collection-${generation}.tmp`;
@@ -42,11 +47,14 @@ export interface TraceCollectionReceipt {
 }
 
 /**
- * `leftovers`: present only when non-empty. The names (never paths) of staging folders and temporary receipts that
- * earlier, interrupted attempts left in the run folder. Nothing proves that the collector still owns them, so they are
- * never opened, emptied or deleted; each attempt uses a fresh generation, so its own names never collide with them.
- * They lie beside `NITraces`, never in it, so they take no part in `already-collected` or any membership check. The
- * operator may remove them once no collection is running.
+ * `leftovers`: present exactly when Node received a valid `opened` reply, the helper's listing of the run folder, and
+ * then possibly empty. The names (never paths) of staging folders and temporary receipts that earlier, interrupted
+ * attempts left in the run folder; every exact match is listed, never truncated. Nothing proves that the collector still
+ * owns them, so they are never opened, emptied or deleted; each attempt uses a fresh generation, so its own names never
+ * collide with them. They lie beside `NITraces`, never in it, so they take no part in `already-collected` or any
+ * membership check. The operator may remove them once no collection is running. Omitted when the attempt ended before
+ * a valid `opened` (for example a refusal while the folders, the destination or the receipt were inspected, a run
+ * folder already being collected, or a helper that could not start): omission is not proof that the run folder is clear.
  */
 export type TraceCollectionResult =
   | { status: 'collected' | 'already-collected'; receipt: TraceCollectionReceipt; leftovers?: string[] }
@@ -124,6 +132,8 @@ const MESSAGES: Record<TraceCollectionRefusal, string> = {
   'unsupported-platform': 'Trace collection from the capture account inbox is available on Windows only.',
 };
 const HELPER_CODES = new Set<string>(['busy', 'missing', 'changed', 'conflict', 'unsafe-path', 'invalid-name', 'io-error']);
+/** `busy` before `opened`: the helper's admission found another attempt on the same run folder (see `Admit`). */
+const RUN_BUSY = 'Another trace collection of this run folder is in progress in this Windows logon session; nothing was listed, created or changed. Retry when it has finished.';
 
 class Refusal extends Error {
   constructor(readonly code: TraceCollectionRefusal, message?: string) {
@@ -274,6 +284,8 @@ class HelperSession {
 
   send(message: Json): void {
     if (this.failure) throw this.failure;
+    // An exited helper reads nothing: a buffered nonterminal reply drained after its exit is never answered.
+    if (this.exited) throw new ProtocolError('The trace collection helper exited before it finished.');
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
@@ -525,6 +537,8 @@ const within = (child: string, parent: string) => {
  * The caller must already hold the operator's "writers finished" acknowledgement; LBA Stop alone is never that signal
  * (NI I/O Trace and DETT write after Stop). A source still open, or one whose size or last-write time changes while it
  * is collected, is refused as busy (retryable); a late split part is refused as changed. Part sizes are never used.
+ * One attempt per run folder runs at a time in this Windows logon session: another attempt on the same folder (by any
+ * spelling) is refused as busy before it lists, creates or changes anything.
  */
 export async function collectTraces(request: TraceCollectionRequest): Promise<TraceCollectionResult> {
   const platform = request.platform ?? process.platform;
@@ -533,9 +547,10 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
   let session: HelperSession | undefined;
   let result: TraceCollectionResult | undefined;
   let unexpected: { error: unknown } | undefined;
-  const leftovers: string[] = [];
-  // Every result after the run folder was listed names the earlier attempts' leftovers it found there.
-  const noting = (outcome: TraceCollectionResult): TraceCollectionResult => (leftovers.length ? { ...outcome, leftovers: [...leftovers] } : outcome);
+  // Set once Node has a valid `opened`: from then on every result names the earlier attempts' leftovers (possibly none).
+  const inventory: { leftovers?: string[] } = {};
+  const noting = (outcome: TraceCollectionResult): TraceCollectionResult => (inventory.leftovers
+    ? { ...outcome, leftovers: [...inventory.leftovers] } : outcome);
   try {
     const inbox = localPath(request.inbox);
     const run = localPath(request.runFolder);
@@ -551,7 +566,7 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
     session = new HelperSession(child, request.timeoutMs ?? 10 * 60_000, graceMs);
     child.stdin.write(`${Buffer.from(TRACE_COLLECT_HELPER_SOURCE, 'utf8').toString('base64')}\n`);
     result = await transact(session, {
-      inbox, run, generation, startedUtc, now, onReady: request.onReady, beforePublish: request.beforePublish, leftovers,
+      inbox, run, generation, startedUtc, now, onReady: request.onReady, beforePublish: request.beforePublish, inventory,
     });
   } catch (error) {
     if (error instanceof Refusal) {
@@ -601,8 +616,8 @@ interface Transaction {
   now: () => Date;
   onReady?: TraceCollectionRequest['onReady'];
   beforePublish?: TraceCollectionRequest['beforePublish'];
-  /** Filled with the earlier attempts' leftovers found in the run folder. */
-  leftovers: string[];
+  /** Given the earlier attempts' leftovers once a valid `opened` listed the run folder; untouched before that. */
+  inventory: { leftovers?: string[] };
 }
 
 /** A re-enumerated inbox must plan to exactly the same plain members; anything else (a late part) is `changed`. */
@@ -627,10 +642,18 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
     op: 'open', inbox: tx.inbox, run: tx.run, destination: TRACE_COLLECTION_DESTINATION, receipt: TRACE_COLLECTION_RECEIPT,
     staging: stagingName(tx.generation), receiptTemp: receiptTempName(tx.generation), candidates: [...TRACE_INBOX_CANDIDATE_SUFFIXES],
   });
-  const state = opened(await session.expect('opened'));
+  let state: Opened;
+  try {
+    state = opened(await session.expect('opened'));
+  } catch (error) {
+    // Before `opened` the helper refuses as busy only when another attempt already holds this run folder's admission.
+    if (error instanceof Refusal && error.code === 'busy') throw new Refusal('busy', RUN_BUSY);
+    throw error;
+  }
   // Earlier attempts' staging and temporary receipts: nothing proves they are still the collector's, so they are only
   // reported (never opened, emptied or deleted) and this attempt creates its own under a fresh generation.
-  tx.leftovers.push(...state.run.map((entry) => entry.name).filter((name) => OWNED.some((pattern) => pattern.test(name))).sort());
+  const leftovers = state.run.map((entry) => entry.name).filter((name) => OWNED.some((pattern) => pattern.test(name))).sort();
+  tx.inventory.leftovers = leftovers;
   let plan: TraceInboxMember[];
   try {
     plan = planned(state.inbox.map((entry) => entry.name));
@@ -646,8 +669,8 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
       throw new Refusal('conflict', 'The run folder already holds this attempt\'s staging or temporary receipt name; it was left untouched.');
     }
     // Only a matching-receipt check creates nothing; any other attempt could leave one more copy if it is interrupted.
-    if (tx.leftovers.length >= TRACE_COLLECTION_LEFTOVER_LIMIT && !(state.destination && state.receipt !== null)) {
-      throw new Refusal('conflict', `The run folder holds ${tx.leftovers.length} staging folders or temporary receipts left by interrupted collections; they were left untouched. Check and remove them, then retry.`);
+    if (leftovers.length >= TRACE_COLLECTION_LEFTOVER_LIMIT && !(state.destination && state.receipt !== null)) {
+      throw new Refusal('conflict', `The run folder holds ${leftovers.length} staging folders or temporary receipts left by interrupted collections; they were left untouched. Check and remove them, then retry.`);
     }
   } catch (error) {
     await session.abort();

@@ -27,6 +27,9 @@ stops. DETT wrote 57–76 s after Stop across three runs. Therefore:
   post-acknowledgement API and nothing calls it on Stop.
 - A source still locked or still changing is `busy` (retryable), never copied
   half-written (see Path safety).
+- One collection attempt per run folder runs at a time in a Windows logon
+  session; another attempt on the same folder is `busy` (retryable) before it
+  lists, creates or changes anything (see Run admission).
 - A late numbered part between planning and publication is caught by the
   re-plan at `recheck` and refused as `changed`; no family with a gap is
   published, and a retry collects the complete family.
@@ -71,9 +74,12 @@ staging and temporary-receipt names, and the planner's candidate suffixes
 `TRACE_INBOX_CANDIDATE_SUFFIXES`), arrive in the `open` message.
 
 1. `hello` → Node sends `open` (inbox, run folder, names, candidate suffixes).
-2. Helper opens both chains, enumerates the inbox and run folder through the
-   held handles, describes an existing destination (entries, lengths, SHA-256)
-   and reads an existing receipt → `opened`.
+2. Helper opens both chains and, before anything is listed, takes the run
+   folder's admission (see Run admission): if another attempt holds it, the
+   result is `busy`, with nothing listed, created or changed. It then
+   enumerates the inbox and run folder through the held handles, describes an
+   existing destination (entries, lengths, SHA-256) and reads an existing
+   receipt → `opened`.
 3. Node plans (planner refusals map to `missing`/`gap`/`competing-set`/
    `invalid-name`); planned members that are folders or reparse points are
    `unsafe-path`. Node lists the run folder's earlier-attempt leftovers
@@ -167,8 +173,9 @@ staging and temporary-receipt names, and the planner's candidate suffixes
    `already-collected`; a retry does not prove that a transient entry,
    created and removed again, never existed. A
    member already open in another program is treated the same way, as
-   `conflict` rather than `busy`: `busy` means an *inbox source* is still
-   being written and the retry simply waits, whereas here a program has
+   `conflict` rather than `busy`: `busy` means that something the retry can
+   simply wait for is still in progress (an *inbox source* still being
+   written, or another attempt on the same run folder), whereas here a program has
    reached into the published copy, which is no longer owned staging that
    the collector may discard (the withdrawal rename would fail under the open
    file, and discarding would delete a file another program holds). The
@@ -204,9 +211,12 @@ exit). `onReady` receives its own copy of the staged manifest; Node serializes,
 compares and returns only its private, frozen copy, so a callback that changes
 its argument, at once or later through a retained reference, changes nothing
 that is published, sealed or returned. Once the helper is known to have
-exited, Node sends it nothing more and waits for no reply from it (in
-particular no acknowledgement of `abort`); it only drains the output the
-helper already wrote, for at most the 5 s grace period. A terminal message
+exited, Node sends it nothing more and waits for no reply from it: every
+send checks for a known exit, not only `abort`, so a nonterminal reply the
+helper wrote before it exited and Node reads afterwards (for example a
+buffered `opened`) is never answered (no `plan` is written; the result is
+`io-error`), and no acknowledgement of `abort` is awaited. Node only drains
+the output the helper already wrote, for at most the 5 s grace period. A terminal message
 written before the exit still counts, and a pipe that stays open after the
 exit cannot hold the result until the deadline. Success also requires that the helper's
 output ends cleanly: after the helper exits, its stdout must close with nothing
@@ -257,6 +267,44 @@ Node seals only the bytes the helper holds.
   growing or touched, e.g. through an attribute write the read-only share
   does not block) is `busy` and retryable, never a copied half-written part.
 
+### Run admission
+
+One collection attempt per run folder runs at a time. After both chains are
+open and before the inbox or the run folder is listed, the helper creates or
+opens the named mutex `Local\LbaTraceCollect.Run.<volume serial>.<file id>`
+with `System.Threading.Mutex` (no extra P/Invoke). The key is the run folder's
+identity, read with `FileIdInfo` from the handle the helper already holds,
+never its path, so another case, an 8.3 short name or any other spelling of
+the same folder gives the same key, and different run folders never share
+one. The helper tries the mutex once, without waiting (`WaitOne(0)`):
+
+- Held by another attempt: the result is `busy` ("another trace collection of
+  this run folder is in progress in this Windows logon session"), before any
+  listing, creation or change in the run folder, and without `leftovers`
+  (nothing was listed). `busy` is retryable: the retry is admitted once that
+  attempt has finished. Before `opened` this is the only `busy` the helper
+  reports, so Node names the run folder rather than DETT or NI I/O Trace.
+- Abandoned (`AbandonedMutexException`: the previous holder died without
+  releasing it, while another process still had the mutex open): that
+  holder cannot still be collecting, so the attempt is admitted. When no
+  other process has it open, a dead holder's mutex simply no longer exists.
+- Any other failure to open or wait on the mutex is `io-error`.
+
+The helper holds the mutex until it has written its terminal reply and
+released every other handle, and releases it on every path (in a `finally`);
+Windows releases a killed helper's. Node returns only after the helper has
+exited, so a caller's sequential retry is never refused by the attempt it
+follows. Because one attempt at a time lists and creates in a run folder, the
+leftover limit (see Existing destinations and interruptions) is a bound for
+the run, not only for one listing.
+
+The scope is one Windows logon session: `Local\` is the session's namespace,
+so attempts in other logon sessions (another signed-in user, a service, a
+second remote session) do not see the mutex and are out of scope, as are
+non-Windows platforms (which never collect). A process in the same session
+that opens and holds the mutex name can make attempts on that run folder
+`busy`, or `io-error` if it denies access; it cannot make one succeed.
+
 ### Staging, publication and receipt
 
 - Staging is `<run>\.lba-trace-staging-<generation>` (32 hex digits from a
@@ -301,7 +349,7 @@ Node seals only the bytes the helper holds.
   member that another program holds open incompatibly when the destination is
   described or re-hashed (a sharing violation) is `conflict`, left untouched,
   exactly as on first publication; any other read failure stays `io-error`
-  (`busy` is kept for inbox sources). After hashing,
+  (`busy` is kept for inbox sources and run admission). After hashing,
   the helper re-hashes the destination, re-checks every source snapshot (a
   source touched after its own hash is `busy`, never a verified no-op) and
   re-enumerates the inbox through the held handles (`hashed`); Node re-plans
@@ -330,12 +378,17 @@ Node seals only the bytes the helper holds.
   the receipt is `trace-collection.json`, so they take no part in
   `already-collected`, recovery or any membership check. Accumulation is
   bounded: an interrupted attempt leaves at most one staging folder or one
-  temporary receipt, and while 4 or more leftovers
-  (`TRACE_COLLECTION_LEFTOVER_LIMIT`) are present, an attempt that could
-  create another (a first collection, or receipt recovery) is refused as
-  `conflict` before anything is created. Checking an existing destination
-  against its matching receipt creates nothing and still answers
-  `already-collected` (with `leftovers`).
+  temporary receipt (it never holds both at once), and while 4 or more
+  leftovers (`TRACE_COLLECTION_LEFTOVER_LIMIT`) are present, an attempt that
+  could create another (a first collection, or receipt recovery) is refused
+  as `conflict` before anything is created. Run admission makes this a bound
+  for the run rather than for one listing: no other attempt in the logon
+  session can list or create in the run folder between this attempt's listing
+  and its creation, so with 3 leftovers the one admitted attempt brings the
+  run to at most 4 of the collector's entries, and the next is refused.
+  `leftovers` still names every exact match; it is never truncated. Checking
+  an existing destination against its matching receipt creates nothing and
+  still answers `already-collected` (with `leftovers`).
   A crash between publication and receipt leaves `NITraces` without a
   receipt; the retry verifies it against the inbox and writes the receipt
   with `recovered: true` (`already-collected`). Before any receipt the helper
@@ -360,9 +413,16 @@ helper process was created and could not be confirmed to have exited (the
 caller must not retry until it has; after an unexpected exception that
 exception is the `cause`), `'not-started'` when the helper process could not be
 created, so nothing was opened or changed.
-Any result returned after the run folder was listed carries `leftovers` when
-earlier attempts left staging folders or temporary receipts there (names
-only, sorted; omitted when there are none). The `#224` UI can show them as
+`busy` covers an inbox source that is still open or changing and another
+attempt holding the run folder's admission; both are retryable.
+A result carries `leftovers` exactly when Node received a valid `opened` (the
+helper's listing of the run folder): the names of every staging folder and
+temporary receipt earlier attempts left there, sorted, never truncated, and
+`[]` when there are none. A result that ended before Node received a valid
+`opened` — a refusal while the folders, the destination or the receipt were
+inspected, a `busy` admission, a helper that could not start, a refused path
+or another platform — omits the property, and that omission is not proof that
+the run folder holds no leftovers. The `#224` UI can show them as
 "left by an interrupted collection; check and remove".
 The inbox and run folder are explicit parameters; the module never derives
 `%USERPROFILE%`.
@@ -383,6 +443,11 @@ The inbox and run folder are explicit parameters; the module never derives
   must be checked there before the runner is enabled. A blocked compile is an
   `io-error`, never a partial success.
 - The helper starts in about a second (PowerShell plus compile) per transaction.
+- Run admission is scoped to one Windows logon session (`Local\`). A second
+  attempt on the same run folder from another logon session (another user, a
+  service, another remote session) is not serialized with it; the leftover
+  bound and the one-attempt-per-run guarantee do not cover it. The next slice
+  runs collection from the operator's own session.
 - Published members are held read-shared only from their verification until
   the receipt is committed: within that window the committed receipt's
   digests are the bytes of those names in `NITraces` (a writer, rename or
@@ -452,7 +517,11 @@ awaited, and no `abort` sent once it has exited), its last `published` still
 drained into `collected`, no timer left running after the result when the
 helper exits during either shutdown wait (on stdin close or only when killed),
 a withdrawal `conflict` taking precedence over an
-inconsistent `verified` reply, Linux
+inconsistent `verified` reply, a nonterminal `opened` delivered after the
+helper's `exit` event and before its stdout ends (nothing, in particular no
+`plan`, is written after the exit; `io-error`), `leftovers` present exactly
+after a valid `opened` (`[]` when there are none; omitted on a refusal before
+it), a `busy` before `opened` reported as the run folder's admission, Linux
 and unsafe paths without spawning. Windows-only cases run the real helper on
 synthetic temp trees: the native any-name layout, unsplit XML, a 3+1-part
 case-mixed family with NI-like sizes (200 × 1024 B, overshoots of 7 and 611 B)
@@ -503,5 +572,15 @@ through an 8.3 short alias inside the inbox (`unsafe-path`, skipped when short
 names are disabled), junctions as the inbox, an ancestor, a candidate
 and the destination, a killed helper then retry (its staging kept and
 reported), and a published folder without receipt then retry (its temporary
-receipt kept and reported) — with exact names, SHA-256 and an unchanged inbox.
+receipt kept and reported), two overlapping attempts on one run folder holding
+three leftovers (the second, started while the first holds admission and
+before the first has created anything, is `busy` with the run folder
+unchanged and no `leftovers`; the first collects; never more than 4 of the
+collector's entries in the run), the same run folder through another case and
+its 8.3 short name while an attempt holds it (`busy`; the 8.3 spelling when
+short names exist) and a different run folder at the same time (`collected`),
+an attempt killed holding admission while another process keeps the mutex
+open (abandoned: the retry is admitted and collects), and `leftovers` omitted
+when the receipt is refused before `opened` but `[]` after a clean
+collection — with exact names, SHA-256 and an unchanged inbox.
 No real profile inbox or run is touched. Native VMware acceptance remains open.

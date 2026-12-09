@@ -289,7 +289,7 @@ test('host-free: existing destinations are verified no-ops or conflicts, and ear
   assert.equal(kept.status, 'collected');
   assert.deepEqual(kept.leftovers, owned, 'reported by name, sorted');
   assert.deepEqual(Object.keys(leftovers.sent[1]).sort(), ['members', 'mode', 'op'], 'the helper is never told to discard anything');
-  assert.equal((await fake(scripted())).leftovers, undefined, 'present only when there are leftovers');
+  assert.deepEqual((await fake(scripted())).leftovers, [], 'the run was listed and held none: present and empty');
   // This attempt's own names are never reused: an injected generation that a leftover (in any case) already uses.
   const taken = scripted({ open: (_m, out) => out.emit(opened({ run: [entry(`.LBA-TRACE-STAGING-${GEN.toUpperCase()}`, { directory: true })] })) });
   const collision = await fake(taken);
@@ -562,6 +562,45 @@ test('host-free: once the helper has exited, no abort reply is awaited from it, 
   assert.equal((await fake(finishing, { exitGraceMs: 1000 })).status, 'collected');
 });
 
+test('host-free: a buffered reply read after the helper exited is never answered: nothing is written to an exited helper', async () => {
+  // Node reports 'exit' apart from stdout closing: here a nonterminal `opened` is delivered after the exit, before EOF.
+  let atExit;
+  const helper = exitsWithOutputOpen({
+    open: (_message, out) => {
+      atExit = helper.sent.length;
+      helper.process.emit('exit', 0);
+      setImmediate(() => out.emit(opened()));
+    },
+  });
+  const result = await settledWithin(fake(helper, { exitGraceMs: 1000 }), 3000);
+  assert.notEqual(result, 'still pending');
+  assert.equal(result.status, 'io-error', 'never success');
+  assert.match(result.message, /exited before it finished/);
+  assert.deepEqual(helper.sent.slice(atExit).map((message) => message.op), [], 'no plan (or anything else) after the exit');
+});
+
+test('host-free: leftovers are present exactly when a valid opened was received; a busy before it is the run folder\'s admission', async () => {
+  // A refusal before `opened` (here the receipt inspection): the run listing never reached Node.
+  const early = scripted({ open: (_m, out) => out.emit({ event: 'error', code: 'conflict', message: 'The run\'s collection receipt is not valid UTF-8.' }) });
+  const refusedEarly = await fake(early);
+  assert.equal(refusedEarly.status, 'conflict');
+  assert.equal('leftovers' in refusedEarly, false, 'omitted, which is not proof that the run folder is clear');
+  // Listed, with no leftovers: present and empty, so the two cases stay distinguishable.
+  const inboxBusy = scripted({ plan: (_m, out) => out.emit({ event: 'error', code: 'busy', message: 'A trace is still open in another program.' }) });
+  const refusedLater = await fake(inboxBusy);
+  assert.equal(refusedLater.status, 'busy');
+  assert.deepEqual(refusedLater.leftovers, []);
+  assert.match(refusedLater.message, /DETT or NI I\/O Trace/, 'an inbox source keeps its own advice');
+  // The helper is busy before `opened` only when another attempt holds the run folder's admission.
+  const admission = scripted({ open: (_m, out) => out.emit({ event: 'error', code: 'busy', message: 'Another trace collection of this run folder is in progress.' }) });
+  const held = await fake(admission);
+  assert.equal(held.status, 'busy');
+  assert.match(held.message, /^Another trace collection of this run folder is in progress in this Windows logon session; nothing was listed, created or changed\./);
+  assert.doesNotMatch(held.message, /DETT/);
+  assert.equal('leftovers' in held, false);
+  assert.deepEqual(admission.sent.map((message) => message.op), ['open']);
+});
+
 test('host-free: no timer outlives the result when the helper exits during either shutdown wait', async () => {
   // A fresh Node process, so its active resources are the collector's alone: the result is checked for live timers at
   // once, and the process must then end by itself. Each helper refuses the open; the first exits when its stdin
@@ -683,6 +722,51 @@ const collect = (fixture, extra = {}) => collectTraces({ inbox: fixture.inbox, r
 const listing = (folder) => readdirSync(folder).sort();
 const inboxDigest = (fixture) => Object.fromEntries(listing(fixture.inbox).map((name) => [name, sha(readFileSync(join(fixture.inbox, name)))]));
 const ran = [];
+/** The 8.3 spelling of a folder, or '' when the volume has no short names for it. */
+function shortPath(folder) {
+  const short = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:LBA_SHORT_PROBE).ShortPath'],
+  { encoding: 'utf8', env: { ...process.env, LBA_SHORT_PROBE: folder } }).trim();
+  return short && short.toLowerCase() !== folder.toLowerCase() ? short : '';
+}
+// The names this collector creates in a run folder (staging and temporary receipts), whoever's attempt they are.
+const OWNED_NAME = /^\.lba-trace-(?:staging-[0-9a-f]{32}|collection-[0-9a-f]{32}\.tmp)$/;
+const ownedEntries = (run) => listing(run).filter((name) => OWNED_NAME.test(name));
+
+/** A collection paused in `onReady` (admitted, staged, holding its sources) until `release()`. */
+async function pausedCollection(fixture, extra = {}) {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let pause;
+  const paused = new Promise((resolve) => { pause = resolve; });
+  const result = collect(fixture, { ...extra, onReady: async (members) => { await extra.onReady?.(members); pause(); await gate; } });
+  await Promise.race([paused, result.then((ended) => { throw new Error(`the paused attempt ended first: ${ended.status} ${ended.message ?? ''}`); })]);
+  return { result, release };
+}
+
+/** Holds the first protocol line matching `pattern` back from the real helper until `release()`. */
+function holdOp(pattern) {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let reach;
+  const reached = new Promise((resolve) => { reach = resolve; });
+  let held = false;
+  const spawn = (command, args) => {
+    const child = spawnTraceCollector(command, args);
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = (chunk, ...writeArgs) => {
+      if (!held && typeof chunk === 'string' && pattern.test(chunk)) {
+        held = true;
+        reach();
+        gate.then(() => write(chunk, ...writeArgs));
+        return true;
+      }
+      return write(chunk, ...writeArgs);
+    };
+    return child;
+  };
+  return { spawn, reached, release };
+}
 
 function multipart(base = 'Session 7') {
   // NI's "200 KB" limit is 200 × 1024 B and parts overshoot to the next record boundary (up to ~0.6 KB); sizes never matter.
@@ -1084,10 +1168,8 @@ test('windows: a source touched during the final recovery destination hash is bu
 test('windows: a run folder reached through an 8.3 alias of the inbox is unsafe-path', native, async (t) => {
   const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
   try {
-    const short = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      '(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:LBA_SHORT_PROBE).ShortPath'],
-      { encoding: 'utf8', env: { ...process.env, LBA_SHORT_PROBE: fixture.root } }).trim();
-    if (!short || short.toLowerCase() === fixture.root.toLowerCase()) {
+    const short = shortPath(fixture.root);
+    if (!short) {
       t.skip('8.3 short names are disabled on this volume');
       return;
     }
@@ -1155,7 +1237,8 @@ test('windows: an interrupted transaction is recovered by verification on retry'
     assert.equal(leftover.length, 1);
     assert.match(leftover[0], /^\.lba-trace-staging-[0-9a-f]{32}$/);
     const staged = Object.fromEntries(listing(join(fixture.run, leftover[0])).map((name) => [name, sha(readFileSync(join(fixture.run, leftover[0], name)))]));
-    // The killed attempt's identities died with it: its staging is a leftover the retry reports and never deletes.
+    // The killed attempt's identities died with it: its staging is a leftover the retry reports and never deletes. Its
+    // run admission ended with its process, so the retry is admitted, not busy.
     const retry = await collect(fixture);
     assert.equal(retry.status, 'collected', retry.message);
     assert.deepEqual(retry.leftovers, leftover);
@@ -1862,6 +1945,191 @@ test('windows: a late name the planner rejects is changed after the recheck, wha
   }
   assert.deepEqual(outcomes, { 'Capture.000001.xml.': 'changed', 'desktop.ini ': 'changed' });
   ran.push('late trailing-dot part name', 'late trailing-space name');
+});
+
+test('windows: one attempt per run folder: an overlapping attempt is busy before it lists or creates anything, so the leftover limit holds', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  const seeded = ['a', 'b', 'c'].map((digit) => `.lba-trace-staging-${digit.repeat(32)}`);
+  for (const name of seeded) mkdirSync(join(fixture.run, name));
+  let peak = 0;
+  const count = () => { peak = Math.max(peak, ownedEntries(fixture.run).length); };
+  const hold = holdOp(/"op":"plan"/);
+  try {
+    // The first attempt has been admitted and has listed the run (three leftovers, under the limit); its plan is held
+    // back, so it has created nothing yet.
+    const first = collect(fixture, { spawn: hold.spawn, onReady: count });
+    await Promise.race([hold.reached, first.then((ended) => { throw new Error(`the first attempt ended before its plan: ${ended.status}`); })]);
+    const beforeSecond = listing(fixture.run);
+    let afterSecond;
+    // The second starts while the first holds the run. If it is admitted it stages too, and only then lets the first go on.
+    const second = collect(fixture, { onReady: async () => { count(); hold.release(); await first; } }).then((result) => {
+      afterSecond = listing(fixture.run);
+      hold.release();
+      return result;
+    });
+    const [a, b] = await Promise.all([first, second]);
+    assert.deepEqual({ first: a.status, second: b.status, peak }, { first: 'collected', second: 'busy', peak: TRACE_COLLECTION_LEFTOVER_LIMIT },
+      'never more of the collector\'s entries in the run than the limit');
+    assert.match(b.message, /in progress in this Windows logon session/);
+    assert.equal('leftovers' in b, false, 'the refused attempt never listed the run');
+    assert.deepEqual(afterSecond, beforeSecond, 'the refused attempt changed nothing in the run folder');
+    assert.deepEqual(a.leftovers, seeded, 'the inventory is the full exact-match list');
+    assert.deepEqual(listing(fixture.run), [...seeded, 'NITraces', 'trace-collection.json'].sort());
+  } finally {
+    hold.release();
+    fixture.cleanup();
+  }
+  ran.push('overlapping attempt on the same run');
+});
+
+test('windows: run admission is keyed by the folder\'s identity: another case or 8.3 spelling is busy, another run folder is not', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  const other = join(fixture.root, 'run-00000000-0000-4000-8000-000000000002');
+  mkdirSync(other);
+  let paused;
+  try {
+    const aliases = { 'other case': fixture.run.toUpperCase() };
+    const short = shortPath(fixture.run);
+    if (short) aliases['8.3 name'] = short;
+    paused = await pausedCollection(fixture);
+    const outcomes = {};
+    for (const [label, runFolder] of Object.entries(aliases)) {
+      const result = await collectTraces({ inbox: fixture.inbox, runFolder, timeoutMs: 120_000 });
+      outcomes[label] = result.status;
+    }
+    const published = listing(fixture.run).filter((name) => !OWNED_NAME.test(name));
+    // The same inbox into a different run folder is a separate admission.
+    outcomes['other run'] = (await collectTraces({ inbox: fixture.inbox, runFolder: other, timeoutMs: 120_000 })).status;
+    paused.release();
+    outcomes.first = (await paused.result).status;
+    assert.deepEqual(outcomes, { ...Object.fromEntries(Object.keys(aliases).map((label) => [label, 'busy'])), 'other run': 'collected', first: 'collected' });
+    assert.deepEqual(published, [], 'no alias published anything while the first attempt held the run');
+    assert.deepEqual(listing(fixture.run), ['NITraces', 'trace-collection.json']);
+    assert.deepEqual(listing(other), ['NITraces', 'trace-collection.json']);
+    console.log(`# run admission aliases: ${Object.keys(aliases).join(', ')}`);
+  } finally {
+    paused?.release();
+    fixture.cleanup();
+  }
+  ran.push('run admission by case alias', 'run admission by 8.3 alias (when short names exist)', 'separate run folders admitted');
+});
+
+// A second process that opens (and never keeps) the named mutex a collection attempt holds for a run folder, so that
+// mutex object outlives a killed holder and is abandoned rather than destroyed. Its key is derived here independently of
+// the helper; `held()` (true only while another process owns it) shows that it is the attempt's own.
+const ADMISSION_PROBE = String.raw`$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class LbaAdmissionProbe
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct FILE_ID_INFO { public ulong VolumeSerialNumber; public ulong FileIdLow; public ulong FileIdHigh; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FILE_ID_INFO info, uint size);
+    public static string Key(string path)
+    {
+        using (SafeFileHandle handle = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero))
+        {
+            if (handle.IsInvalid) throw new Win32Exception();
+            FILE_ID_INFO info;
+            if (!GetFileInformationByHandleEx(handle, 18, out info, (uint)Marshal.SizeOf(typeof(FILE_ID_INFO)))) throw new Win32Exception();
+            return info.VolumeSerialNumber.ToString("x16") + "." + info.FileIdHigh.ToString("x16") + info.FileIdLow.ToString("x16");
+        }
+    }
+}
+'@
+$mutex = New-Object System.Threading.Mutex($false, ('Local\LbaTraceCollect.Run.' + [LbaAdmissionProbe]::Key($env:LBA_ADMISSION_RUN)))
+[Console]::Out.WriteLine('open')
+[Console]::Out.Flush()
+while ($null -ne [Console]::In.ReadLine()) {
+    $owned = $false
+    try { $owned = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned = $true }
+    if ($owned) { $mutex.ReleaseMutex(); [Console]::Out.WriteLine('free') } else { [Console]::Out.WriteLine('held') }
+    [Console]::Out.Flush()
+}
+$mutex.Dispose()
+`;
+
+function admissionProbe(run) {
+  const child = spawnProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ADMISSION_PROBE, 'utf16le').toString('base64')],
+    { env: { ...process.env, LBA_ADMISSION_RUN: run }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    const { value, done } = await replies.next();
+    if (done) throw new Error('the admission probe ended');
+    return value;
+  };
+  return {
+    opened: next(),
+    held: async () => {
+      child.stdin.write('probe\n');
+      return (await next()) === 'held';
+    },
+    close: async () => {
+      child.stdin.end();
+      await exited;
+    },
+  };
+}
+
+test('windows: an attempt that dies holding run admission does not block the run: the abandoned admission is taken over', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  const probe = admissionProbe(fixture.run);
+  try {
+    assert.equal(await probe.opened, 'open');
+    let helper;
+    let ownedByAttempt;
+    const killed = await collect(fixture, {
+      spawn: (command, args) => (helper = spawnTraceCollector(command, args)),
+      onReady: async () => {
+        ownedByAttempt = await probe.held();
+        const exited = new Promise((resolve) => helper.once('exit', resolve));
+        helper.kill();
+        await exited;
+      },
+    });
+    assert.equal(ownedByAttempt, true, 'the probe has the running attempt\'s own admission mutex open');
+    assert.equal(killed.status, 'io-error');
+    // The probe's handle kept the mutex object alive, so the killed owner abandoned it.
+    const retry = await collect(fixture);
+    assert.equal(retry.status, 'collected', retry.message);
+    assert.equal(retry.leftovers.length, 1, 'the killed attempt\'s staging is reported, never deleted');
+    assert.deepEqual(listing(join(fixture.run, 'NITraces')), Object.keys(inbox).sort());
+  } finally {
+    await probe.close();
+    fixture.cleanup();
+  }
+  ran.push('abandoned run admission');
+});
+
+test('windows: leftovers are reported only after a valid opened: absent on an earlier refusal, empty when there are none', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  try {
+    const clean = await expectCollected(fixture, inbox);
+    assert.deepEqual(clean.leftovers, [], 'listed, and none found');
+    const leftover = `.lba-trace-staging-${'d'.repeat(32)}`;
+    mkdirSync(join(fixture.run, leftover));
+    const receiptPath = join(fixture.run, 'trace-collection.json');
+    // Refused while the receipt is inspected, before the helper sends `opened`: the run listing never reaches Node.
+    writeFileSync(receiptPath, Buffer.concat([Buffer.from('{"note":"'), Buffer.from([0xff]), Buffer.from('"}\n')]));
+    const refused = await collect(fixture);
+    assert.equal(refused.status, 'conflict', refused.message);
+    assert.equal('leftovers' in refused, false, 'omitted: not proof that the run folder is clear');
+    assert.deepEqual(listing(fixture.run), [leftover, 'NITraces', 'trace-collection.json'].sort());
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('leftovers omitted before opened');
 });
 
 test('windows integration cases run', native, () => {
