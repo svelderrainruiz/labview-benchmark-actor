@@ -41,7 +41,7 @@ and `src/extension.ts` wires it into the Windows capture commands.
 
 ### Arm at Start
 
-- The reservation is `lba-trace-inbox-reservation@3` in
+- The reservation is `lba-trace-inbox-reservation@4` in
   `<globalStorage>/trace-inbox/reservation.json`. Every window of this VS Code
   installation and profile shares it. It holds:
   - the run ID, the run folder and the inbox;
@@ -51,17 +51,20 @@ and `src/extension.ts` wires it into the Windows capture commands.
     random token of that host (`ownerToken`);
   - `armed` or `pending`;
   - the attempt count, and the last remedy;
-  - with an unconfirmed helper exit, that helper's PID.
+  - while a collection helper may run, its identity: its PID (`helperPid`)
+    and its Windows creation time (`helperStartedUtc`, in the same form, or
+    `null`). Both fields are present or both are absent.
 - A reservation that cannot be parsed is never taken over or released: Start
   in inbox mode stays refused with *The trace inbox reservation could not be
   read*, and only removing the file clears it. This includes:
-  - an `@1` or `@2` reservation from a pre-release test build, which has no
-    token;
-  - an `ownerStartedUtc` that is neither `null` nor the writer's exact form.
-    The reader requires an exact round trip, so `"1"`, an offset, a time
-    without milliseconds or 30 February is refused rather than normalised and
-    never reaches the creation-time comparison. `armedUtc` and `updatedUtc`
-    decide nothing, so only their type is checked.
+  - an `@1`, `@2` or `@3` reservation from a pre-release test build;
+  - an `ownerStartedUtc` or `helperStartedUtc` that is neither `null` nor the
+    writer's exact form. The reader requires an exact round trip, so `"1"`, an
+    offset, a time without milliseconds or 30 February is refused rather than
+    normalised and never reaches the creation-time comparison. `armedUtc` and
+    `updatedUtc` decide nothing, so only their type is checked;
+  - a `helperPid` that is not a positive integer, or only one of the two
+    helper fields.
 - The reservation file is created exclusively: a hard link to a complete
   temporary file, so an existing file means the inbox is held. The reservation
   is then replaced by a single-link copy, and only after that is the claim name
@@ -131,8 +134,23 @@ and `src/extension.ts` wires it into the Windows capture commands.
 - Any refusal leaves the run `pending`, with the collector's specific remedy
   as the message and any `leftovers` named. A busy or late writer is one such
   refusal. Nothing is partly published (ADR-0103).
-- After an `io-error` with `cleanup: 'unconfirmed'`, the helper's PID is kept.
-  Retry is refused while that process lives.
+- The collection helper is recorded on the reservation as soon as it is
+  created, before the collector sends it any work: its PID, and its creation
+  time from the same Windows query as the owner's. A window that takes the run
+  over after this host ends therefore still knows it. A helper that cannot be
+  recorded is stopped at once, and the run stays pending with *LBA could not
+  record the trace collection helper…*. The record is cleared when the
+  collector returns, because every result except an `io-error` with
+  `cleanup: 'unconfirmed'` comes after the helper exited; that one keeps it.
+- While a recorded helper may still run, a retry is refused, in any window:
+  - a helper whose PID no process has, or whose PID names a process created at
+    another time (more than 1 s apart), has gone;
+  - a helper created at the recorded time is live: *has not exited yet*;
+  - a helper whose creation time could not be read, then or now, while its PID
+    exists, is unknown and treated as live: *could not be verified to have
+    exited*.
+- A run whose record is already `copied` or `abandoned` is never collected
+  again (see *Terminal records* below).
 - A window that does not own the run's pending reservation never collects.
   This is the `lost` outcome: it may only abandon. Losing a reservation never
   authorizes a collection into the run, so a later run's traces cannot be
@@ -145,7 +163,26 @@ and `src/extension.ts` wires it into the Windows capture commands.
   is released when this window or a window that has gone owns it. While a
   live or unverified window holds the run's reservation, abandon is refused
   and writes nothing.
-- Abandon is refused while a collection runs, and after `copied`.
+- Abandon is refused while a collection runs, after `copied`, and while the
+  run's recorded helper is live or unknown, with the retry's wording: the
+  inbox is not released under a helper that may still read it.
+
+### Terminal records
+
+- Collection and abandon write the run-local `copied` or `abandoned` record
+  first and release the reservation second. If the host ends between them, or
+  the reservation cannot be deleted, a `pending` reservation remains for a run
+  that is already terminal.
+- Under the lock, `resume` and a collection first read the run's record. When
+  it names the same run and is `copied` or `abandoned`, the reservation is
+  released and the record is kept as it is: the run is not offered or
+  collected again, so a retry never turns `copied` into `pending` or
+  `abandoned` into `copied`, and the abandon reason is kept. A `copied` run
+  then gets its one check of the run copy, which the interrupted collection
+  had not queued yet (it follows the release). Retry collection reports
+  *already copied* or *already abandoned* and closes the guide.
+- This applies to this window's reservation and to one whose window has gone.
+  A live or unverified owner's reservation is left to that window.
 
 ### Ownership, reload and windows
 
@@ -185,9 +222,10 @@ and `src/extension.ts` wires it into the Windows capture commands.
   exists.
 - When the owner has gone, `resume` takes the run over (a reload starts a new
   host, so this is the usual case):
-  - a pending run stays pending;
+  - a pending run stays pending, and keeps its recorded helper;
   - an armed run whose host died had no Stop, so it becomes pending when its
-    run folder exists, and is released when the folder was never created.
+    run folder exists, and is released when the folder was never created;
+  - a run whose record is already terminal is settled instead.
 - A live or unknown owner's reservation is left alone: no takeover, no
   release, and no abandon. An unknown owner's refusal says that the window
   could not be verified, not that it is active. A second run cannot claim an
@@ -215,10 +253,12 @@ and `src/extension.ts` wires it into the Windows capture commands.
 ### Checker handoff after a crash
 
 - The durable handoff is the `copied` record. Its one check is queued within
-  the extension host.
-- If the host ends before that check runs, the check is not queued again. The
-  operator's *Check Traces for Capture*, or the recheck at Open in DIAdem,
-  runs it instead.
+  the extension host, after the reservation is released.
+- If the host ends before the release, the run is settled later, and that
+  check is queued then (see *Terminal records*). If it ends after the release
+  but before the check runs, the check is not queued again. The operator's
+  *Check Traces for Capture*, or the recheck at Open in DIAdem, runs it
+  instead.
 - So each collection has at most one automatic check. It is not exactly-once
   across a crash.
 
@@ -234,9 +274,13 @@ and `src/extension.ts` wires it into the Windows capture commands.
   fails closed: Start stays refused, saying the owner could not be verified,
   until the query succeeds or that PID's process ends. A run taken over
   stays in that state until its first collection records the new owner's
-  creation time. The transition lock and the collection helper are still
-  identified by PID alone, and activation can still query a foreign owner
-  synchronously (#228).
+  creation time. The collection helper has the same identity, so a reused
+  helper PID does not block the run; a helper whose creation time could not be
+  read blocks retry and abandon until its PID's process ends, even when that
+  PID was reused. The transition lock is still identified by PID alone, and
+  activation can still query a foreign owner synchronously (#228). A
+  collection queries the new helper's creation time synchronously, once,
+  bounded at 5 s.
 - The operator still has to know when the writers have finished. A paused
   writer can look idle, and `busy` only catches a writer that holds a file.
   The guide's stop order and the retry cover this.
@@ -283,7 +327,20 @@ inbox folders, and covers:
   refuses replacement, the first write after arm, a collection and the next
   arm succeeding with no claim name left; and a reservation that cannot be
   completed after its claim refusing Start and leaving nothing behind;
-- an unconfirmed helper exit blocking retry until that helper has gone;
+- an unconfirmed helper exit blocking retry and abandon until that helper has
+  gone (its PID free, or reused by a process created at another time), with
+  an unreadable helper creation time protected as unverified;
+- the helper recorded on the reservation before the collector gives it work
+  and cleared after a confirmed exit; a helper that cannot be recorded
+  stopped, with the run left pending; and helper fields read only in the @4
+  form;
+- a host that ends during a collection: another window takes the run over
+  with its helper and neither collects nor abandons while that helper is live;
+- a `copied` or `abandoned` record whose reservation was not released (the
+  delete fails): its own window's resume or retry, or another window once the
+  owner has gone, releases it without calling the collector, keeps the record
+  and its reason, and queues the one check of a copied run; a live owner's
+  reservation is left alone;
 - the pending, copied and abandoned gates, with an unreadable record failing
   closed;
 - the guide's exact stop order;

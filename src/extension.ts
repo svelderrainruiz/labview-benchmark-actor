@@ -2955,6 +2955,14 @@ function showPendingTraces(
           resolved();
           return;
         }
+        if (outcome.status === 'settled') {
+          const { state, reason } = outcome.record;
+          output.appendLine(state === 'copied'
+            ? `[Traces] run ${runId}: its traces were already copied into the run's NITraces; the trace inbox is released and that copy is checked`
+            : `[Traces] run ${runId}: its traces were already abandoned (${reason ?? 'no reason recorded'}); the trace inbox is released`);
+          resolved();
+          return;
+        }
         if (outcome.status === 'pending') {
           remedy = outcome.remedy;
           output.appendLine(`[Traces] run ${runId}: still pending. ${remedy}`);

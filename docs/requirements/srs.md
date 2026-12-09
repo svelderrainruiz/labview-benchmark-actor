@@ -4952,8 +4952,11 @@ progressively.
   advertised, in the reservation and a pathless run-local
   `trace-attachment.json`; a post-Stop guide stating the stop order exactly,
   whose **Traces saved** runs the collector once; any refusal stays `pending`
-  with its remedy and **Retry collection** (no retry while an unconfirmed
-  helper lives, and a window without the reservation never collects);
+  with its remedy and **Retry collection** (no retry or abandon while the
+  collection helper, recorded on the reservation with its PID and Windows
+  creation time as soon as it is created, may still run, and a window without
+  the reservation never collects; a run whose record is already `copied` or
+  `abandoned` is settled, never collected again);
   **Abandon traces** with a reason records incomplete evidence; `copied`
   releases the inbox and queues one check of the run copy, at most once per
   collection (a crash leaves it to Check Traces or the recheck at Open in

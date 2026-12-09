@@ -18,6 +18,9 @@ const {
 /** The synthetic extension hosts' Windows creation times; LATER is a host created a minute after. */
 const START = '2026-12-09T09:00:00.000Z';
 const LATER = '2026-12-09T09:01:00.000Z';
+/** The synthetic collection helper's PID and Windows creation time. */
+const HELPER = 4242;
+const HELPER_START = '2026-12-09T10:00:00.250Z';
 
 const sha = '0'.repeat(64);
 const receipt = {
@@ -55,8 +58,15 @@ function station(t) {
       return unreadable.has(pid) ? undefined : created.get(pid) ?? Date.parse(START);
     },
   };
-  // A window: its PID, its Windows creation time (null: its own query fails) and its host's token.
-  const store = (pid, startedUtc = START, token = `host-${pid}@${startedUtc}`) => new TraceAttachments({
+  // The collection helpers the fake collector creates: each has the PID HELPER and records whether it was killed.
+  const spawned = [];
+  const spawn = () => {
+    const child = { pid: HELPER, killed: false, kill: () => { child.killed = true; return true; } };
+    spawned.push(child);
+    return child;
+  };
+  // A window: its PID, its Windows creation time (null: its own query fails), its host's token and any other deps.
+  const store = (pid, startedUtc = START, token = `host-${pid}@${startedUtc}`, extra = {}) => new TraceAttachments({
     stateDir,
     pid,
     token,
@@ -65,6 +75,7 @@ function station(t) {
       return startedUtc === null ? undefined : Date.parse(startedUtc);
     },
     ownerState: (other, started) => traceOwnerState(other, started, probe),
+    helperCreated: (other) => (live.has(other) ? probe.created(other) : 'exited'),
     alive: (other) => live.has(other),
     now: () => new Date('2026-12-09T10:00:00.000Z'),
     collect: async (request) => {
@@ -74,14 +85,24 @@ function station(t) {
       return typeof reply === 'function' ? reply(request) : reply;
     },
     queueCheck: (runFolder, runId) => checks.push({ runFolder, runId }),
+    ...extra,
   });
   const run = (runId) => {
     const runFolder = join(captures, `run-${runId}`);
     mkdirSync(runFolder, { recursive: true });
     return { runId, runFolder, inbox };
   };
-  return { root, inbox, captures, stateDir, calls, checks, replies, live, created, unreadable, queried, selfQueries, probe, store, run };
+  return {
+    root, inbox, captures, stateDir, calls, checks, replies, live, created, unreadable, queried, selfQueries, probe, spawned, spawn, store,
+    run,
+  };
 }
+
+/** A collector reply that first creates its helper, as the real collector does before it sends the helper any work. */
+const helping = (result) => (request) => {
+  request.spawn('powershell.exe', []);
+  return result;
+};
 
 const busy = { status: 'busy', message: 'A trace is still open in DETT or NI I/O Trace. Finish saving and close the export, then retry.' };
 
@@ -608,33 +629,237 @@ test('a reservation that cannot be completed after its claim refuses Start and r
   assert.equal(window.arm(s.run('20261209-110000-bbbb')).status, 'armed', 'the next Start arms');
 });
 
-test('after an unconfirmed helper exit, a retry waits until that helper has gone', async (t) => {
+/** Deleting a file in `refusing` fails, as when Windows holds it: the release after a terminal record did not happen. */
+function refuseRemoval(t) {
+  const fs = require('node:fs');
+  const real = fs.rmSync;
+  t.after(() => { fs.rmSync = real; });
+  const refusing = new Set();
+  fs.rmSync = (file, options) => {
+    if (refusing.has(file)) throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${file}'`), { code: 'EPERM' });
+    return real(file, options);
+  };
+  return refusing;
+}
+
+/** Collects a run whose copy is recorded but whose reservation is not released, as when the host ends in between. */
+async function copiedUnreleased(s, refusing, window, one) {
+  const file = join(s.stateDir, 'reservation.json');
+  window.arm(one);
+  window.markPending(one.runId);
+  s.replies.push({ status: 'collected', receipt });
+  refusing.add(file);
+  await assert.rejects(window.collect(one.runId), /EPERM/);
+  refusing.delete(file);
+  assert.equal(readTraceAttachment(one.runFolder).state, 'copied');
+  assert.equal(window.reservation()?.state, 'pending', 'the copy is recorded, the reservation still says pending');
+}
+
+test('a copied run whose reservation was not released is settled once, in its own window or a later one, and never collected again', async (t) => {
+  const refusing = refuseRemoval(t);
   const s = station(t);
-  const window = new TraceAttachments({
-    stateDir: s.stateDir, pid: 100, token: 'host-100', hostCreated: () => Date.parse(START), alive: (pid) => s.live.has(pid),
-    spawn: () => ({ pid: 4242 }),
-    collect: async (request) => {
-      s.calls.push(request);
-      request.spawn('powershell.exe', []);
-      return s.replies.shift();
-    },
-    queueCheck: (runFolder, runId) => s.checks.push({ runFolder, runId }),
-  });
+  s.live.add(100);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  await copiedUnreleased(s, refusing, window, one);
+  assert.equal(s.checks.length, 0, 'the check follows the release, so none was queued');
+  assert.equal(window.resume(), undefined, 'its own window does not offer the run again');
+  assert.equal(window.reservation(), undefined, 'the reservation is released');
+  assert.deepEqual(s.checks, [{ runFolder: one.runFolder, runId: one.runId }], 'and the one check of the run copy is queued');
+  assert.deepEqual(readTraceAttachment(one.runFolder).files, { dett: 1, iotrace: 2 }, 'the copied record is kept');
+
+  const two = s.run('20261209-110000-bbbb');
+  await copiedUnreleased(s, refusing, window, two);
+  const again = await window.collect(two.runId);
+  assert.deepEqual([again.status, again.record?.state], ['settled', 'copied'], 'Retry collection settles it');
+  assert.equal(s.calls.length, 2, 'the collector is not called again');
+  assert.equal(readTraceAttachment(two.runFolder).state, 'copied', 'a retry never turns copied into pending');
+  assert.equal(window.reservation(), undefined);
+  assert.equal(s.checks.length, 2);
+
+  const three = s.run('20261209-120000-cccc');
+  await copiedUnreleased(s, refusing, window, three);
+  assert.equal(s.store(200, LATER).resume(), undefined);
+  assert.equal(s.store(200, LATER).reservation()?.runId, three.runId, 'a live owner\'s reservation is left to it');
+  assert.equal(s.checks.length, 2);
+  s.live.delete(100);
+  assert.equal(s.store(300, LATER).resume(), undefined, 'a gone owner\'s copied run is settled, not taken over');
+  assert.equal(window.reservation(), undefined);
+  assert.equal(s.checks.length, 3);
+  assert.equal(readTraceAttachment(three.runFolder).state, 'copied');
+  assert.equal(s.store(300, LATER).arm(s.run('20261209-130000-dddd')).status, 'armed', 'the next Start arms');
+});
+
+test('an abandoned run whose reservation was not released keeps its reason: a retry settles it and collects nothing', async (t) => {
+  const refusing = refuseRemoval(t);
+  const s = station(t);
+  const file = join(s.stateDir, 'reservation.json');
+  const window = s.store(100);
   const one = s.run('20261209-100000-aaaa');
   window.arm(one);
   window.markPending(one.runId);
-  s.replies.push({ status: 'io-error', cleanup: 'unconfirmed', message: 'The trace collection helper did not exit.' });
+  refusing.add(file);
+  assert.throws(() => window.abandon(one.runId, one.runFolder, 'DETT export was lost'), /EPERM/);
+  refusing.delete(file);
+  assert.equal(window.reservation()?.state, 'pending');
+  s.replies.push({ status: 'collected', receipt });
+  const retried = await window.collect(one.runId);
+  assert.deepEqual([retried.status, retried.record?.state], ['settled', 'abandoned']);
+  assert.equal(s.calls.length, 0, 'the collector is not called');
+  const record = readTraceAttachment(one.runFolder);
+  assert.deepEqual([record.state, record.reason], ['abandoned', 'DETT export was lost'], 'abandoned never becomes copied');
+  assert.equal(window.reservation(), undefined);
+  assert.equal(s.checks.length, 0, 'an abandoned run is not checked');
+  assert.equal(window.arm(s.run('20261209-110000-bbbb')).status, 'armed');
+});
+
+test('the collection helper is recorded on the reservation as soon as it is created, and cleared once it has exited', async (t) => {
+  const s = station(t);
+  s.live.add(100).add(HELPER);
+  s.created.set(HELPER, Date.parse(HELPER_START));
+  const window = s.store(100, START, undefined, { spawn: s.spawn });
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  let during;
+  s.replies.push((request) => {
+    request.spawn('powershell.exe', []);
+    during = JSON.parse(readFileSync(join(s.stateDir, 'reservation.json'), 'utf8'));
+    return busy;
+  });
   assert.equal((await window.collect(one.runId)).status, 'pending');
-  assert.equal(window.reservation().helperPid, 4242);
-  s.live.add(4242);
+  assert.deepEqual([during?.helperPid, during?.helperStartedUtc], [HELPER, HELPER_START], 'on disk before the helper is given work');
+  const after = JSON.parse(readFileSync(join(s.stateDir, 'reservation.json'), 'utf8'));
+  assert.ok(!('helperPid' in after) && !('helperStartedUtc' in after), 'a result after its exit clears it');
+  assert.equal(s.spawned[0].killed, false);
+});
+
+test('a recorded helper is read only in the @4 form: a PID with a null or canonical creation time, or neither field', (t) => {
+  const s = station(t);
+  const file = join(s.stateDir, 'reservation.json');
+  const window = s.store(100);
+  window.arm(s.run('20261209-100000-aaaa'));
+  const base = JSON.parse(readFileSync(file, 'utf8'));
+  for (const helper of [
+    { helperPid: HELPER, helperStartedUtc: '1' }, { helperPid: HELPER, helperStartedUtc: '2026-12-09T10:00:00Z' }, { helperPid: HELPER },
+    { helperStartedUtc: HELPER_START }, { helperPid: 0, helperStartedUtc: null }, { helperPid: 42.5, helperStartedUtc: null },
+    { helperPid: String(HELPER), helperStartedUtc: null },
+  ]) {
+    writeFileSync(file, JSON.stringify({ ...base, ...helper }));
+    assert.equal(window.reservation(), undefined, JSON.stringify(helper));
+  }
+  for (const helperStartedUtc of [HELPER_START, null]) {
+    writeFileSync(file, JSON.stringify({ ...base, helperPid: HELPER, helperStartedUtc }));
+    assert.deepEqual([window.reservation()?.helperPid, window.reservation()?.helperStartedUtc], [HELPER, helperStartedUtc]);
+  }
+});
+
+test('a helper that outlives its host keeps the run: another window neither collects nor abandons until it has gone', async (t) => {
+  const s = station(t);
+  s.live.add(100).add(HELPER);
+  s.created.set(HELPER, Date.parse(HELPER_START));
+  const window = s.store(100, START, undefined, { spawn: s.spawn });
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  // The host ends during the collection: its collect never returns, and its PID is free.
+  s.replies.push((request) => {
+    request.spawn('powershell.exe', []);
+    return new Promise(() => {});
+  });
+  void window.collect(one.runId);
+  s.live.delete(100);
+  const other = s.store(200, LATER, undefined, { spawn: s.spawn });
+  const taken = other.resume();
+  assert.deepEqual([taken?.ownerPid, taken?.helperPid, taken?.helperStartedUtc], [200, HELPER, HELPER_START], 'the takeover keeps the helper');
+  const retry = await other.collect(one.runId);
+  assert.equal(retry.status, 'pending');
+  assert.match(retry.remedy, /\(Windows PowerShell, PID 4242\) has not exited yet\. Wait for it to end, then retry collection\./);
+  assert.throws(() => other.abandon(one.runId, one.runFolder, 'operator gave up'), /PID 4242\) has not exited yet/);
+  assert.equal(other.reservation()?.helperPid, HELPER, 'the inbox stays reserved while the helper runs');
+  assert.equal(readTraceAttachment(one.runFolder).state, 'pending');
+  assert.equal(s.calls.length, 1, 'no second collection while the helper runs');
+  // Windows reuses the PID for a process created later: the helper has gone.
+  s.created.set(HELPER, Date.parse(HELPER_START) + 60_000);
+  s.replies.push({ status: 'collected', receipt });
+  assert.equal((await other.collect(one.runId)).status, 'copied');
+  assert.equal(s.calls.length, 2);
+});
+
+test('a helper that cannot be recorded is stopped before it is given any work, and the run stays pending', async (t) => {
+  const rule = windowsLinkRule(t);
+  const s = station(t);
+  s.live.add(100).add(HELPER);
+  const window = s.store(100, START, undefined, { spawn: s.spawn });
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  rule.refuse.add(join(s.stateDir, 'reservation.json'));
+  s.replies.push((request) => {
+    request.spawn('powershell.exe', []);
+    rule.refuse.clear();
+    return { status: 'io-error', message: 'The trace collection helper exited before it finished.' };
+  });
+  const result = await window.collect(one.runId);
+  assert.equal(s.spawned[0].killed, true, 'the unrecorded helper is stopped');
+  assert.equal(result.status, 'pending');
+  assert.match(result.remedy, /^LBA could not record the trace collection helper on the inbox reservation \(EPERM[^)]*\), so it stopped the helper before it was given any work\. Retry collection\.$/);
+  assert.equal(window.reservation()?.helperPid, undefined);
+  assert.equal(readTraceAttachment(one.runFolder).state, 'pending');
+});
+
+test('after an unconfirmed helper exit, neither a retry nor an abandon runs until that helper has gone', async (t) => {
+  const s = station(t);
+  s.live.add(100).add(HELPER);
+  s.created.set(HELPER, Date.parse(HELPER_START));
+  const window = s.store(100, START, undefined, { spawn: s.spawn });
+  const unconfirmed = { status: 'io-error', cleanup: 'unconfirmed', message: 'The trace collection helper did not exit.' };
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  s.replies.push(helping(unconfirmed));
+  assert.equal((await window.collect(one.runId)).status, 'pending');
+  assert.deepEqual([window.reservation().helperPid, window.reservation().helperStartedUtc], [HELPER, HELPER_START]);
   const waiting = await window.collect(one.runId);
   assert.equal(waiting.status, 'pending');
   assert.match(waiting.remedy, /has not exited yet/);
   assert.equal(s.calls.length, 1, 'no collection while the earlier helper may still run');
-  s.live.delete(4242);
+  assert.throws(() => window.abandon(one.runId, one.runFolder, 'operator gave up'),
+    /PID 4242\) has not exited yet\. Wait for it to end, then abandon the traces\./);
+  assert.equal(window.reservation()?.runId, one.runId, 'its own window does not release the inbox under the helper');
+  assert.equal(readTraceAttachment(one.runFolder).state, 'pending');
+  s.live.delete(HELPER);
   s.replies.push({ status: 'collected', receipt });
   assert.equal((await window.collect(one.runId)).status, 'copied');
   assert.equal(s.calls.length, 2);
+
+  // A reused PID (a process created later) is not the helper, so the abandon goes ahead. Each helper has its own start.
+  const two = s.run('20261209-110000-bbbb');
+  const second = Date.parse(HELPER_START) + 30_000;
+  s.live.add(HELPER);
+  s.created.set(HELPER, second);
+  window.arm(two);
+  window.markPending(two.runId);
+  s.replies.push(helping(unconfirmed));
+  await window.collect(two.runId);
+  assert.throws(() => window.abandon(two.runId, two.runFolder, 'operator gave up'), /has not exited yet/);
+  s.created.set(HELPER, second + 60_000);
+  assert.equal(window.abandon(two.runId, two.runFolder, 'operator gave up').state, 'abandoned');
+  assert.equal(window.reservation(), undefined);
+
+  // A helper whose creation time could not be read stays protected while its PID exists.
+  const three = s.run('20261209-120000-cccc');
+  s.created.delete(HELPER);
+  s.unreadable.add(HELPER);
+  window.arm(three);
+  window.markPending(three.runId);
+  s.replies.push(helping(unconfirmed));
+  await window.collect(three.runId);
+  assert.equal(window.reservation().helperStartedUtc, null);
+  assert.throws(() => window.abandon(three.runId, three.runFolder, 'operator gave up'),
+    /PID 4242\) could not be verified to have exited, so LBA neither collects nor releases the trace inbox\./);
+  s.live.delete(HELPER);
+  assert.equal(window.abandon(three.runId, three.runFolder, 'operator gave up').state, 'abandoned');
 });
 
 test('no check, launch or seal while pending; abandoned is incomplete; copied attaches bytes only', (t) => {

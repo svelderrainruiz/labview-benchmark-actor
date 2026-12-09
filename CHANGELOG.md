@@ -17,8 +17,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   trace evidence. A copied run is checked once. Pending runs cannot be checked or opened in DIAdem, and the pending
   state survives a reload. The owning window is identified by its PID and Windows process creation time, never the
   wall clock: a crashed window's reservation is taken over even when Windows reused its PID, a clock change never ends
-  a live window's run, and a window that cannot be verified keeps it, with a refusal that says so. Without the inbox,
-  the manual-save guide is unchanged.
+  a live window's run, and a window that cannot be verified keeps it, with a refusal that says so. The collection helper
+  is recorded the same way as soon as it starts, so no window retries, abandons or releases the inbox while it may still
+  run, and a run already copied or abandoned is never collected again. Without the inbox, the manual-save guide is
+  unchanged.
 
 ## [3.0.1] - 2026-12-08
 

@@ -21,7 +21,7 @@ import { assertTraceInboxEmpty, TraceInboxError } from './traceInbox';
 export const TRACE_INBOX_FOLDER = 'NITraces';
 export const TRACE_ATTACHMENT_FILE = 'trace-attachment.json';
 export const TRACE_ATTACHMENT_SCHEMA = 'lba-trace-attachment@1';
-export const TRACE_RESERVATION_SCHEMA = 'lba-trace-inbox-reservation@3';
+export const TRACE_RESERVATION_SCHEMA = 'lba-trace-inbox-reservation@4';
 const RESERVATION_FILE = 'reservation.json';
 const LOCK_FILE = 'reservation.lock';
 /**
@@ -81,8 +81,13 @@ export interface TraceReservation {
   updatedUtc: string;
   attempts: number;
   remedy?: string;
-  /** A collection helper that was not confirmed to have exited (ADR-0103 `cleanup: 'unconfirmed'`). */
+  /**
+   * The collection helper, recorded as soon as it is created and kept until its exit is confirmed (ADR-0103: every
+   * result except `cleanup: 'unconfirmed'`): its PID and Windows creation time (null when it could not be read). It is
+   * judged by the owner rule, so a reused PID is gone and a helper whose creation time is unknown is protected.
+   */
   helperPid?: number;
+  helperStartedUtc?: string | null;
 }
 
 /** The run's own attachment state, beside its NITraces; no path, payload or digest. */
@@ -108,7 +113,12 @@ export type TraceCollectOutcome =
   /** This run no longer holds the reservation, so nothing is collected for it. */
   | { status: 'lost'; message: string }
   /** A collection of this run is already running in this window; nothing new was started. */
-  | { status: 'in-progress' };
+  | { status: 'in-progress' }
+  /**
+   * The run's record was already `copied` or `abandoned` by a transition that ended before it released the inbox; the
+   * inbox is released now, nothing is collected, and a copied run gets the one check that transition never queued.
+   */
+  | { status: 'settled'; record: TraceAttachmentRecord };
 
 export interface TraceLifecycleDeps {
   /** A folder in the extension's global storage, outside the inbox and every run. */
@@ -127,9 +137,14 @@ export interface TraceLifecycleDeps {
   hostCreated?: () => number | undefined;
   /** This extension host's token (default: one random token per process). */
   token?: string;
-  /** Whether a foreign owner identity is still running (default `traceOwnerState`). */
+  /** Whether a foreign owner or a recorded collection helper is still running (default `traceOwnerState`). */
   ownerState?: (pid: number, startedUtc: string | null) => TraceOwnerState;
-  /** Whether a PID runs: the collection helper and the transition lock, whose identity is the PID alone. */
+  /**
+   * A collection helper's Windows creation time, read once right after it is created (default: the CIM query on
+   * Windows, unknown elsewhere).
+   */
+  helperCreated?: (pid: number) => number | 'exited' | undefined;
+  /** Whether a PID runs: the transition lock's holder, whose identity is the PID alone. */
   alive?: (pid: number) => boolean;
   now?: () => Date;
   listInbox?: (inbox: string) => string[];
@@ -272,9 +287,10 @@ function canonicalUtc(value: unknown): number {
 }
 
 /**
- * A reservation in the @3 form the writer produces, or undefined (unreadable: kept as it is and never taken over). The
- * owner's creation time is null or a canonical instant; armedUtc and updatedUtc decide nothing, so only their type is
- * checked.
+ * A reservation in the @4 form the writer produces, or undefined (unreadable: kept as it is and never taken over). The
+ * owner's creation time is null or a canonical instant; a recorded helper has a positive integer PID and a creation
+ * time that is null or a canonical instant, and no helper means neither field. armedUtc and updatedUtc decide nothing,
+ * so only their type is checked.
  */
 function parseReservation(value: Record<string, unknown> | undefined): TraceReservation | undefined {
   if (!value || value.schema !== TRACE_RESERVATION_SCHEMA || typeof value.runId !== 'string' || typeof value.runFolder !== 'string'
@@ -282,6 +298,9 @@ function parseReservation(value: Record<string, unknown> | undefined): TraceRese
     || (value.ownerStartedUtc !== null && !Number.isFinite(canonicalUtc(value.ownerStartedUtc)))
     || (value.state !== 'armed' && value.state !== 'pending')
     || typeof value.armedUtc !== 'string' || typeof value.updatedUtc !== 'string' || !Number.isInteger(value.attempts)) return undefined;
+  if (value.helperPid === undefined ? value.helperStartedUtc !== undefined
+    : !Number.isSafeInteger(value.helperPid) || (value.helperPid as number) <= 0
+      || (value.helperStartedUtc !== null && !Number.isFinite(canonicalUtc(value.helperStartedUtc)))) return undefined;
   return value as unknown as TraceReservation;
 }
 
@@ -382,6 +401,7 @@ export class TraceAttachments {
   private readonly hostCreated: () => number | undefined;
   private hostStart?: { utc: string | null };
   private readonly ownerState: (pid: number, startedUtc: string | null) => TraceOwnerState;
+  private readonly helperCreated: (pid: number) => number | 'exited' | undefined;
   private readonly alive: (pid: number) => boolean;
   private readonly now: () => Date;
   private readonly listInbox: (inbox: string) => string[];
@@ -393,6 +413,7 @@ export class TraceAttachments {
     this.token = deps.token ?? hostToken;
     this.hostCreated = deps.hostCreated ?? processCreated;
     this.ownerState = deps.ownerState ?? ((pid, startedUtc) => traceOwnerState(pid, startedUtc));
+    this.helperCreated = deps.helperCreated ?? hostProbe.created;
     this.alive = deps.alive ?? processAlive;
     this.now = deps.now ?? (() => new Date());
     this.listInbox = deps.listInbox ?? ((inbox) => readdirSync(inbox));
@@ -429,6 +450,47 @@ export class TraceAttachments {
     const state = this.ownerState(reservation.ownerPid, reservation.ownerStartedUtc);
     this.verdicts.set(key, { state, at: performance.now() });
     return state;
+  }
+
+  /**
+   * The recorded collection helper, by the owner rule on its PID and creation time: `gone` when none is recorded, its PID
+   * is free or names a process created at another time; `unknown` (treated as live) while its PID exists and its
+   * creation time was or is unreadable. Only `gone` is kept, as final, so a helper is queried again until it has gone.
+   */
+  private helperOf(reservation: TraceReservation): TraceOwnerState {
+    const pid = reservation.helperPid;
+    if (pid === undefined) return 'gone';
+    const startedUtc = reservation.helperStartedUtc ?? null;
+    const key = `helper:${pid}@${startedUtc ?? 'unknown'}`;
+    if (this.verdicts.get(key)?.state === 'gone') return 'gone';
+    const state = this.ownerState(pid, startedUtc);
+    if (state === 'gone') this.verdicts.set(key, { state, at: performance.now() });
+    return state;
+  }
+
+  /** Why nothing is collected or released while the recorded helper may still hold the inbox or the run folder. */
+  private helperRefusal(reservation: TraceReservation, state: 'live' | 'unknown', next: string): string {
+    const helper = `The previous trace collection helper (Windows PowerShell, PID ${reservation.helperPid})`;
+    return state === 'live'
+      ? `${helper} has not exited yet. Wait for it to end, then ${next}.`
+      : `${helper} could not be verified to have exited, so LBA neither collects nor releases the trace inbox. Wait for it to end, then ${next}.`;
+  }
+
+  /**
+   * A reservation whose run's own record is already `copied` or `abandoned`: the transition that wrote the record ended
+   * before it released the reservation (the host ended, or deleting the file failed). Under the lock, and only for this
+   * window's reservation or a gone owner's, it is released instead of offering the run again, so no retry can overwrite
+   * that record. The interrupted collection never queued its check (that follows the release), so the caller does.
+   */
+  private settle(current: TraceReservation): TraceAttachmentRecord | undefined {
+    const record = readTraceAttachment(current.runFolder);
+    if (record?.runId !== current.runId || (record.state !== 'copied' && record.state !== 'abandoned')) return undefined;
+    rmSync(this.file, { force: true });
+    return record;
+  }
+
+  private settled(reservation: TraceReservation, record: TraceAttachmentRecord): void {
+    if (record.state === 'copied') this.deps.queueCheck(reservation.runFolder, reservation.runId);
   }
 
   /** Why a new run cannot have the inbox while this reservation holds it; it says when the owner could not be verified. */
@@ -567,7 +629,8 @@ export class TraceAttachments {
    * After a reload or in another window: the pending run this window owns, or takes over because its owner has gone
    * (its process ended, its PID now names a process created at another time, or it is this PID's earlier host). An
    * armed run whose owner has gone stopped without Stop, so it becomes pending (or is released when its folder was never
-   * created). A live or unverified owner's run, including this window's capture in progress, is left alone.
+   * created). A run whose record is already copied or abandoned is settled instead (released, and a copied run checked
+   * once). A live or unverified owner's run, including this window's capture in progress, is left alone.
    */
   resume(): TraceReservation | undefined {
     if (!this.exists()) return undefined;
@@ -575,12 +638,14 @@ export class TraceAttachments {
     if (!seen) return undefined;
     // The owner query runs before the lock, so another window never waits on it; under the lock it is reused.
     this.ownerOf(seen);
-    return this.locked(() => {
+    const outcome = this.locked((): { run?: TraceReservation; settled?: [TraceReservation, TraceAttachmentRecord] } => {
       const current = this.reservation();
-      if (!current) return undefined;
+      if (!current) return {};
       const owner = this.ownerOf(current);
-      if (owner === 'mine') return current.state === 'pending' ? current : undefined;
-      if (owner !== 'gone') return undefined;
+      if (owner === 'live' || owner === 'unknown') return {};
+      const record = this.settle(current);
+      if (record) return { settled: [current, record] };
+      if (owner === 'mine') return current.state === 'pending' ? { run: current } : {};
       if (current.state === 'armed') {
         let folder = false;
         try {
@@ -590,7 +655,7 @@ export class TraceAttachments {
         }
         if (!folder) {
           rmSync(this.file, { force: true });
-          return undefined;
+          return {};
         }
         this.writeRecord(current.runFolder, { runId: current.runId, state: 'pending', attempts: current.attempts });
       }
@@ -599,8 +664,10 @@ export class TraceAttachments {
         updatedUtc: this.now().toISOString(),
       };
       atomicWrite(this.file, next);
-      return next;
+      return { run: next };
     });
+    if (outcome.settled) this.settled(...outcome.settled);
+    return outcome.run;
   }
 
   /** The reservation, when it is this window's pending run. */
@@ -611,7 +678,8 @@ export class TraceAttachments {
 
   /**
    * Traces saved / Retry collection: calls the collector exactly once. Success records `copied`, releases the inbox and
-   * queues exactly one normal check of the run copy; any refusal leaves the run pending with the collector's remedy.
+   * queues exactly one normal check of the run copy; any refusal leaves the run pending with the collector's remedy. A
+   * run already copied or abandoned is settled, and a recorded helper that may still run refuses the retry.
    */
   async collect(runId: string): Promise<TraceCollectOutcome> {
     if (this.collecting.has(runId)) return { status: 'in-progress' };
@@ -621,6 +689,14 @@ export class TraceAttachments {
         status: 'lost',
         message: `Run ${runId} no longer holds the trace inbox reservation, so LBA does not collect into it (the inbox may hold another run's traces). Abandon its traces with a reason.`,
       };
+    }
+    const finished = this.locked(() => {
+      const current = this.owned(runId);
+      return current ? this.settle(current) : undefined;
+    });
+    if (finished) {
+      this.settled(held, finished);
+      return { status: 'settled', record: finished };
     }
     if (held.ownerStartedUtc === null) {
       // A takeover records no start (resume never queries it); record it now, so a later crash's reused PID is told apart.
@@ -632,14 +708,11 @@ export class TraceAttachments {
         });
       }
     }
-    if (held.helperPid !== undefined && this.alive(held.helperPid)) {
-      return {
-        status: 'pending',
-        remedy: 'The previous trace collection helper (Windows PowerShell) has not exited yet. Wait for it to end, then retry collection.',
-      };
-    }
+    const earlier = this.helperOf(held);
+    if (earlier !== 'gone') return { status: 'pending', remedy: this.helperRefusal(held, earlier, 'retry collection') };
     this.collecting.add(runId);
-    let helperPid: number | undefined;
+    let helper: { pid: number; startedUtc: string | null } | undefined;
+    let unrecorded: string | undefined;
     let result: TraceCollectionResult;
     try {
       const base = this.deps.spawn;
@@ -647,9 +720,15 @@ export class TraceAttachments {
         inbox: held.inbox,
         runFolder: held.runFolder,
         ...(base ? {
+          // The helper is recorded on the reservation before the collector sends it any work, so a window that takes the
+          // run over after this host ends still knows it. One that cannot be recorded is stopped, never left running.
           spawn: (command: string, args: readonly string[]) => {
             const child = base(command, args);
-            helperPid = child.pid;
+            if (child.pid !== undefined) {
+              helper = { pid: child.pid, startedUtc: this.helperStartedUtc(child.pid) };
+              unrecorded = this.recordHelper(runId, helper);
+              if (unrecorded !== undefined) child.kill();
+            }
             return child;
           },
         } : {}),
@@ -677,30 +756,67 @@ export class TraceAttachments {
     }
     const leftovers = settled.leftovers?.length
       ? ` Left by an interrupted collection (check and remove once no collection runs): ${settled.leftovers.join(', ')}.` : '';
-    const remedy = `${settled.message}${leftovers}`;
-    const unconfirmed = settled.status === 'io-error' && settled.cleanup === 'unconfirmed' && helperPid !== undefined;
+    // Every result but an unconfirmed cleanup comes after the helper has exited (ADR-0103), so only that one keeps it.
+    const kept = settled.status === 'io-error' && settled.cleanup === 'unconfirmed' ? helper : undefined;
+    const remedy = unrecorded !== undefined && !kept
+      ? `LBA could not record the trace collection helper on the inbox reservation (${unrecorded}), so it stopped the helper before it was given any work. Retry collection.${leftovers}`
+      : `${settled.message}${leftovers}`;
     this.locked(() => {
       const current = this.owned(runId);
       if (!current) return;
       const next: TraceReservation = { ...current, attempts, remedy, updatedUtc: this.now().toISOString() };
-      if (unconfirmed) next.helperPid = helperPid;
-      else delete next.helperPid;
+      if (kept) Object.assign(next, { helperPid: kept.pid, helperStartedUtc: kept.startedUtc });
+      else {
+        delete next.helperPid;
+        delete next.helperStartedUtc;
+      }
       atomicWrite(this.file, next);
       this.writeRecord(current.runFolder, { runId, state: 'pending', attempts, remedy });
     });
     return { status: 'pending', remedy, result: settled };
   }
 
+  /** A helper's Windows creation time, read right after it was created; null when it cannot be read. */
+  private helperStartedUtc(pid: number): string | null {
+    let created: number | 'exited' | undefined;
+    try {
+      created = this.helperCreated(pid);
+    } catch {
+      created = undefined;
+    }
+    return typeof created === 'number' && Number.isFinite(created) ? new Date(created).toISOString() : null;
+  }
+
+  /** Records the helper on this window's pending reservation; returns why it could not, or undefined once it is. */
+  private recordHelper(runId: string, helper: { pid: number; startedUtc: string | null }): string | undefined {
+    try {
+      return this.locked(() => {
+        const current = this.owned(runId);
+        if (!current) return `run ${runId} no longer holds the trace inbox reservation`;
+        atomicWrite(this.file, { ...current, helperPid: helper.pid, helperStartedUtc: helper.startedUtc, updatedUtc: this.now().toISOString() });
+        return undefined;
+      });
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
   /**
    * An explicit abandon with a reason: the run's attachment is incomplete evidence, and the inbox is released. While a
-   * live or unverified owner holds the run's reservation, nothing is written or released.
+   * live or unverified owner holds the run's reservation, or its recorded collection helper may still run, nothing is
+   * written or released.
    */
   abandon(runId: string, runFolder: string, reason: string): TraceAttachmentRecord {
     const problem = validateAbandonReason(reason);
     if (problem) throw new Error(problem);
     if (this.collecting.has(runId)) throw new Error('A collection of this run is still running. Wait for it to finish.');
     const seen = this.reservation();
-    if (seen?.runId === runId) this.ownerOf(seen);
+    if (seen?.runId === runId) {
+      // Both queries run before the lock, so another window never waits on them; under the lock `gone` is reused.
+      const owner = this.ownerOf(seen);
+      const helper = owner === 'mine' || owner === 'gone' ? this.helperOf(seen) : 'gone';
+      if (helper !== 'gone') throw new Error(this.helperRefusal(seen, helper, 'abandon the traces'));
+    }
     return this.locked(() => {
       const existing = readTraceAttachment(runFolder);
       if (existing?.state === 'copied') throw new Error(`The traces of run ${runId} are already copied.`);
@@ -708,6 +824,8 @@ export class TraceAttachments {
       const held = current?.runId === runId ? current : undefined;
       const owner = held ? this.ownerOf(held) : undefined;
       if (held && (owner === 'live' || owner === 'unknown')) throw new Error(this.reservedMessage(held));
+      const helper = held ? this.helperOf(held) : 'gone';
+      if (held && helper !== 'gone') throw new Error(this.helperRefusal(held, helper, 'abandon the traces'));
       const attempts = held ? held.attempts : existing?.attempts ?? 0;
       const record = this.writeRecord(runFolder, { runId, state: 'abandoned', attempts, reason: reason.trim() });
       if (held) rmSync(this.file, { force: true });
