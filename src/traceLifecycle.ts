@@ -402,21 +402,59 @@ function readText(file: string): string | undefined {
   }
 }
 
+const LOCK_NONCE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Link errors while a lock or claim name is taken, or still being deleted: the caller waits and tries again. */
+const LOCK_NAME_TAKEN = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
+/** Bounds one recovery pass; a chain of ended claimants this deep is waited out and tried again. */
+const LOCK_RECOVERY_STEPS = 64;
+
 /**
  * The holder named by a transition lock or a recovery claim: `{pid, token, nonce}`, or a bare PID (earlier builds of
- * this release, no token). Undefined while it is still being written, so a reader waits.
+ * this release, no token). Undefined for any other content. Locks and claims are published complete (`take`), so only
+ * an interrupted earlier test build, or a damaged file, can hold such content; its holder cannot be verified.
  */
-function lockHolder(text: string): { pid: number; token?: string } | undefined {
+function lockHolder(text: string): { pid: number; token?: string; nonce?: string } | undefined {
   if (/^\d{1,10}$/.test(text)) return Number(text) > 0 ? { pid: Number(text) } : undefined;
   try {
-    const value = JSON.parse(text) as { pid?: unknown; token?: unknown };
+    const value = JSON.parse(text) as { pid?: unknown; token?: unknown; nonce?: unknown };
     if (Number.isSafeInteger(value.pid) && (value.pid as number) > 0 && typeof value.token === 'string') {
-      return { pid: value.pid as number, token: value.token };
+      const nonce = typeof value.nonce === 'string' && LOCK_NONCE.test(value.nonce) ? { nonce: value.nonce } : {};
+      return { pid: value.pid as number, token: value.token, ...nonce };
     }
   } catch {
-    /* still being written */
+    /* no holder record */
   }
   return undefined;
+}
+
+/**
+ * The recovery claim for one observed content of a lock or claim: a fixed-length name in the lock's folder, so a chain
+ * of claims of any depth never grows a name.
+ */
+export function traceLockClaim(target: string, observed: string): string {
+  const digest = createHash('sha256').update(`${path.basename(target)}\n${observed}`).digest('hex').slice(0, 24);
+  return path.join(path.dirname(target), `${LOCK_FILE}.${digest}.claim`);
+}
+
+/** The temporary name a lock or claim was published from, while its holder holds it; undefined without a nonce. */
+function holdTemp(file: string, content: string): string | undefined {
+  const nonce = lockHolder(content)?.nonce;
+  return nonce ? `${file}.${nonce}.tmp` : undefined;
+}
+
+function removeQuietly(file: string | undefined): void {
+  if (file === undefined) return;
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    /* a leftover temporary name is never read */
+  }
+}
+
+/** The refusal while a lock or claim names no holder: LBA never removes it, the operator does. */
+export function traceLockUnverifiableMessage(stateDir: string): string {
+  return `The trace inbox lock in ${stateDir} names no VS Code window that LBA can verify (an interrupted earlier test build can leave one), `
+    + 'so LBA leaves it in place. Close the other VS Code windows, delete the reservation.lock files in that folder, then try again.';
 }
 
 /** One store per extension host. Every transition re-reads the reservation and never downgrades copied or abandoned. */
@@ -431,7 +469,11 @@ export class TraceAttachments {
   private readonly now: () => Date;
   private readonly listInbox: (inbox: string) => string[];
   private readonly collecting = new Set<string>();
-  /** Runs this window has marked pending at Stop (even if the write failed): never disarmed, and resume completes them. */
+  /**
+   * Runs that reached Stop in this window, recorded before Stop's first fallible step and kept for the host's life: never
+   * disarmed, and resume completes their pending transition. A reload needs no copy: the armed reservation outlives the
+   * host, whose owner has then gone, and resume makes such a run pending.
+   */
   private readonly stopped = new Set<string>();
   private readonly verdicts = new Map<string, { state: TraceOwnerState; at: number }>();
 
@@ -557,72 +599,115 @@ export class TraceAttachments {
 
   /**
    * Serializes takeovers and transitions across windows; the holder only reads and writes a small file. The lock holds
-   * its holder's PID, host token and a fresh nonce, so no two holds have the same content. A lock whose holder has ended
-   * is removed only by `recover`, and only while it still holds the content seen; a hold is released only while the lock
-   * is still its own.
+   * its holder's PID, host token and a fresh nonce, so no two holds have the same content, and it is published complete
+   * (`take`). A lock whose holder has ended is removed only by `recover`, and only while it still holds the content seen;
+   * a hold is released only while the lock is still its own. A lock that names no holder is never removed: past the
+   * wait, the refusal tells the operator how to clear it.
    */
   private locked<T>(action: () => T): T {
     mkdirSync(this.deps.stateDir, { recursive: true });
     const lock = path.join(this.deps.stateDir, LOCK_FILE);
     let mine: string | undefined;
+    let blocked: 'wait' | 'unverifiable' = 'wait';
     for (let attempt = 0; ; attempt += 1) {
       mine = this.take(lock);
       if (mine !== undefined) break;
-      if (attempt >= 40) throw new Error('Another VS Code window is updating the trace inbox reservation. Try again.');
+      if (attempt >= 40) {
+        throw new Error(blocked === 'unverifiable'
+          ? traceLockUnverifiableMessage(this.deps.stateDir)
+          : 'Another VS Code window is updating the trace inbox reservation. Try again.');
+      }
       const seen = readText(lock);
-      if (seen === undefined || !this.ended(seen) || !this.recover(lock, seen)) sleep(25);
+      const outcome = seen === undefined ? 'wait' : this.recover(lock, seen);
+      if (outcome === 'recovered') continue;
+      blocked = outcome;
+      sleep(25);
     }
     try {
       return action();
     } finally {
-      const now = readText(lock);
-      if (now === undefined || now === mine) rmSync(lock, { force: true });
+      this.drop(lock, mine);
     }
   }
 
-  /** Creates `file` exclusively with this host's identity and a fresh nonce; returns that content, or undefined if it exists. */
+  /**
+   * Publishes `file` exclusively with this host's identity and a fresh nonce; returns that content, or undefined while
+   * the name is taken (or still being deleted). The content is written in full to a unique temporary name, which is
+   * then linked to `file` (a link never replaces an existing name), so no reader ever sees a partial lock or claim. The
+   * temporary name stays until the hold ends (`drop`, or `recover` once its holder has ended), so the file never loses a
+   * link while its name is in use. An interrupted publish leaves at most that temporary name, which nothing reads.
+   */
   private take(file: string): string | undefined {
-    const content = JSON.stringify({ pid: this.pid, token: this.token, nonce: randomUUID() });
+    const nonce = randomUUID();
+    const content = JSON.stringify({ pid: this.pid, token: this.token, nonce });
+    const temp = `${file}.${nonce}.tmp`;
     try {
-      writeFileSync(file, content, { flag: 'wx' });
+      writeFileSync(temp, content, { flag: 'wx' });
+    } catch (error) {
+      removeQuietly(temp);
+      throw error;
+    }
+    try {
+      linkSync(temp, file);
       return content;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined;
+      removeQuietly(temp);
+      if (LOCK_NAME_TAKEN.has((error as NodeJS.ErrnoException).code ?? '')) return undefined;
       throw error;
     }
   }
 
-  /**
-   * Whether a lock or claim names a holder that has ended: no process has its PID, or the PID is this host's under
-   * another token (an earlier host; this process holds the PID now). Content still being written is not ended.
-   */
-  private ended(content: string): boolean {
-    const holder = lockHolder(content);
-    if (!holder) return false;
-    return holder.pid === this.pid ? holder.token !== this.token : !this.alive(holder.pid);
+  /** Ends a hold this window published: removes the lock or claim while it still holds this window's content, then its temporary name. */
+  private drop(file: string, mine: string): void {
+    const now = readText(file);
+    if (now === undefined || now === mine) rmSync(file, { force: true });
+    removeQuietly(holdTemp(file, mine));
   }
 
   /**
-   * Removes `file` only while it still holds `observed`, which named a holder that has ended. Every observed content has
-   * one claim, created exclusively, so of the windows that saw the same ended holder only one at a time re-reads and
-   * removes it; a lock taken meanwhile holds another nonce and is left alone. A claim left by a window that ended while
-   * recovering is itself recovered this way, one level deep. Returns whether `observed` is gone, so the caller retries.
+   * Whether a lock or claim names a holder that has ended: no process has its PID, or the PID is this host's under
+   * another token (an earlier host; this process holds the PID now). Content that names no holder is unverifiable.
    */
-  private recover(file: string, observed: string, depth = 0): boolean {
-    const claim = `${file}.${createHash('sha256').update(observed).digest('hex').slice(0, 16)}.recover`;
-    const mine = this.take(claim);
-    if (mine === undefined) {
-      const claimant = readText(claim);
-      if (depth === 0 && claimant !== undefined && this.ended(claimant)) this.recover(claim, claimant, depth + 1);
-      return false;
+  private holderState(content: string): 'ended' | 'running' | 'unverifiable' {
+    const holder = lockHolder(content);
+    if (!holder) return 'unverifiable';
+    const ended = holder.pid === this.pid ? holder.token !== this.token : !this.alive(holder.pid);
+    return ended ? 'ended' : 'running';
+  }
+
+  /**
+   * Removes the lock only while it still holds `observed`, which named a holder that has ended. Every observed content
+   * has one claim (`traceLockClaim`), published like a lock, so of the windows that saw the same ended holder only one at
+   * a time re-reads and removes it; a lock taken meanwhile holds another nonce and is left alone. A claim whose claimant
+   * has ended is recovered the same way before its target is tried again, at any depth. A running claimant is waited
+   * for, and content that names no holder is never removed. 'recovered': `observed` is gone, so the caller retries.
+   */
+  private recover(lock: string, observed: string): 'recovered' | 'wait' | 'unverifiable' {
+    const chain = [{ target: lock, observed }];
+    for (let step = 0; step < LOCK_RECOVERY_STEPS; step += 1) {
+      const top = chain[chain.length - 1];
+      const state = this.holderState(top.observed);
+      if (state !== 'ended') return state === 'running' ? 'wait' : 'unverifiable';
+      const claim = traceLockClaim(top.target, top.observed);
+      const mine = this.take(claim);
+      if (mine === undefined) {
+        const claimant = readText(claim);
+        if (claimant === undefined) return 'wait';
+        chain.push({ target: claim, observed: claimant });
+        continue;
+      }
+      try {
+        if (readText(top.target) === top.observed) {
+          rmSync(top.target, { force: true });
+          removeQuietly(holdTemp(top.target, top.observed));
+        }
+      } finally {
+        this.drop(claim, mine);
+      }
+      chain.pop();
+      if (chain.length === 0) return 'recovered';
     }
-    try {
-      if (readText(file) === observed) rmSync(file, { force: true });
-      return true;
-    } finally {
-      const now = readText(claim);
-      if (now === undefined || now === mine) rmSync(claim, { force: true });
-    }
+    return 'wait';
   }
 
   private writeRecord(runFolder: string, record: Omit<TraceAttachmentRecord, 'schema' | 'updatedUtc'>): TraceAttachmentRecord {
@@ -684,16 +769,19 @@ export class TraceAttachments {
   }
 
   /**
-   * At Stop, before the stopped run is advertised: the run's record becomes `pending`, then the reservation. The record
-   * comes first, so no interruption leaves a pending reservation whose run looks trace-free. If the record cannot be
-   * written, the reservation still becomes pending (it keeps the run's gates closed through `attachment`, and resume
-   * writes the record again) and the error is rethrown. A run that reached Stop is never disarmed in this window.
+   * At Stop, before the stopped run is advertised. First, before anything that can fail, the run is recorded as stopped
+   * in this window: from then on it is never disarmed here, and resume completes its pending transition, so a Stop that
+   * cannot take the lock or write leaves the armed reservation (which keeps the run's gates closed through `attachment`)
+   * and never a released run. Then the run's record becomes `pending`, then the reservation. The record comes first, so
+   * no interruption leaves a pending reservation whose run looks trace-free. If the record cannot be written, the
+   * reservation still becomes pending (resume writes the record again) and the error is rethrown. After a reload this
+   * window's host has gone, so any window's resume makes the armed run pending (it has a folder at Stop).
    */
   markPending(runId: string): TraceReservation | undefined {
+    this.stopped.add(runId);
     return this.locked(() => {
       const current = this.reservation();
       if (current?.runId !== runId || !this.isMine(current)) return undefined;
-      this.stopped.add(runId);
       let failure: { error: unknown } | undefined;
       try {
         this.writeRecord(current.runFolder, { runId, state: 'pending', attempts: current.attempts });

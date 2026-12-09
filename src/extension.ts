@@ -2662,11 +2662,12 @@ async function runThroughputLadderCommand(context: vscode.ExtensionContext, outp
 let traceGuide: { dispose(): void } | undefined;
 let traceStatus: vscode.StatusBarItem | undefined;
 // LBA-REQ-141 (ADR-0104): this extension host's trace inbox store, the run a starting capture armed, the active post-Stop
-// collection guide (its prompt is open or its collection runs), the newest guide's status bar item, and a Recheck asked
-// for after a refused arm.
+// collection guide (waiting on its choices, collecting, or asking the abandon reason), the newest guide's status bar
+// item, and a Recheck asked for after a refused arm.
 let traceAttachments: TraceAttachments | undefined;
 let traceArmedRunId: string | undefined;
-let tracePending: { runId: string; dispose(): void } | undefined;
+type PendingTraceRun = { runId: string; runFolder: string; remedy?: string; lost?: boolean };
+let tracePending: { run: PendingTraceRun; phase: 'choices' | 'collecting' | 'reason'; dispose(): void } | undefined;
 let tracePendingStatus: vscode.StatusBarItem | undefined;
 let traceRecheckRequested = false;
 
@@ -2905,18 +2906,23 @@ function openPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
  * LBA-REQ-141: the post-Stop guide. It names the operator's stop order; Traces saved (or Retry collection after a
  * refusal) runs the collector once, a refusal keeps the run pending with its remedy, and Abandon traces asks for a
  * reason. A run whose reservation is lost can only be abandoned. Dismissing it leaves the status bar item to reopen it.
- * While the run's guide is active (its prompt is open or its collection runs), it is kept, never replaced by a second
- * guide that would offer the run again. Each guide has its own status bar item, so a guide that ends never hides the
- * item of a newer one.
+ * While the run's collection runs or its abandon reason is asked, its guide is kept, never replaced by a second guide
+ * that would offer the run again. While the guide only waits on its choices (a hidden notification never answers), a
+ * new request shows them again: the waiting guide is retired, so its late answer does nothing, and a new guide keeps
+ * what the old one learned (its remedy, a lost reservation). Each guide has its own status bar item, so a guide that
+ * ends never hides the item of a newer one.
  */
-function showPendingTraces(
-  context: vscode.ExtensionContext, output: vscode.OutputChannel, run: { runId: string; runFolder: string; remedy?: string; lost?: boolean },
-): void {
-  const { runId, runFolder } = run;
-  if (tracePending?.runId === runId) {
-    output.appendLine(`[Traces] run ${runId}: its collection guide is already open`);
+function showPendingTraces(context: vscode.ExtensionContext, output: vscode.OutputChannel, request: PendingTraceRun): void {
+  const active = tracePending?.run.runId === request.runId ? tracePending : undefined;
+  if (active && active.phase !== 'choices') {
+    output.appendLine(`[Traces] run ${request.runId}: its collection guide is already open (${active.phase === 'collecting' ? 'its traces are being collected' : 'it asks why its traces are abandoned'})`);
     return;
   }
+  const run: PendingTraceRun = active
+    ? { ...request, remedy: request.remedy ?? active.run.remedy, lost: request.lost === true || active.run.lost === true }
+    : { ...request };
+  if (active) output.appendLine(`[Traces] run ${run.runId}: showing its collection choices again`);
+  const { runId, runFolder } = run;
   tracePending?.dispose();
   tracePendingStatus?.dispose();
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1);
@@ -2929,8 +2935,9 @@ function showPendingTraces(
   status.command = 'labviewBenchmarkActor.showPendingTraces';
   status.show();
   let open = true;
-  const guide = {
-    runId,
+  const guide: NonNullable<typeof tracePending> = {
+    run,
+    phase: 'choices',
     dispose(): void {
       open = false;
       if (tracePending === guide) tracePending = undefined;
@@ -2944,9 +2951,9 @@ function showPendingTraces(
   };
   output.appendLine(`[Traces] run ${runId}: ${TRACE_COLLECTION_GUIDE}`);
   void (async () => {
-    let remedy = run.remedy;
-    let lost = run.lost === true;
     while (open) {
+      guide.phase = 'choices';
+      const { remedy, lost } = run;
       const choice = lost
         ? await vscode.window.showWarningMessage(`Run ${runId}: ${remedy ?? 'its traces cannot be collected.'}`, ABANDON_TRACES)
         : remedy
@@ -2955,6 +2962,7 @@ function showPendingTraces(
       if (!open) return;
       if (choice === TRACES_SAVED || choice === RETRY_COLLECTION) {
         output.appendLine(`[Traces] run ${runId}: collecting the traces from the trace inbox`);
+        guide.phase = 'collecting';
         status.text = '$(sync~spin) Collecting traces';
         const outcome = await traceStore(context, output).collect(runId);
         idle();
@@ -2974,14 +2982,15 @@ function showPendingTraces(
           return;
         }
         if (outcome.status === 'pending') {
-          remedy = outcome.remedy;
-          output.appendLine(`[Traces] run ${runId}: still pending. ${remedy}`);
+          run.remedy = outcome.remedy;
+          output.appendLine(`[Traces] run ${runId}: still pending. ${outcome.remedy}`);
         } else if (outcome.status === 'lost') {
-          lost = true;
-          remedy = outcome.message;
-          output.appendLine(`[Traces] run ${runId}: ${remedy}`);
+          run.lost = true;
+          run.remedy = outcome.message;
+          output.appendLine(`[Traces] run ${runId}: ${outcome.message}`);
         }
       } else if (choice === ABANDON_TRACES) {
+        guide.phase = 'reason';
         const reason = await vscode.window.showInputBox({
           prompt: `Why are the traces of run ${runId} abandoned? The run then has incomplete trace evidence.`,
           validateInput: (value) => validateAbandonReason(value),
@@ -3226,6 +3235,11 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     // LBA-REQ-141: internal (the pending-traces status bar item); not contributed to the Command Palette.
     vscode.commands.registerCommand('labviewBenchmarkActor.showPendingTraces', () => {
       if (openPendingTraces(context, output)) return;
+      // A run this window no longer holds is not resumed, but its waiting guide (it can only abandon) is shown again.
+      if (tracePending) {
+        showPendingTraces(context, output, tracePending.run);
+        return;
+      }
       tracePendingStatus?.dispose();
       tracePendingStatus = undefined;
       void vscode.window.showInformationMessage('No traces are pending in this window.');

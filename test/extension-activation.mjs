@@ -1638,6 +1638,7 @@ try {
         const attachment = (dir) => JSON.parse(readFileSync(join(dir, 'trace-attachment.json'), 'utf8'));
         const stopCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture');
         const checkTracesCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.checkTracesForCapture').handler;
+        const showPendingCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.showPendingTraces').handler;
         const savedProfile = process.env.USERPROFILE;
         const savedRoot = configStore.captureStorageRoot;
         const savedInfo = mockVscode.window.showInformationMessage;
@@ -1747,7 +1748,73 @@ try {
             'the kept guide copies the run once');
           assert(lostAnswer && lostItem?.visible && !lostItem.disposed,
             'a guide that ends leaves the status bar item of a newer guide (a lost run\'s) alone');
+          // WORK 36: a click on the lost run's item while its guide waits on its choice (a hidden notification never
+          // answers) shows that choice again, and the waiting prompt's late answer does nothing.
+          const lostWaiting = lostAnswer;
+          lostAnswer = undefined;
+          await showPendingCommand();
+          for (let i = 0; i < 200 && !lostAnswer; i += 1) await pause(10);
+          const lostAgain = statusBarItems.filter((item) => !item.disposed && item.tooltip?.startsWith(`Run ${firstId}:`));
+          assert(lostAnswer && lostItem.disposed && lostAgain.length === 1 && lostAgain[0].visible,
+            'a click on a lost run\'s waiting guide shows its choice again, with one status bar item');
+          lostWaiting('Abandon traces');
+          await pause(20);
+          assert(attachment(first.dir).state === 'pending', 'the waiting prompt\'s late answer does nothing');
           lostAnswer(undefined);
+          // WORK 36: while the guide only waits on its choices, a click on its status item shows them again and the
+          // waiting prompt's late answer does nothing; while it collects, or asks the abandon reason, a click shows no
+          // second guide.
+          const answers = [];
+          const remedies = [];
+          let reasonAnswer;
+          let finishFourth;
+          traceCollector = () => new Promise((resolve) => { finishFourth = resolve; });
+          mockVscode.window.showInformationMessage = (message, ...rest) => {
+            infoMessages.push(message);
+            shown.push({ message, rest });
+            if (message === TRACE_INBOX_ARMED_MESSAGE) return Promise.resolve('Start capture');
+            if (!message.includes(TRACE_COLLECTION_GUIDE)) return Promise.resolve(undefined);
+            return new Promise((resolve) => { answers.push(resolve); });
+          };
+          mockVscode.window.showWarningMessage = (message, ...rest) => {
+            warnMessages.push(message);
+            shown.push({ message, rest });
+            return /traces still pending/.test(message) ? new Promise((resolve) => { remedies.push(resolve); }) : Promise.resolve(undefined);
+          };
+          mockVscode.window.showInputBox = () => new Promise((resolve) => { reasonAnswer = resolve; });
+          const fourth = await capture();
+          const fourthId = fourth.name.replace(/^run-/, '');
+          const fourthItems = () => statusBarItems.filter((item) => !item.disposed && item.tooltip?.startsWith(`Run ${fourthId}:`));
+          const collectionsBefore = traceCollections.length;
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && answers.length === 0; i += 1) await pause(10);
+          const waitingItem = fourthItems()[0];
+          await showPendingCommand();
+          await pause(20);
+          assert(answers.length === 2 && waitingItem?.disposed && fourthItems().length === 1 && fourthItems()[0].visible,
+            'a click while the guide waits on its choices shows them again, with one status bar item');
+          answers[0]('Traces saved');
+          await pause(20);
+          assert(traceCollections.length === collectionsBefore && answers.length === 2 && attachment(fourth.dir).state === 'pending',
+            'the waiting prompt\'s late answer does nothing');
+          answers[1]('Traces saved');
+          for (let i = 0; i < 200 && !finishFourth; i += 1) await pause(10);
+          await showPendingCommand();
+          await pause(20);
+          assert(finishFourth && traceCollections.length === collectionsBefore + 1 && answers.length === 2 && fourthItems().length === 1
+            && fourthItems()[0].text === '$(sync~spin) Collecting traces', 'a click while the collection runs shows no second guide');
+          finishFourth({ status: 'busy', message: 'DETT is still exporting. Finish its File » Export, then retry collection.' });
+          for (let i = 0; i < 200 && remedies.length === 0; i += 1) await pause(10);
+          remedies[0]('Abandon traces');
+          for (let i = 0; i < 200 && !reasonAnswer; i += 1) await pause(10);
+          await showPendingCommand();
+          await pause(20);
+          assert(reasonAnswer && remedies.length === 1 && answers.length === 2 && fourthItems().length === 1,
+            'a click while the abandon reason is asked shows no second guide');
+          reasonAnswer(reason);
+          for (let i = 0; i < 200 && existsSync(reservation); i += 1) await pause(10);
+          assert(attachment(fourth.dir).state === 'abandoned' && attachment(fourth.dir).reason === reason && fourthItems().length === 0,
+            'the kept guide abandons the run, and its status bar item ends');
         } finally {
           mockVscode.window.showInformationMessage = savedInfo;
           mockVscode.window.showWarningMessage = savedWarn;

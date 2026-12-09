@@ -20,9 +20,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   a live window's run, and a window that cannot be verified keeps it, with a refusal that says so. The collection helper
   is recorded the same way as soon as it starts, so no window retries, abandons or releases the inbox while it may still
   run, and a run already copied or abandoned is never collected again. An interrupted Stop never makes a run's traces
-  optional: while the reservation names the run, a missing record counts as pending and is written again. Windows that
-  update the reservation at the same time never remove each other's lock, and reopening the guide while it collects
-  keeps it. Without the inbox, the manual-save guide is unchanged.
+  optional: while the reservation names the run, a missing record counts as pending and is written again, and a Stop
+  that cannot update the reservation keeps the run's traces required. Windows that update the reservation at the same
+  time never remove each other's lock. The lock is published complete, so a window that ends never leaves a partial one,
+  and a lock that names no window LBA can verify is left in place with a refusal that says how to clear it. Reopening
+  the guide while it collects or asks for the abandon reason keeps it; while it waits on its choices, its status bar
+  item shows them again. Without the inbox, the manual-save guide is unchanged.
 
 ### Changed
 

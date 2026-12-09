@@ -2,7 +2,7 @@
 // inbox, run folders and state folder are synthetic temporary folders. No profile, trace or NI tool is touched.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -10,10 +10,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
+/** The fs module the compiled store calls through, so a test can watch or interrupt its writes and links. */
+const fsModule = require('node:fs');
 const {
   ABANDON_TRACES, RETRY_COLLECTION, TRACE_ATTACHMENT_FILE, TRACE_COLLECTION_GUIDE, TRACE_COLLECTION_STEPS, TRACE_INBOX_STALE_MESSAGE,
-  TRACES_SAVED, TraceAttachments, readTraceAttachment, traceAttachmentPolicy, traceInboxPath, traceInboxPathsProblem, traceOwnerState,
-  validateAbandonReason, windowsProcessCreated,
+  TRACES_SAVED, TraceAttachments, readTraceAttachment, traceAttachmentPolicy, traceInboxPath, traceInboxPathsProblem, traceLockClaim,
+  traceLockUnverifiableMessage, traceOwnerState, validateAbandonReason, windowsProcessCreated,
 } = require('../out/traceLifecycle.js');
 
 /** The synthetic extension hosts' Windows creation times; LATER is a host created a minute after. */
@@ -1007,6 +1009,52 @@ test('a run whose Stop could write neither its record nor its reservation is nev
   assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending');
 });
 
+/** The next Start's handling of the inbox (armTraceInbox in src/extension.ts): resume, then release this window's own armed run. */
+function nextStart(window) {
+  const unresolved = window.resume();
+  if (unresolved) return { refused: unresolved };
+  const held = window.reservation();
+  if (held && window.isMine(held) && held.state === 'armed') window.disarm(held.runId);
+  return {};
+}
+
+test('a Stop that cannot take the transition lock keeps its run: the next Start resumes it as pending and never releases it', (t) => {
+  const s = station(t);
+  s.live.add(100).add(300);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  const lock = join(s.stateDir, 'reservation.lock');
+  // Another window holds the transition lock for longer than Stop waits for it.
+  writeFileSync(lock, JSON.stringify({ pid: 300, token: 'host-300', nonce: randomUUID() }));
+  assert.throws(() => window.markPending(one.runId), /Another VS Code window is updating the trace inbox reservation/);
+  assert.equal(window.reservation().state, 'armed');
+  assert.deepEqual(traceAttachmentPolicy(window.attachment(one.runId, one.runFolder)), BLOCKED, 'the armed reservation keeps the traces required');
+  rmSync(lock);
+  const start = nextStart(window);
+  assert.equal(window.reservation()?.state, 'pending', 'the next Start never releases a run that reached Stop');
+  assert.equal(start.refused?.runId, one.runId, 'it completes the pending transition, so the Start is refused with the guide');
+  assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending');
+  assert.deepEqual(traceAttachmentPolicy(window.attachment(one.runId, one.runFolder)), BLOCKED, 'no trace check or launch');
+  window.disarm(one.runId);
+  assert.equal(window.reservation()?.state, 'pending');
+
+  // After a reload the window that stopped has gone: its armed run becomes pending, never released.
+  const two = s.run('20261209-110000-bbbb');
+  window.abandon(one.runId, one.runFolder, 'synthetic reason');
+  const ended = s.store(150);
+  s.live.add(150);
+  ended.arm(two);
+  writeFileSync(lock, JSON.stringify({ pid: 300, token: 'host-300', nonce: randomUUID() }));
+  assert.throws(() => ended.markPending(two.runId), /Another VS Code window is updating the trace inbox reservation/);
+  rmSync(lock);
+  s.live.delete(150);
+  const reloaded = s.store(200, LATER);
+  assert.equal(nextStart(reloaded).refused?.runId, two.runId);
+  assert.equal(reloaded.reservation()?.state, 'pending');
+  assert.equal(readTraceAttachment(two.runFolder)?.state, 'pending');
+});
+
 test('two windows that saw the same ended lock holder: the one that recovers second never removes the lock the first took', (t) => {
   const s = station(t);
   s.live.add(100).add(200);
@@ -1048,11 +1096,10 @@ test('two windows that saw the same ended lock holder: the one that recovers sec
   assert.deepEqual(readdirSync(s.stateDir), [], 'no lock or recovery claim is left');
 });
 
-test('the transition lock: an ended holder\'s lock is recovered, a live holder\'s never, and a claim left by an ended recoverer is recovered', (t) => {
+test('the transition lock: an ended holder\'s lock is recovered; a live holder\'s, or one that names no holder, never', (t) => {
   const s = station(t);
   s.live.add(100).add(300);
   const lock = join(s.stateDir, 'reservation.lock');
-  const claim = (observed) => `${lock}.${createHash('sha256').update(observed).digest('hex').slice(0, 16)}.recover`;
   const window = s.store(100);
   mkdirSync(s.stateDir, { recursive: true });
   const transition = (runId) => window.abandon(runId, s.run(runId).runFolder, 'synthetic reason');
@@ -1067,7 +1114,7 @@ test('the transition lock: an ended holder\'s lock is recovered, a live holder\'
 
   const stranded = JSON.stringify({ pid: 999, token: 'host-999', nonce: 'n-3' });
   writeFileSync(lock, stranded);
-  writeFileSync(claim(stranded), JSON.stringify({ pid: 998, token: 'host-998', nonce: 'n-4' }));
+  writeFileSync(traceLockClaim(lock, stranded), JSON.stringify({ pid: 998, token: 'host-998', nonce: 'n-4' }));
   assert.equal(transition('20261209-120000-cccc').state, 'abandoned', 'a recovery that ended midway does not block the lock');
   assert.deepEqual(readdirSync(s.stateDir), [], 'no lock or claim is left');
 
@@ -1076,6 +1123,138 @@ test('the transition lock: an ended holder\'s lock is recovered, a live holder\'
   assert.throws(() => transition('20261209-130000-dddd'), /Another VS Code window is updating the trace inbox reservation/);
   assert.equal(readFileSync(lock, 'utf8'), live, 'a live holder\'s lock is never removed');
   assert.equal(readTraceAttachment(s.run('20261209-130000-dddd').runFolder), undefined, 'and nothing is written');
+
+  // An empty or partial lock (an interrupted earlier test build) names no holder: never removed, and the refusal says how.
+  for (const legacy of ['', '{"pid":999,"tok']) {
+    writeFileSync(lock, legacy);
+    assert.throws(() => transition('20261209-140000-eeee'), { message: traceLockUnverifiableMessage(s.stateDir) });
+    assert.equal(readFileSync(lock, 'utf8'), legacy, 'a lock that names no holder is left byte for byte');
+  }
+  assert.equal(readTraceAttachment(s.run('20261209-140000-eeee').runFolder), undefined);
+});
+
+/** Records every write and link the store makes to a lock or claim name (not to their temporary names) until the test ends. */
+function watchLockNames(t, stateDir) {
+  const { writeFileSync: write, linkSync: link } = fsModule;
+  const lockName = (file) => typeof file === 'string' && file.startsWith(join(stateDir, 'reservation.lock')) && !file.endsWith('.tmp');
+  const writes = [];
+  const links = [];
+  fsModule.writeFileSync = function watchedWrite(file, ...rest) {
+    if (lockName(file)) writes.push(file);
+    return write.call(this, file, ...rest);
+  };
+  fsModule.linkSync = function watchedLink(from, to) {
+    const content = readFileSync(from, 'utf8');
+    const result = link.call(this, from, to);
+    if (lockName(to)) links.push({ to, content });
+    return result;
+  };
+  t.after(() => {
+    fsModule.writeFileSync = write;
+    fsModule.linkSync = link;
+  });
+  return { writes, links };
+}
+
+test('a lock or claim is published complete: written under a temporary name, then linked, never written in place', (t) => {
+  const s = station(t);
+  s.live.add(100);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  const lock = join(s.stateDir, 'reservation.lock');
+  // An ended holder's lock, so the transition publishes a recovery claim as well as its own lock.
+  const ended = JSON.stringify({ pid: 999, token: 'host-999', nonce: randomUUID() });
+  writeFileSync(lock, ended);
+  const seen = watchLockNames(t, s.stateDir);
+  assert.equal(window.markPending(one.runId)?.state, 'pending');
+  assert.deepEqual(seen.writes, [], 'no lock or claim is ever written in place, so none is ever seen partly written');
+  assert.deepEqual(seen.links.map((entry) => entry.to), [traceLockClaim(lock, ended), lock], 'the claim, then the lock, are each linked');
+  for (const { content } of seen.links) {
+    const holder = JSON.parse(content);
+    assert.deepEqual(Object.keys(holder), ['pid', 'token', 'nonce']);
+    assert.equal(holder.pid, 100);
+    assert.match(holder.nonce, /^[0-9a-f-]{36}$/, 'each from a temporary file that already holds the complete holder record');
+  }
+  assert.deepEqual(readdirSync(s.stateDir), ['reservation.json'], 'no lock, claim or temporary name is left');
+});
+
+test('a host that ends while it publishes the lock leaves no partial lock: a later window takes it at once', (t) => {
+  const s = station(t);
+  s.live.add(100);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  const lock = join(s.stateDir, 'reservation.lock');
+  const write = fsModule.writeFileSync;
+  t.after(() => {
+    fsModule.writeFileSync = write;
+  });
+  let during;
+  let leftover;
+  // The host ends partway through writing the lock's content: what it wrote holds only part of it.
+  fsModule.writeFileSync = function interruptedWrite(file, data, ...rest) {
+    if (typeof file !== 'string' || !file.startsWith(lock)) return write.call(this, file, data, ...rest);
+    fsModule.writeFileSync = write;
+    write(file, String(data).slice(0, 10));
+    leftover = { file, content: readFileSync(file, 'utf8') };
+    during = existsSync(lock) ? readFileSync(lock, 'utf8') : undefined;
+    throw Object.assign(new Error('synthetic end of the host'), { code: 'EIO' });
+  };
+  assert.throws(() => window.markPending(one.runId), /synthetic end of the host/);
+  assert.equal(during, undefined, 'while the lock\'s content was being written, no lock existed');
+  // What the ended host left on disk stays (its cleanup never ran); a later window never reads it.
+  write(leftover.file, leftover.content);
+  s.live.delete(100);
+  const later = s.store(200, LATER);
+  const started = Date.now();
+  assert.equal(nextStart(later).refused?.runId, one.runId, 'a later window takes the lock and makes the run pending');
+  assert.ok(Date.now() - started < 500, 'without waiting out a partial lock');
+  assert.equal(later.reservation().state, 'pending');
+  assert.deepEqual(readdirSync(s.stateDir).filter((name) => name !== 'reservation.json' && name !== 'reservation.lock' && !name.endsWith('.tmp')), []);
+  assert.equal(existsSync(lock), false, 'no lock is left');
+});
+
+test('a chain of recovery claims left by ended windows is recovered at any depth; a running or unverifiable claimant is waited for', (t) => {
+  const s = station(t);
+  s.live.add(100).add(300);
+  const lock = join(s.stateDir, 'reservation.lock');
+  const window = s.store(100);
+  mkdirSync(s.stateDir, { recursive: true });
+  const transition = (runId) => window.abandon(runId, s.run(runId).runFolder, 'synthetic reason');
+  const holder = (pid) => JSON.stringify({ pid, token: `host-${pid}`, nonce: randomUUID() });
+  // An ended lock holder, then one claim per level, each left by a window that ended while it recovered the level above.
+  const plant = (claimants) => {
+    let target = lock;
+    let content = holder(999);
+    const files = [[lock, content]];
+    writeFileSync(lock, content);
+    for (const claimant of claimants) {
+      const claim = traceLockClaim(target, content);
+      writeFileSync(claim, claimant);
+      files.push([claim, claimant]);
+      target = claim;
+      content = claimant;
+    }
+    return files;
+  };
+  plant([holder(998), holder(997), holder(996)]);
+  assert.equal(transition('20261209-100000-aaaa').state, 'abandoned', 'claims ended three deep do not block the lock');
+  assert.deepEqual(readdirSync(s.stateDir), [], 'no lock or claim is left');
+  plant([holder(998), holder(997)]);
+  assert.equal(transition('20261209-110000-bbbb').state, 'abandoned', 'nor two deep');
+  assert.deepEqual(readdirSync(s.stateDir), []);
+
+  for (const [blocker, refusal] of [
+    [holder(300), /Another VS Code window is updating the trace inbox reservation/],
+    ['', { message: traceLockUnverifiableMessage(s.stateDir) }],
+  ]) {
+    const files = plant([holder(998), blocker]);
+    assert.throws(() => transition('20261209-120000-cccc'), refusal);
+    for (const [file, content] of files) assert.equal(readFileSync(file, 'utf8'), content, 'a running or unverifiable claimant keeps every level');
+    for (const [file] of files) rmSync(file);
+  }
+  assert.equal(readTraceAttachment(s.run('20261209-120000-cccc').runFolder), undefined, 'and nothing is written');
 });
 
 test('the post-Stop guide gives the operator\'s stop order exactly', () => {

@@ -73,28 +73,45 @@ and `src/extension.ts` wires it into the Windows capture commands.
   link is never removed from the reservation's own file. If the copy cannot be
   written, the claim is released and Start is refused (*The trace inbox could
   not be reserved*).
-- Transitions run under `reservation.lock`, which is created exclusively.
-  Each one re-reads the reservation and writes it with a temporary file and a
-  rename. The lock names its holder (PID and host token) and carries a random
-  nonce, so two holders never write the same content. Its holder removes it
-  only while it still holds that exact content.
+- Transitions run under `reservation.lock`. Each one re-reads the reservation
+  and writes it with a temporary file and a rename. The lock names its holder
+  (PID and host token) and carries a random nonce, so two holds never have
+  the same content. Its holder removes it only while it still holds that
+  exact content.
+- A lock, like a recovery claim, is published complete. Its full content is
+  written to a unique temporary name (`<name>.<nonce>.tmp`), which is then
+  hard-linked to the lock's name. A link never replaces an existing name, so
+  the lock stays exclusive, and no reader ever sees an empty or partly
+  written lock. The temporary name stays until the hold ends and is removed
+  after the lock's name, so the file never loses one of two links while its
+  name is in use (the Windows rule above). A host that ends while it
+  publishes leaves at most that temporary name, which nothing reads, and the
+  next window takes the lock at once.
 - A lock whose holder has ended (its PID has no process, or this PID with
   another token, which is an earlier host) is recovered without ever removing
   a lock that someone else has taken since:
-  1. The recovering window claims that exact lock content: it creates
-     `reservation.lock.<hash>.recover` exclusively, where the hash is that of
-     the content it read.
-  2. Only the claim's winner re-reads the lock and removes it, and only when
-     it still holds the content read. Nobody else can remove that content,
-     because its holder has ended, so it cannot change between that read and
-     the removal.
+  1. The recovering window claims that exact lock content: it publishes
+     `reservation.lock.<hash>.claim` the same way, where the hash is that of
+     the lock's name and the content it read. The name has a fixed length.
+  2. Only the claim's winner re-reads the lock and removes it (then its
+     temporary name), and only when it still holds the content read. Nobody
+     else can remove that content, because its holder has ended, so it
+     cannot change between that read and the removal.
   3. A window that took the lock meanwhile wrote another nonce, so its lock
      is never removed. The claim is then released.
-- A claim left by a recoverer that ended is recovered the same way, one level
-  deep. A live holder's lock, a lock still being written, and a live claim
-  are waited for (about 1 s). After that, the transition is refused with
-  *Another VS Code window is updating the trace inbox reservation. Try
-  again.*
+- A claim whose claimant has ended is recovered the same way, at any depth:
+  the window follows the chain of claims, recovers the deepest ended claim
+  first, then each level above it, then the lock (up to 64 levels in one
+  pass). A live holder or claimant is waited for (about 1 s). After that, the
+  transition is refused with *Another VS Code window is updating the trace
+  inbox reservation. Try again.*
+- A lock or claim whose content names no holder (empty or unreadable) is
+  never removed: its holder cannot be verified and may be live. Only an
+  interrupted pre-release test build, which wrote its lock in place, can
+  leave one. After the wait, the refusal says so and gives the remedy: close
+  the other VS Code windows, delete the `reservation.lock` files in that
+  folder, then try again. The `.recover` claims of those builds are not
+  read.
 - Arming happens inside the capture command, before the recorder starts:
   1. An unresolved earlier run refuses the Start and shows that run's guide.
      This window's pending run, or one whose window has gone, counts.
@@ -131,8 +148,17 @@ and `src/extension.ts` wires it into the Windows capture commands.
     `resume` writes a missing record of a pending run again, for this
     window's run and for one it takes over, as soon as it can be written;
   - a run that reached Stop is never released by this window as an armed
-    run that did not start, even when neither write succeeded. `resume` then
-    makes it pending.
+    run that did not start, even when Stop could not take the lock or neither
+    write succeeded. `resume` then makes it pending.
+- Stop marks the run as stopped in this window before any step that can
+  fail, including taking the lock. From then on this window never disarms
+  it, and `resume` completes its pending transition. So when Stop cannot take
+  the lock (another window holds it past the wait, or a file error), the
+  armed reservation stays and keeps the run's gates closed, and the next
+  Start's `resume` makes the run pending instead of releasing it. The mark
+  is kept in memory only: after a reload the armed reservation remains, its
+  owner (the earlier host) has gone, and `resume` in any window makes an
+  armed run whose folder exists pending.
 - A failure to record is reported (*its traces stay required*) and never
   holds up Stop.
 - The ADR-0100 guide (an empty `NITraces` and its watcher) is not started for
@@ -151,11 +177,18 @@ and `src/extension.ts` wires it into the Windows capture commands.
     traces**.
 - A *Traces pending* status bar item reopens a dismissed guide. It uses the
   internal, uncontributed command `labviewBenchmarkActor.showPendingTraces`.
-- While a run's guide is active (its prompt is open or its collection runs),
-  reopening that run's guide keeps it: no second guide offers **Traces
-  saved** for a run that is being copied. Each guide has its own status bar
-  item, so a guide that ends removes only its own item, never the item of a
-  newer guide.
+- Reopening a run's guide (from its status bar item) depends on what the
+  guide is doing:
+  - while its collection runs, or while it asks for the abandon reason, the
+    guide is kept: no second guide offers **Traces saved** for a run that is
+    being copied, and none interrupts the reason;
+  - while it only waits on its choices, they are shown again, because a
+    notification that VS Code has hidden never answers. The waiting guide is
+    retired, so its late answer is ignored, and the new guide keeps what the
+    old one learned (its remedy, a lost reservation). A lost run's guide is
+    shown again the same way.
+- Each guide has its own status bar item, so a guide that ends removes only
+  its own item, never the item of a newer guide.
 - Activation on Windows resumes this window's pending run and shows its guide.
 
 ### Collection
@@ -320,7 +353,11 @@ and `src/extension.ts` wires it into the Windows capture commands.
   PID was reused. The transition lock names its holder by PID and host token,
   without a creation time, so a dead holder's PID reused by another process
   makes transitions wait and then ask to try again until that process ends;
-  this fails closed. Activation can still query a foreign owner synchronously
+  this fails closed. A lock or claim that names no holder (only an
+  interrupted pre-release test build leaves one) also fails closed: it stays
+  until the operator deletes it, as the refusal says. A host that ends while
+  it publishes a lock or claim leaves a stray `.tmp` name in the storage
+  folder; nothing reads or removes it. Activation can still query a foreign owner synchronously
   (#228). A
   collection queries the new helper's creation time synchronously, once,
   bounded at 5 s.
@@ -391,13 +428,22 @@ inbox folders, and covers:
   window's takeover, writes the record again; a record that cannot be written
   still leaves the reservation pending and the traces required until resume
   can write it; a run whose Stop wrote neither is not disarmed, and resume
-  makes it pending;
+  makes it pending; a Stop that cannot take the lock keeps its run: the next
+  Start's resume makes it pending and never releases it, its gates stay
+  closed meanwhile, and after a reload another window's resume makes it
+  pending;
 - the transition lock: two windows that saw the same ended holder, where the
   second to recover never removes the lock the first took and only one runs
-  a transition at a time; an ended holder's lock, this PID's earlier host's
-  lock and a claim left by an ended recoverer are recovered, with nothing
-  left behind; a live holder's lock is never removed and the transition is
-  refused;
+  a transition at a time; an ended holder's lock and this PID's earlier
+  host's lock are recovered, with nothing left behind; a live holder's lock,
+  and an empty or partly written lock (which names no holder), are never
+  removed, and the transition is refused, the latter with the remedy;
+- a lock or claim written only under a temporary name and then linked, never
+  written in place; a host that ends while publishing leaves no partial lock,
+  so the next window takes it at once; chains of claims left by ended
+  windows, three and two deep, recovered with nothing left behind; and a
+  running or unverifiable claimant two deep waited for, with every level
+  left in place and nothing written;
 - the guide's exact stop order;
 - the Windows-only inbox path and the run folder layout rule.
 
@@ -410,9 +456,11 @@ synthetic profile and a fake collector:
 - **Traces saved** collects once and checks the run copy;
 - a busy writer keeps the run pending, and its trace check is refused;
 - **Abandon traces** records the reason and frees the inbox;
-- reopening the guide while its collection runs keeps that guide and offers
-  nothing again, and a guide that ends leaves a newer guide's status bar item
-  shown.
+- reopening the guide while its collection runs, or while it asks for the
+  abandon reason, keeps that guide and offers nothing again; reopening it
+  while it waits on its choices shows them again, with one status bar item,
+  and the old prompt's late answer does nothing (also for a lost run); a
+  guide that ends leaves a newer guide's status bar item shown.
 
 The harness runs under a synthetic `USERPROFILE`, so a host's own inbox
 cannot change other tests. Native acceptance on the VMware guest remains
