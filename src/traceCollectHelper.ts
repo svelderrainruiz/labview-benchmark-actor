@@ -216,8 +216,14 @@ namespace LbaTraceCollect
             List<string> members = new List<string>();
             foreach (string name in Names(plan, "members")) members.Add(SafeName(name));
             foreach (string name in Names(plan, "discard")) Discard(SafeName(name), members);
-            foreach (string name in members) sources.Add(OpenSource(name));
-            foreach (SafeFileHandle source in sources) snapshots.Add(Snapshot(source));
+            foreach (string name in members)
+            {
+                // Each snapshot is taken as soon as its source is open: an attribute-only write to an earlier source
+                // while a later part is being opened must show as a change, not be absorbed into its baseline.
+                SafeFileHandle source = OpenSource(name);
+                sources.Add(source);
+                snapshots.Add(Snapshot(source));
+            }
 
             if (Text(plan, "mode") == "compare")
             {
@@ -350,12 +356,15 @@ namespace LbaTraceCollect
 
         // The inbox entries Node's planner classifies (the suffixes arrive in open), sorted by name: an unrelated file such
         // as desktop.ini, or another enumeration order, is not a change, while a new part, a competing export or a
-        // second DETT is. OrdinalIgnoreCase matches at least every name the planner's lower-casing does.
+        // second DETT is. OrdinalIgnoreCase matches at least every name the planner's lower-casing does. Like the planner,
+        // a name that is not an exact Windows basename is checked before any suffix: the approved listing held none, so a
+        // late one (such as Capture.000001.xml. with its trailing dot) is a change whatever it ends with.
         static string CandidateKey(List<Entry> entries)
         {
             List<Entry> chosen = new List<Entry>();
             foreach (Entry entry in entries)
             {
+                if (!PlannerBasename(entry.Name)) { chosen.Add(entry); continue; }
                 foreach (string suffix in candidateSuffixes)
                 {
                     if (entry.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) { chosen.Add(entry); break; }
@@ -363,6 +372,17 @@ namespace LbaTraceCollect
             }
             chosen.Sort((left, right) => string.CompareOrdinal(left.Name, right.Name));
             return json.Serialize(Listing(chosen));
+        }
+
+        // The planner's exact-basename rule (planTraceInbox refuses any other name as invalid-name).
+        static bool PlannerBasename(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.EndsWith(".", StringComparison.Ordinal) || name.EndsWith(" ", StringComparison.Ordinal)) return false;
+            foreach (char character in name)
+            {
+                if (character < ' ' || "\\/:<>?\"*|".IndexOf(character) >= 0) return false;
+            }
+            return true;
         }
 
         // A refusal after publication but before the receipt withdraws the published folder only while it provably holds

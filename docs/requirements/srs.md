@@ -4877,7 +4877,7 @@ progressively.
   The Windows collection transaction (`src/traceCollect.ts`, ADR-0103) is
   implemented as an exported API: a Windows PowerShell 5.1 `Add-Type` helper
   with held handle-relative reparse-refusing paths, read-share-only sources
-  (`busy`), staging/verification on the run volume (the published folder is
+  snapshotted as each is opened (`busy`), staging/verification on the run volume (the published folder is
   listed again after hashing; a file added before the receipt is `conflict`
   and left in place; published members stay open read-shared only until the
   receipt is committed, so a writer, rename or delete of a member in that
@@ -4890,8 +4890,9 @@ progressively.
   identity), leaving a folder that holds anything else in place as
   `conflict`, inbox
   recheck (`changed`) comparing only the planner's
-  candidate entries, so unrelated files stay ignored while late parts and
-  competing exports are refused, no-replace publication, a run-local receipt
+  candidate entries, so unrelated files stay ignored while late parts,
+  competing exports and late names the planner refuses as not exact Windows
+  basenames (such as a trailing dot) are refused, no-replace publication, a run-local receipt
   that counts as evidence only when it is valid UTF-8 with canonical real UTC
   timestamps (`publishedUtc` read when publication is requested), recovery by
   verification, a matching-receipt no-op confirmed only after a final

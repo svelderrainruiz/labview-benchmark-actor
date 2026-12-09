@@ -1,7 +1,7 @@
 // T-141 (ADR-0103): the post-Stop trace collection transaction. Host-free cases script a fake helper; the Windows cases
 // run the real Windows PowerShell helper on synthetic temp trees only and skip elsewhere.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn as spawnProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
@@ -11,6 +11,7 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 
@@ -588,17 +589,25 @@ function recoveryFixture() {
   return fixture;
 }
 
-function mutateDuringReceiptHash(fixture, mutation, delayMs = 20) {
+function mutateDuringReceiptHash(fixture, mutation, delayMs = 20, launch = spawnTraceCollector) {
   let resolveMutation;
   let rejectMutation;
   const mutationDone = new Promise((resolve, reject) => {
     resolveMutation = resolve;
     rejectMutation = reject;
   });
+  // Handled at once: a helper that fails early rejects this before the test awaits it.
+  mutationDone.catch(() => undefined);
   const spawn = (command, args) => {
-    const child = spawnTraceCollector(command, args);
+    const child = launch(command, args);
     const write = child.stdin.write.bind(child.stdin);
     let scheduled = false;
+    // A helper that fails (or never starts) before the receipt is sent never runs the mutation: settle with that, so
+    // the test reaches its assertions and fixture cleanup instead of awaiting forever. The collection deadline bounds
+    // a helper that neither sends nor exits.
+    child.once('close', () => {
+      if (!scheduled) rejectMutation(new Error('The helper closed before the receipt was sent, so the mutation never ran.'));
+    });
     child.stdin.write = (chunk, ...writeArgs) => {
       if (!scheduled && typeof chunk === 'string' && chunk.includes('"op":"receipt"')) {
         scheduled = true;
@@ -635,6 +644,29 @@ function beforeOp(pattern, action) {
   };
   return { spawn, fired: () => fired };
 }
+
+test('host-free: the receipt-hash mutation hook settles, without mutating, when the helper closes before the receipt', async () => {
+  // As when Add-Type is blocked: the helper fails before any receipt is sent (here it cannot even start).
+  const absent = join(tmpdir(), `lba-missing-helper-${randomBytes(8).toString('hex')}`, 'powershell.exe');
+  let mutated = false;
+  const hook = mutateDuringReceiptHash(null, () => { mutated = true; }, 0, (_command, args) => spawnTraceCollector(absent, args));
+  let state = 'pending';
+  hook.mutationDone.then(() => { state = 'resolved'; }, () => { state = 'rejected'; });
+  let closed;
+  const result = await fake({
+    spawn: (command, args) => {
+      const child = hook.spawn(command, args);
+      closed = new Promise((resolve) => child.once('close', resolve));
+      return child;
+    },
+  });
+  assert.equal(result.status, 'io-error');
+  await closed;
+  await new Promise(setImmediate);
+  assert.equal(state, 'rejected', 'settled as soon as the helper closed, so the test can assert and clean up');
+  await assert.rejects(hook.mutationDone, /closed before the receipt was sent/);
+  assert.equal(mutated, false);
+});
 
 async function expectCollected(fixture, expected) {
   const before = inboxDigest(fixture);
@@ -1351,6 +1383,170 @@ test('windows: a file added to the published folder after the receipt commit mak
     fixture.cleanup();
   }
   ran.push('post-commit destination addition');
+});
+
+// A separate process holds an exclusive read-write-handle oplock (FSCTL_REQUEST_OPLOCK) on one file: another program's
+// open of that file breaks it and then waits inside the file system until the holder closes its handle on `release`.
+const OPLOCK_SOURCE = String.raw`
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public static class LbaTestOplock
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle handle, uint code, IntPtr input, int inputSize, IntPtr output, int outputSize, IntPtr returned, IntPtr overlapped);
+
+    public static int Run(string path)
+    {
+        // GENERIC_READ, share read/write/delete, OPEN_EXISTING, FILE_FLAG_OVERLAPPED.
+        SafeFileHandle handle = CreateFileW(path, 0x80000000, 7, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+        if (handle.IsInvalid) { Console.Out.WriteLine("open-failed " + Marshal.GetLastWin32Error()); return 2; }
+        IntPtr input = Marshal.AllocHGlobal(12);
+        IntPtr output = Marshal.AllocHGlobal(24);
+        IntPtr overlapped = Marshal.AllocHGlobal(32);
+        for (int offset = 0; offset < 32; offset += 4) Marshal.WriteInt32(overlapped, offset, 0);
+        for (int offset = 0; offset < 24; offset += 4) Marshal.WriteInt32(output, offset, 0);
+        // REQUEST_OPLOCK_INPUT_BUFFER: version 1, length 12, read | handle | write caching, REQUEST_OPLOCK_INPUT_FLAG_REQUEST.
+        Marshal.WriteInt16(input, 0, 1);
+        Marshal.WriteInt16(input, 2, 12);
+        Marshal.WriteInt32(input, 4, 7);
+        Marshal.WriteInt32(input, 8, 1);
+        Marshal.WriteInt16(output, 0, 1);
+        Marshal.WriteInt16(output, 2, 24);
+        ManualResetEvent broken = new ManualResetEvent(false);
+        Marshal.WriteIntPtr(overlapped, IntPtr.Size * 2 + 8, broken.SafeWaitHandle.DangerousGetHandle());
+        if (DeviceIoControl(handle, 0x00090240, input, 12, output, 24, IntPtr.Zero, overlapped)) { Console.Out.WriteLine("not-granted"); return 3; }
+        int error = Marshal.GetLastWin32Error();
+        if (error != 997) { Console.Out.WriteLine("not-granted " + error); return 3; }
+        Console.Out.WriteLine("armed");
+        broken.WaitOne();
+        Console.Out.WriteLine("broken");
+        Console.In.ReadLine();
+        handle.Dispose();
+        return 0;
+    }
+}
+`;
+const OPLOCK_BOOTSTRAP = [
+  "$ErrorActionPreference='Stop'",
+  '$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))',
+  'Add-Type -TypeDefinition $s -Language CSharp | Out-Null',
+  'exit [LbaTestOplock]::Run([Console]::In.ReadLine())',
+].join(';');
+
+async function oplock(path) {
+  const holder = spawnProcess(traceCollectorCommand().command,
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', OPLOCK_BOOTSTRAP],
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const exited = new Promise((resolve) => holder.once('close', resolve));
+  holder.stderr.resume();
+  const lines = createInterface({ input: holder.stdout })[Symbol.asyncIterator]();
+  const line = async () => (await lines.next()).value;
+  holder.stdin.write(`${Buffer.from(OPLOCK_SOURCE, 'utf8').toString('base64')}\n${path}\n`);
+  const armed = await line();
+  if (armed !== 'armed') {
+    holder.kill();
+    throw new Error(`The test oplock was not granted: ${armed}`);
+  }
+  return {
+    /** Resolves 'broken' once another program's open of the file is waiting on the oplock. */
+    broken: line(),
+    release: async () => { holder.stdin.end('release\n'); await exited; },
+    stop: async () => { if (holder.exitCode === null && holder.signalCode === null) holder.kill(); await exited; },
+  };
+}
+
+/**
+ * Holds the open of `held` inside the file system while the helper opens its sources (armed just before the plan is
+ * forwarded), and touches `touched`, a source the helper opened before `held`, while that open waits.
+ */
+function touchWhileOpening(fixture, held, touched, mtime) {
+  const state = { touched: false, done: Promise.resolve(), stop: async () => undefined };
+  const spawn = (command, args) => {
+    const child = spawnTraceCollector(command, args);
+    const write = child.stdin.write.bind(child.stdin);
+    let planned = false;
+    child.stdin.write = (chunk, ...writeArgs) => {
+      if (planned || typeof chunk !== 'string' || !chunk.includes('"op":"plan"')) return write(chunk, ...writeArgs);
+      planned = true;
+      state.done = (async () => {
+        let lock;
+        try {
+          lock = await oplock(join(fixture.inbox, held));
+          state.stop = lock.stop;
+        } finally {
+          write(chunk, ...writeArgs);
+        }
+        if ((await lock.broken) !== 'broken') throw new Error(`The helper never opened ${held}.`);
+        utimesSync(join(fixture.inbox, touched), new Date(), mtime);
+        state.touched = true;
+        await lock.release();
+      })();
+      state.done.catch(() => undefined);
+      return true;
+    };
+    return child;
+  };
+  return { spawn, state };
+}
+
+test('windows: an attribute write to an opened source while a later part is being opened is busy, not absorbed', native, async () => {
+  // The plan opens the DETT first and the last split part last; the DETT is touched while the last part's open waits.
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>', 'Capture.000001.xml': '<b/>' };
+  const fixture = tree(inbox);
+  const outcomes = [];
+  const attempt = async (mtime) => {
+    const hook = touchWhileOpening(fixture, 'Capture.000001.xml', DETT, mtime);
+    try {
+      const result = await collect(fixture, { spawn: hook.spawn });
+      await hook.state.stop();
+      await hook.state.done;
+      assert.ok(hook.state.touched, 'the DETT was touched while the last part was being opened');
+      outcomes.push(result.status);
+      return result;
+    } finally {
+      await hook.state.stop();
+    }
+  };
+  try {
+    const first = await attempt(new Date('2030-01-01T00:00:00Z'));
+    if (first.status === 'busy') assert.deepEqual(listing(fixture.run), [], 'nothing is staged, published or receipted');
+    outcomes.push((await collect(fixture)).status);
+    const receipt = readFileSync(join(fixture.run, 'trace-collection.json'));
+    const matching = await attempt(new Date('2031-01-01T00:00:00Z'));
+    if (matching.status === 'busy') assert.deepEqual(readFileSync(join(fixture.run, 'trace-collection.json')), receipt, 'the receipt is untouched');
+    outcomes.push((await collect(fixture)).status);
+    assert.deepEqual(outcomes, ['busy', 'collected', 'busy', 'already-collected'],
+      'first collection, retry, matching-receipt check, retry');
+    assert.deepEqual(listing(join(fixture.run, 'NITraces')), Object.keys(inbox).sort());
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('source touched while a later source opens', 'source touched while a later source opens on a matching receipt');
+});
+
+test('windows: a late name the planner rejects is changed after the recheck, whatever it ends with', native, async () => {
+  // A trailing dot or space is not an exact Windows basename (planTraceInbox: invalid-name); Node's fs creates the names
+  // through the \\?\ namespace, as NI or a script could.
+  const outcomes = {};
+  for (const late of ['Capture.000001.xml.', 'desktop.ini ']) {
+    const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
+    try {
+      const result = await collect(fixture, { beforePublish: () => writeFileSync(join(fixture.inbox, late), '<late/>') });
+      assert.ok(listing(fixture.inbox).includes(late), `${JSON.stringify(late)} kept its exact name`);
+      outcomes[late] = result.status;
+      if (result.status === 'changed') assert.deepEqual(listing(fixture.run), [], 'nothing is published and no receipt is written');
+    } finally {
+      fixture.cleanup();
+    }
+  }
+  assert.deepEqual(outcomes, { 'Capture.000001.xml.': 'changed', 'desktop.ini ': 'changed' });
+  ran.push('late trailing-dot part name', 'late trailing-space name');
 });
 
 test('windows integration cases run', native, () => {

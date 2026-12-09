@@ -88,12 +88,15 @@ staging and temporary-receipt names, and the planner's candidate suffixes
    published.
 6. `publish` (with the receipt text Node built) → the helper re-checks that
    every held source is unchanged and that the inbox's **candidate entries**
-   (names ending in a candidate suffix, case-insensitively, compared as a
+   (names ending in a candidate suffix, case-insensitively, plus any name the
+   planner would refuse as `invalid-name` — not an exact Windows basename,
+   e.g. a trailing dot or space — whatever it ends with, compared as a
    name-sorted set with their folder/reparse flags) still equal those Node
    approved at `recheck` (else `changed`; this closes the window between
    `recheck` and `publish`). Other files, such as `desktop.ini`, and the
    enumeration order are ignored, as LBA-REQ-141 requires, while a new split
-   part, a competing export or a second DETT is still `changed`. The helper
+   part, a competing export, a second DETT or a late invalid name such as
+   `Capture.000001.xml.` is still `changed`. The helper
    then renames staging to `NITraces` and verifies the published copy again
    (listing it before and again after hashing). Each published member is
    opened with share `FILE_SHARE_READ` only (no write, no delete sharing),
@@ -221,7 +224,10 @@ Node seals only the bytes the helper holds.
   **signal**: a writer that closes between writes is not detected, so the
   explicit acknowledgement in the next slice remains required. While held,
   sources cannot be written, renamed or deleted. Each source's length,
-  last-write time and change time are snapshotted by handle at open and
+  last-write time and change time are snapshotted by handle immediately after
+  that source is opened, before the next source is opened (so an attribute
+  write to an earlier source while a later part is being opened shows as a
+  change rather than being absorbed into its baseline), and
   compared after its copy, again after an existing destination is re-hashed,
   and again at `commit` or before a recovered receipt. Any difference (a part still
   growing or touched, e.g. through an attribute write the read-only share
@@ -392,9 +398,15 @@ and a short last part, no files, DETT only, missing inbox,
 gap, competing sets, leftover `.det`/`.nitrace`/`.csv`, identical (no-op) and
 different (conflict, untouched) destinations, a source held open for writing
 (`busy`), a source whose last-write time changes after its copy (`busy` at
-commit, nothing published, retry collects), a late part written at the
+commit, nothing published, retry collects), an opened source touched while a
+later split part's open is held inside the file system by a test oplock
+(`busy` on a first collection and on a matching receipt instead of
+`collected`/`already-collected`; retries collect, then confirm), a late part
+written at the
 ready/commit pause and one written after the recheck, just before `publish`
-(both `changed`, nothing published, retry collects), a split part added just
+(both `changed`, nothing published, retry collects), late names the planner
+refuses — `Capture.000001.xml.` (trailing dot) and `desktop.ini ` (trailing
+space) — written after the recheck (`changed`, nothing published), a split part added just
 before the matching-receipt `confirm` (`changed`, receipt and destination
 untouched), a file added to the published folder while it is verified
 (`conflict`, no receipt, the file left in place, retry `conflict`), a
