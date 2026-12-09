@@ -410,8 +410,13 @@ validation (one DETT `.txt`, one NI I/O Trace XML family) in
 Windows interactive Start/Stop observations travel together through
 `capture-meta.json`, assembly and the capture builder; trace-check expectations
 never substitute the review host's timezone. Legacy missing metadata stays absent.
-No inbox filesystem adapter, reservation or required-attachment workflow is
-enabled. [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) names the
+`src/traceCollect.ts` exports the Windows collection transaction
+([ADR-0103](adr/ADR-0103-trace-collection-transaction.md)): one Windows
+PowerShell 5.1 `Add-Type` helper holds handle-relative, reparse-refusing paths
+and read-share-only sources, stages and verifies on the run volume, rechecks
+the inbox, publishes `NITraces` without replacement and writes a run-local
+receipt. Nothing calls it yet: no reservation, Stop-flow, acknowledgement or
+required-attachment workflow is enabled. [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) names the
 missing Windows safe-handle/no-replace primitives, the durable lifecycle boundary
 for #206/#207/#208, and the remaining native/release gates. The released DRS pin
 and default manual-save/Linux routes are unchanged.
@@ -568,6 +573,7 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0100](adr/ADR-0100-guided-trace-save-and-check.md) | Guide the manual trace save and check the traces before DIAdem | WIN |
 | [ADR-0101](adr/ADR-0101-issue-write-target-boundary.md) | One exact four-repository issue/comment write boundary | WIN |
 | [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) | Trace inbox planning and the safe collection boundary | WIN |
+| [ADR-0103](adr/ADR-0103-trace-collection-transaction.md) | Windows post-Stop trace collection transaction | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |

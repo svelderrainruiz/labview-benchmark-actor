@@ -37,6 +37,12 @@ interface Candidates {
 // As DRS `orderedIoTraceXmlFiles`: `<base>.NNNNNN.xml` is part NNNNNN of `<base>.xml`.
 const SPLIT_PART = /^(.*?)\.(\d{6})\.xml$/i;
 
+/**
+ * Lower-case suffixes of every name the planner classifies (DETT, XML base or part, competing export). Any other name
+ * (e.g. desktop.ini) is ignored; the collection helper's final inbox checks compare only names with these suffixes.
+ */
+export const TRACE_INBOX_CANDIDATE_SUFFIXES: readonly string[] = Object.freeze(['.txt', '.xml', '.det', '.nitrace', '.csv']);
+
 /** Classifies by extension as DRS `traceKindOf` does; other files (e.g. desktop.ini) are not candidates. */
 function candidates(names: readonly string[]): Candidates {
   const found: Candidates = { dett: [], xml: [], competing: 0 };
@@ -46,13 +52,13 @@ function candidates(names: readonly string[]): Candidates {
       throw new TraceInboxError('invalid-name', 'Inbox enumeration must contain only exact Windows basenames.');
     }
     const lower = name.toLowerCase();
+    if (!TRACE_INBOX_CANDIDATE_SUFFIXES.some((suffix) => lower.endsWith(suffix))) continue;
     const split = SPLIT_PART.exec(name);
     if (lower.endsWith('.txt')) found.dett.push({ name, kind: 'dett', sequence: 0 });
     else if (split) found.xml.push({ name, kind: 'iotrace', sequence: Number(split[2]), base: split[1], split: true });
     else if (lower.endsWith('.xml')) found.xml.push({ name, kind: 'iotrace', sequence: 0, base: name.slice(0, -4), split: false });
     // The collector copies only the .txt and the XML family; a leftover binary or CSV export makes the run ambiguous for DRS.
-    else if (/\.(?:det|nitrace|csv)$/.test(lower)) found.competing += 1;
-    else continue;
+    else found.competing += 1;
     if (seen.has(lower)) throw new TraceInboxError('duplicate', 'The inbox contains duplicate case-insensitive trace names.');
     seen.add(lower);
   }
