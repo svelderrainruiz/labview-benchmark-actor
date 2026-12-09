@@ -518,6 +518,58 @@ async function terminate(child, ended, label, { timeoutMs = TERMINATION_TIMEOUT_
   throw new Error(`Termination unconfirmed: ${label} did not end within ${timeoutMs} ms of being killed.`, cause === undefined ? undefined : { cause });
 }
 
+/** Kills the collection helper from a callback, as an interruption would, and waits (bounded) for its exit. */
+const interrupt = (helper, options) => terminate(helper, exitOf(helper), 'the collection helper', options);
+
+/**
+ * Returns `result` only if its helper is confirmed to have exited, so a test may inspect what the attempt left or run
+ * another collection. An io-error with `cleanup: 'unconfirmed'` (with or without a `cause`, which is kept) fails the test
+ * as termination unconfirmed instead: its helper may still hold the traces or its staging.
+ */
+function requireTerminated(result, label = 'the collection helper') {
+  const { cause } = result;
+  if (result.cleanup === 'unconfirmed') {
+    throw new Error(`Termination unconfirmed: ${label} was not confirmed to have exited (${result.status}), so nothing it left is inspected and nothing is retried.${cause === undefined ? '' : ` Cause: ${cause}`}`, cause === undefined ? undefined : { cause });
+  }
+  // The collector keeps a cause only with unconfirmed cleanup; any other is still the test's own failure.
+  if (cause !== undefined) throw cause;
+  return result;
+}
+
+test('host-free: an interrupted attempt whose helper is not confirmed gone fails as termination unconfirmed before any inspection or retry', async () => {
+  // The callback kills the helper; its stdout ends at once, which ends the collection's wait on the callback, but the
+  // process exit arrives only in the confirmed control. The callback's own bounded wait is still running then.
+  const interrupted = async (exits) => {
+    const helper = scripted();
+    const child = helper.process;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.stdin.removeAllListeners('finish');
+    child.kill = (signal = 'SIGTERM') => {
+      child.killed = true;
+      child.stdout.end();
+      if (exits && child.signalCode === null) setImmediate(() => { child.signalCode = signal; child.emit('exit', null, signal); });
+      return true;
+    };
+    let pending;
+    const result = await fake(helper, { exitGraceMs: 20, onReady: () => (pending = interrupt(child, { timeoutMs: 50 })) });
+    return { result, pending };
+  };
+  const confirmed = await interrupted(true);
+  assert.equal(confirmed.result.status, 'io-error', confirmed.result.message);
+  assert.equal(requireTerminated(confirmed.result), confirmed.result, 'a confirmed exit may be inspected and retried');
+  await confirmed.pending;
+  const unconfirmed = await interrupted(false);
+  assert.deepEqual([unconfirmed.result.status, unconfirmed.result.cleanup, 'cause' in unconfirmed.result], ['io-error', 'unconfirmed', false],
+    'an io-error without a cause, which a check of cause and status alone lets through');
+  assert.throws(() => requireTerminated(unconfirmed.result),
+    /^Error: Termination unconfirmed: the collection helper was not confirmed to have exited \(io-error\), so nothing it left is inspected and nothing is retried\.$/);
+  await assert.rejects(unconfirmed.pending, /^Error: Termination unconfirmed: the collection helper did not end within 50 ms of being killed\.$/);
+  const failed = new Error('a silent probe');
+  assert.throws(() => requireTerminated({ status: 'io-error', cleanup: 'unconfirmed', message: 'm', cause: failed }),
+    (error) => /^Termination unconfirmed: .* Cause: Error: a silent probe$/.test(error.message) && error.cause === failed);
+});
+
 test('host-free: a callback that never settles is bounded by the deadline and by the helper\'s exit', async () => {
   const never = () => new Promise(() => undefined);
   const started = Date.now();
@@ -1245,10 +1297,11 @@ test('windows: an interrupted transaction is recovered by verification on retry'
     let helper;
     const killed = await collect(fixture, {
       spawn: (command, args) => (helper = spawnTraceCollector(command, args)),
-      onReady: () => terminate(helper, exitOf(helper), 'the collection helper'),
+      onReady: () => interrupt(helper),
     });
-    // An onReady failure (termination unconfirmed) on a live helper comes back as its cause.
-    if (killed.cause) throw killed.cause;
+    // Nothing is inspected or retried unless the killed helper is confirmed gone; a cause (an onReady failure on a live
+    // helper) is kept in that failure.
+    requireTerminated(killed);
     assert.equal(killed.status, 'io-error');
     const leftover = listing(fixture.run);
     assert.equal(leftover.length, 1);
@@ -1498,6 +1551,7 @@ test('windows: an abort or a closed protocol at the seal pause withdraws the pub
     const fixture = tree(inbox);
     try {
       const result = await collect(fixture, { spawn: replacingSeal(replace) });
+      requireTerminated(result);
       assert.equal(result.status, 'io-error', `${label}: ${result.message}`);
       assert.deepEqual(listing(fixture.run), [], `${label}: no NITraces, staging or receipt is left`);
       await expectCollected(fixture, inbox);
@@ -1777,17 +1831,21 @@ const OPLOCK_BOOTSTRAP = [
 ].join(';');
 
 const OPLOCK_ARM_TIMEOUT_MS = 30_000;
+const OPLOCK_BREAK_TIMEOUT_MS = 60_000;
 const OPLOCK_EXIT_TIMEOUT_MS = 10_000;
 
 /**
  * Starts the oplock holder and returns at once, so a caller can register `stop` (kill the holder if it is still
  * running, then wait at most `killTimeoutMs` for it to end, else reject as termination unconfirmed) before waiting on
- * `armed`. `armed` resolves to `{ broken, release }` once the oplock is granted; otherwise, including when the holder is
- * silent for `armTimeoutMs`, it stops the holder and rejects. `release` lets the holder close its handle and waits at
- * most `exitTimeoutMs` for it to exit, then stops it.
+ * `armed`. Every `stop` shares that one attempt, and if it fails every wait on the holder rejects with its error. `armed`
+ * resolves to `{ broken, release }` once the oplock is granted; otherwise, including when the holder is silent for
+ * `armTimeoutMs`, it stops the holder and rejects. `broken` resolves 'broken' once another open of the file waits on the
+ * oplock, or undefined if the holder ended first; a holder silent for `breakTimeoutMs` is stopped and `broken` rejects.
+ * `release` lets the holder close its handle and waits at most `exitTimeoutMs` for it to exit, then stops it.
  */
 function oplock(path, {
   armTimeoutMs = OPLOCK_ARM_TIMEOUT_MS,
+  breakTimeoutMs = OPLOCK_BREAK_TIMEOUT_MS,
   exitTimeoutMs = OPLOCK_EXIT_TIMEOUT_MS,
   killTimeoutMs = TERMINATION_TIMEOUT_MS,
   spawn = spawnProcess,
@@ -1799,27 +1857,40 @@ function oplock(path, {
   holder.on('error', () => undefined);
   holder.stdin.on('error', () => undefined);
   holder.stderr.resume();
-  const stop = (cause) => terminate(holder, exited, 'the test oplock holder', { timeoutMs: killTimeoutMs, cause });
+  // A holder that could not be stopped never ends its output: its failed stop must end every wait on that output.
+  let stopping;
+  let stopFailed;
+  const failed = new Promise((_resolve, reject) => { stopFailed = reject; });
+  failed.catch(() => undefined);
+  const stop = (cause) => (stopping ??= terminate(holder, exited, 'the test oplock holder', { timeoutMs: killTimeoutMs, cause })
+    .catch((error) => { stopFailed(error); throw error; }));
   const lines = createInterface({ input: holder.stdout })[Symbol.asyncIterator]();
-  const line = async () => (await lines.next()).value;
-  holder.stdin.write(`${Buffer.from(OPLOCK_SOURCE, 'utf8').toString('base64')}\n${path}\n`);
-  let timer;
-  const deadline = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`The test oplock holder did not arm within ${armTimeoutMs} ms.`)), armTimeoutMs);
-  });
-  const armed = (async () => {
+  const line = () => Promise.race([lines.next().then((reply) => reply.value), failed]);
+  /** The holder's next line within `ms`; on a failure or the deadline the holder is stopped and the wait rejects. */
+  const within = async (ms, late) => {
+    let timer;
+    const deadline = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(late)), ms); });
     try {
-      const reply = await Promise.race([line(), deadline]);
-      if (reply !== 'armed') throw new Error(`The test oplock was not granted: ${reply ?? 'the holder exited before arming'}`);
+      return await Promise.race([line(), deadline]);
     } catch (error) {
       await stop(error);
       throw error;
     } finally {
       clearTimeout(timer);
     }
+  };
+  holder.stdin.write(`${Buffer.from(OPLOCK_SOURCE, 'utf8').toString('base64')}\n${path}\n`);
+  const armed = (async () => {
+    const reply = await within(armTimeoutMs, `The test oplock holder did not arm within ${armTimeoutMs} ms.`);
+    if (reply !== 'armed') {
+      const refused = new Error(`The test oplock was not granted: ${reply ?? 'the holder exited before arming'}`);
+      await stop(refused);
+      throw refused;
+    }
+    const broken = within(breakTimeoutMs, `The oplocked file was not opened within ${breakTimeoutMs} ms.`);
+    broken.catch(() => undefined);
     return {
-      /** Resolves 'broken' once another program's open of the file is waiting on the oplock. */
-      broken: line(),
+      broken,
       release: async () => {
         holder.stdin.end('release\n');
         if (await settledWithin(exited.then(() => 'closed'), exitTimeoutMs) !== 'closed') await stop();
@@ -1834,13 +1905,15 @@ function oplock(path, {
  * Holds the open of `held` inside the file system while the helper opens its sources (armed just before the plan is
  * forwarded), and touches `touched`, a source the helper opened before `held`, while that open waits. The holder's
  * `stop` is registered as soon as it is spawned, and the helper's exit runs it, so the holder never outlives the
- * collection; `done` settles only after the holder has exited.
+ * collection. `done` settles only after the holder has ended, or rejects as termination unconfirmed (within the kill
+ * bound) when it cannot be stopped; a successful stop does not complete the operation: `done` then settles from the
+ * holder's own outcome.
  */
 function touchWhileOpening(fixture, held, touched, mtime, holderOptions = {}) {
   const state = { touched: false, done: Promise.resolve(), stop: async () => undefined };
   const spawn = (command, args) => {
     const child = spawnTraceCollector(command, args);
-    // Unconfirmed termination is reported by `done` and by the caller's own `stop`, not by this hook.
+    // A failed stop reaches `done` (and the caller's own `stop`) through the holder's waits, so it is not reported here.
     child.once('close', () => { state.stop().catch(() => undefined); });
     const write = child.stdin.write.bind(child.stdin);
     let planned = false;
@@ -1884,6 +1957,58 @@ test('host-free: the test oplock holder is stopped and awaited when it is silent
   await stopped.stop();
   assert.ok(exited(stopped.process), 'cleanup is available before arming and waits for the exit');
   await assert.rejects(stopped.armed, /not granted: the holder exited before arming/);
+  const unbroken = oplock('unused', { command: process.execPath, args: ['-e', 'console.log("armed"); setInterval(() => {}, 1 << 30)'], breakTimeoutMs: 200 });
+  await assert.rejects((await unbroken.armed).broken, /^Error: The oplocked file was not opened within 200 ms\.$/);
+  assert.ok(exited(unbroken.process), 'an armed holder whose file is never opened is stopped at its deadline');
+});
+
+test('host-free: the oplock hook\'s done rejects as termination unconfirmed when the helper\'s exit cannot stop the armed holder', async () => {
+  // A synthetic holder arms at once and never reports 'broken'; the unstoppable one ignores its kill and never closes.
+  // The "helper" is a real echo process, so its echo of the plan shows that the hook forwarded it after arming.
+  const holder = (stoppable) => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.exitCode = null;
+    child.signalCode = null;
+    child.stdin.once('data', () => child.stdout.write('armed\n'));
+    child.kill = (signal = 'SIGTERM') => {
+      if (stoppable && child.signalCode === null) {
+        child.signalCode = signal;
+        child.stdout.end();
+        setImmediate(() => { child.emit('exit', null, signal); child.emit('close', null, signal); });
+      }
+      return true;
+    };
+    return child;
+  };
+  const run = async (stoppable) => {
+    const hook = touchWhileOpening({ inbox: 'unused' }, 'held.xml', 'touched.txt', new Date(), {
+      spawn: () => holder(stoppable), command: 'unused', args: [], killTimeoutMs: 20,
+    });
+    const helper = hook.spawn(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)']);
+    const closed = new Promise((resolve) => helper.once('close', resolve));
+    let echoed = '';
+    const forwarded = new Promise((resolve) => {
+      helper.stdout.on('data', (chunk) => { echoed += chunk; if (echoed.includes('"op":"plan"')) resolve('forwarded'); });
+    });
+    helper.stdin.write('{"op":"plan"}\n');
+    try {
+      assert.equal(await settledWithin(forwarded, 10_000), 'forwarded', 'the plan is forwarded once the holder has armed');
+    } finally {
+      helper.kill();
+      assert.equal(await settledWithin(closed.then(() => 'closed'), 10_000), 'closed');
+    }
+    // The helper's exit has run the hook's stop, whose kill bound is 20 ms.
+    const outcome = await settledWithin(hook.state.done.then(() => 'resolved', (error) => error), 100);
+    return { outcome: String(outcome), touched: hook.state.touched };
+  };
+  assert.deepEqual(await run(false), {
+    outcome: 'Error: Termination unconfirmed: the test oplock holder did not end within 20 ms of being killed.', touched: false,
+  }, 'a holder that survives its stop fails done within the bound');
+  assert.deepEqual(await run(true), { outcome: 'Error: The helper never opened held.xml.', touched: false },
+    'after a successful stop, done reports the holder\'s own outcome, never a completed operation');
 });
 
 test('windows: the oplock hook stops a silent holder when the helper exits or arming times out', native, async () => {
@@ -1904,12 +2029,13 @@ test('windows: the oplock hook stops a silent holder when the helper exits or ar
         return child;
       },
     });
+    requireTerminated(died);
     assert.equal(died.status, 'io-error', 'the helper died while the holder was silent');
     await assert.rejects(killed.state.done, /not granted: the holder exited before arming/);
     assert.ok(exited(killed.state.holder), 'the helper exit stopped the holder');
     assert.equal(killed.state.touched, false);
     const timedOut = touchWhileOpening(fixture, 'Capture.000001.xml', DETT, new Date(), { ...silent, armTimeoutMs: 200 });
-    const collected = await collect(fixture, { spawn: timedOut.spawn });
+    const collected = requireTerminated(await collect(fixture, { spawn: timedOut.spawn }));
     await assert.rejects(timedOut.state.done, /^Error: The test oplock holder did not arm within 200 ms\.$/);
     assert.ok(exited(timedOut.state.holder), 'the arming deadline stopped the holder');
     assert.equal(collected.status, 'collected', 'the plan is forwarded once arming fails');
@@ -1927,7 +2053,7 @@ test('windows: an attribute write to an opened source while a later part is bein
   const attempt = async (mtime) => {
     const hook = touchWhileOpening(fixture, 'Capture.000001.xml', DETT, mtime);
     try {
-      const result = await collect(fixture, { spawn: hook.spawn });
+      const result = requireTerminated(await collect(fixture, { spawn: hook.spawn }));
       await hook.state.stop();
       await hook.state.done;
       assert.ok(hook.state.touched, 'the DETT was touched while the last part was being opened');
@@ -1940,11 +2066,11 @@ test('windows: an attribute write to an opened source while a later part is bein
   try {
     const first = await attempt(new Date('2030-01-01T00:00:00Z'));
     if (first.status === 'busy') assert.deepEqual(listing(fixture.run), [], 'nothing is staged, published or receipted');
-    outcomes.push((await collect(fixture)).status);
+    outcomes.push(requireTerminated(await collect(fixture)).status);
     const receipt = readFileSync(join(fixture.run, 'trace-collection.json'));
     const matching = await attempt(new Date('2031-01-01T00:00:00Z'));
     if (matching.status === 'busy') assert.deepEqual(readFileSync(join(fixture.run, 'trace-collection.json')), receipt, 'the receipt is untouched');
-    outcomes.push((await collect(fixture)).status);
+    outcomes.push(requireTerminated(await collect(fixture)).status);
     assert.deepEqual(outcomes, ['busy', 'collected', 'busy', 'already-collected'],
       'first collection, retry, matching-receipt check, retry');
     assert.deepEqual(listing(join(fixture.run, 'NITraces')), Object.keys(inbox).sort());
@@ -1961,7 +2087,7 @@ test('windows: a late name the planner rejects is changed after the recheck, wha
   for (const late of ['Capture.000001.xml.', 'desktop.ini ']) {
     const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
     try {
-      const result = await collect(fixture, { beforePublish: () => writeFileSync(join(fixture.inbox, late), '<late/>') });
+      const result = requireTerminated(await collect(fixture, { beforePublish: () => writeFileSync(join(fixture.inbox, late), '<late/>') }));
       assert.ok(listing(fixture.inbox).includes(late), `${JSON.stringify(late)} kept its exact name`);
       outcomes[late] = result.status;
       if (result.status === 'changed') assert.deepEqual(listing(fixture.run), [], 'nothing is published and no receipt is written');
@@ -1990,8 +2116,12 @@ test('windows: one attempt per run folder: an overlapping attempt is busy before
     let afterSecond;
     // The second starts while the first holds the run. If it is admitted it stages too, and only then lets the first go on.
     const second = collect(fixture, { onReady: async () => { count(); hold.release(); await first; } }).then((result) => {
-      afterSecond = listing(fixture.run);
-      hold.release();
+      try {
+        requireTerminated(result, 'the second attempt\'s helper');
+        afterSecond = listing(fixture.run);
+      } finally {
+        hold.release();
+      }
       return result;
     });
     const [a, b] = await Promise.all([first, second]);
@@ -2022,14 +2152,14 @@ test('windows: run admission is keyed by the folder\'s identity: another case or
     paused = await pausedCollection(fixture);
     const outcomes = {};
     for (const [label, runFolder] of Object.entries(aliases)) {
-      const result = await collectTraces({ inbox: fixture.inbox, runFolder, timeoutMs: 120_000 });
+      const result = requireTerminated(await collectTraces({ inbox: fixture.inbox, runFolder, timeoutMs: 120_000 }), `the ${label} attempt's helper`);
       outcomes[label] = result.status;
     }
     const published = listing(fixture.run).filter((name) => !OWNED_NAME.test(name));
     // The same inbox into a different run folder is a separate admission.
-    outcomes['other run'] = (await collectTraces({ inbox: fixture.inbox, runFolder: other, timeoutMs: 120_000 })).status;
+    outcomes['other run'] = requireTerminated(await collectTraces({ inbox: fixture.inbox, runFolder: other, timeoutMs: 120_000 }), 'the other run\'s helper').status;
     paused.release();
-    outcomes.first = (await paused.result).status;
+    outcomes.first = requireTerminated(await paused.result).status;
     assert.deepEqual(outcomes, { ...Object.fromEntries(Object.keys(aliases).map((label) => [label, 'busy'])), 'other run': 'collected', first: 'collected' });
     assert.deepEqual(published, [], 'no alias published anything while the first attempt held the run');
     assert.deepEqual(listing(fixture.run), ['NITraces', 'trace-collection.json']);
@@ -2190,11 +2320,12 @@ test('windows: an attempt that dies holding run admission does not block the run
       spawn: (command, args) => (helper = spawnTraceCollector(command, args)),
       onReady: async () => {
         ownedByAttempt = await probe.held();
-        await terminate(helper, exitOf(helper), 'the collection helper');
+        await interrupt(helper);
       },
     });
-    // An onReady failure (a silent probe, termination unconfirmed) on a live helper comes back as its cause.
-    if (killed.cause) throw killed.cause;
+    // The retry runs only once the killed helper is confirmed gone; a cause (a silent probe, or the helper surviving its
+    // kill) is kept in that failure.
+    requireTerminated(killed);
     assert.equal(ownedByAttempt, true, 'the probe has the running attempt\'s own admission mutex open');
     assert.equal(killed.status, 'io-error');
     // The probe's handle kept the mutex object alive, so the killed owner abandoned it.
