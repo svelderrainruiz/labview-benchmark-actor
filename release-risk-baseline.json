@@ -1,6 +1,6 @@
 {
   "schema": "labview-benchmark-actor/release-risk-baseline@1",
-  "releaseVersion": "3.0.1",
+  "releaseVersion": "3.1.0",
   "assessedAt": "2026-12-05T23:02:55.174Z",
   "source": {
     "workbenchVersion": "0.15.0",
