@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url);
 const { installPinnedDrs } = require('../out/drsPin.js');
 const { checkDrsTraces } = require('../out/drsRuntime.js');
 const { execFileRunner } = require('../out/captureClip.js');
+const { captureUtcOffset, traceGate } = require('../out/traceCheck.js');
 
 const shell = process.env.LBA_DRS_TRACE_CHECK_SHELL || (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
 
@@ -117,6 +118,39 @@ try {
   for (const hidden of [root, notRun, 'not-a-run', installationRoot]) assert(!cause.includes(hidden), `the cause names no path: ${cause}`);
   assert.equal(await treeDigest(notRun), before, 'the refused check leaves the folder unchanged');
   cases += 1;
+
+  // (e) #216, DRS v0.3.0: the 3.1.0 trace shape. capture.json records the capture's UTC offsets, as LBA writes them;
+  // NITraces holds a text-only DETT export and an NI I/O Trace XML split set (a base and one numbered part) whose
+  // times have a decimal comma. LBA passes the capture's own offset, as captureUtcOffset gives it.
+  const local = (ms) => {
+    const day = new Date(ms + 60 * 60_000);
+    const two = (n) => String(n).padStart(2, '0');
+    return `${two(day.getUTCHours())}:${two(day.getUTCMinutes())}:${two(day.getUTCSeconds())}`;
+  };
+  const fraction = (ms, places) => String((ms % 1000) * 10 ** (places - 3)).padStart(places, '0');
+  const dettRow = (k, ms) => `${k}\t${local(ms)}.${fraction(ms, 7)}\tSynthetic VI.vi\tSynthetic Event\t1\t0\t\r\n`;
+  const ioXml = (ms) => [
+    '<?xml version="1.0" encoding="utf-8" standalone="yes"?>', '<iotracelog> ',
+    '\t<call type="VISA" description="viWrite" process="0x00001092" thread="0x0000141E">',
+    '\t\t<status type="success" code="0x00000000" name="VI_SUCCESS">Synthetic status text.</status>',
+    `\t\t<input time="${local(ms)},${fraction(ms, 4)}">`, '\t\t</input>',
+    `\t\t<output time="${local(ms + 1)},${fraction(ms + 1, 4)}" />`, '\t</call>', '</iotracelog>', '',
+  ].join('\r\n');
+  const shaped = await makeRun(captures, 'run-55555555-5555-4555-8555-555555555555', {
+    'Main Application Instance.txt': dettRow(0, startMs + 50) + dettRow(1, startMs + 150),
+    'Capture.xml': ioXml(startMs + 60),
+    'Capture.000001.xml': ioXml(startMs + 160),
+  });
+  const capture = JSON.parse(captureJson);
+  capture.meta = { ...capture.meta, utcOffsetMinutes: 60, stopUtcOffsetMinutes: 60 };
+  await writeFile(path.join(shaped, 'capture.json'), JSON.stringify(capture));
+  const current = await checked(shaped, { expectUtcOffset: captureUtcOffset(shaped) });
+  assert.equal(current.verdict, 'pass', JSON.stringify(current.findings));
+  assert.equal(traceGate(current), 'open');
+  assert.deepEqual(current.inputs, { dettDet: false, dettTxt: true, ioTraceCapture: false, ioTraceExport: true });
+  assert.deepEqual(current.utcOffset, { minutes: 60, source: 'capture' });
+  assert.deepEqual(current.dett, { count: 2, firstS: 0.05, lastS: 0.15 });
+  assert.deepEqual(current.ioTrace, { count: 2, firstS: 0.06, lastS: 0.16 });
 
   console.log(`drs-trace-check-real: PASS -- ${cases} cases against the pinned DRS ${pin.version} tools/check-traces.ps1 through ${shell}`);
 } finally {

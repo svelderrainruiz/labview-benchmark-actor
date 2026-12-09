@@ -4477,7 +4477,7 @@ progressively.
   - The VSIX holds no NI binary, help file, manual or licensed example, and no code that unlocks, checks or
     bypasses a license.
   - The first pin is DRS v0.1.0. The pin moves only after a DRS release, and the archive and `drs-pin.json` are
-    replaced together. LBA 3.0.1 pins DRS v0.2.0 (#195).
+    replaced together. LBA 3.0.1 pins DRS v0.2.0 (#195); LBA 3.1.0 pins DRS v0.3.0 (#216).
 - Verification: Planned. `npm test` with a synthetic archive and pin: a matching archive, one changed byte in
   the archive, one changed byte in an unpacked station file, and a pin that names another archive (T-121). At
   release, the packaged VSIX's file list is inspected for the archive, `drs-pin.json` and the absence of NI
@@ -4786,10 +4786,12 @@ progressively.
   `tools/check-traces.ps1`) and `node test/extension-activation.mjs` (the guide's actions and automatic check,
   the gate for `fail`, `warn`, `pass`, no traces, a station that cannot check and a check that cannot run, and
   Check Traces for Capture), with a fake station check that follows `drs-trace-check@1` (T-129).
-  `node test/drs-trace-check-real.mjs` (#195) runs the real `tools/check-traces.ps1` from the pinned DRS v0.2.0
-  archive through `checkDrsTraces` on synthetic `run-<uuid>` folders: no traces is a `warn` with only
+  `node test/drs-trace-check-real.mjs` (#195) runs the real `tools/check-traces.ps1` from the pinned DRS v0.3.0
+  (#216) archive through `checkDrsTraces` on synthetic `run-<uuid>` folders: no traces is a `warn` with only
   `no-traces`, two `.det` files a `fail` with the `nitraces` `two-traces` finding, `-ExpectUtcOffset:-05:00` is
-  accepted, a folder not named `run-<uuid>` is refused with a cause naming no path, and no run folder changes.
+  accepted, a folder not named `run-<uuid>` is refused with a cause naming no path, a run with capture UTC
+  offsets, a text-only DETT export and a decimal-comma NI I/O Trace XML split set is a `pass` dated by the capture
+  offset, and no run folder changes.
   The repeated stage 6 capture on 3.0.1 is the demonstration on the laptop, recorded as a verdict only.
 
 ### LBA-REQ-130: Issues are filed only on the four allowlisted repositories

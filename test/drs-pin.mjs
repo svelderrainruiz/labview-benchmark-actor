@@ -147,13 +147,13 @@ const shippedCache = await mkdtemp(path.join(os.tmpdir(), 'lba-drs-shipped-'));
 try {
   const shipped = fileURLToPath(new URL('../drs/', import.meta.url));
   const { pin, installationRoot } = await installPinnedDrs(shipped, shippedCache);
-  assert.equal(pin.version, 'v0.2.0');
-  assert.equal(pin.archive, 'diadem-reviewer-station-v0.2.0.zip');
-  assert.equal(pin.sha256, 'e787a34d1e5f05c86147a50f9e9749d3b4a2364332adc86bd7778cacdbcfeab3');
-  // DRS v0.2.0 is the first pinned release that carries the read-only trace check (LBA-REQ-129).
+  assert.equal(pin.version, 'v0.3.0');
+  assert.equal(pin.archive, 'diadem-reviewer-station-v0.3.0.zip');
+  assert.equal(pin.sha256, '7c341b42b758ec2970bb9f5c9483ca0f6704eed4b6b08ddd520520ad42e3e2e3');
+  // The pinned release carries the read-only trace check (LBA-REQ-129), first pinned with DRS v0.2.0.
   await readFile(path.join(installationRoot, 'tools', 'check-traces.ps1'));
   await verifyDrsInstallation(path.join(shipped, 'drs-pin.json'), path.join(shipped, pin.archive), installationRoot);
-  assert.deepEqual((await readdir(shipped)).sort(), ['diadem-reviewer-station-v0.2.0.zip', 'drs-pin.json']);
+  assert.deepEqual((await readdir(shipped)).sort(), ['diadem-reviewer-station-v0.3.0.zip', 'drs-pin.json']);
 } finally {
   await rm(shippedCache, { recursive: true, force: true });
 }
