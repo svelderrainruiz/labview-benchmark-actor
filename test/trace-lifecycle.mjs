@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 const fsModule = require('node:fs');
 const {
   ABANDON_TRACES, RETRY_COLLECTION, TRACE_ATTACHMENT_FILE, TRACE_COLLECTION_GUIDE, TRACE_COLLECTION_STEPS, TRACE_INBOX_STALE_MESSAGE,
-  TRACES_SAVED, TraceAttachments, readTraceAttachment, traceAttachmentPolicy, traceInboxPath, traceInboxPathsProblem, traceLockClaim,
+  TRACES_SAVED, TraceAttachments, readTraceAttachment, removeEmptyRunFolder, traceAttachmentPolicy, traceInboxPath, traceInboxPathsProblem, traceLockClaim,
   traceLockChainMessage, traceLockStorageMessage, traceLockUnverifiableMessage, traceOwnerState, validateAbandonReason, windowsProcessCreated,
 } = require('../out/traceLifecycle.js');
 
@@ -1461,6 +1461,400 @@ test('round 10: the first terminal outcome wins: a second abandon keeps the firs
   assert.equal((await window.collect(three.runId)).status, 'copied');
   assert.throws(() => window.abandon(three.runId, three.runFolder, 'too late'), /already copied/);
   assert.equal(readTraceAttachment(three.runFolder).state, 'copied');
+});
+
+/**
+ * Makes a run's record or stored outcome unreadable in one way: invalid contents, a directory at its path (EISDIR), a
+ * read that fails with EBUSY, or a read that fails with an error that has no code. Returns the problem a refusal names
+ * and how to restore the file.
+ */
+function spoil(t, file, how) {
+  const text = readFileSync(file, 'utf8');
+  if (how === 'invalid contents') {
+    writeFileSync(file, '{"schema": "lba-trace-attachment@1", "state": ');
+    return { problem: 'invalid contents', restore: () => writeFileSync(file, text) };
+  }
+  if (how === 'EISDIR') {
+    rmSync(file);
+    mkdirSync(file);
+    return { problem: 'EISDIR', restore: () => { rmSync(file, { recursive: true }); writeFileSync(file, text); } };
+  }
+  const read = fsModule.readFileSync;
+  t.after(() => { fsModule.readFileSync = read; });
+  const failure = how === 'EBUSY'
+    ? Object.assign(new Error('synthetic EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    : new Error('synthetic read failure without a code');
+  fsModule.readFileSync = function spoiled(target, ...rest) {
+    if (target === file) throw failure;
+    return read.call(this, target, ...rest);
+  };
+  return { problem: how === 'EBUSY' ? 'EBUSY' : 'Error: synthetic read failure without a code', restore: () => { fsModule.readFileSync = read; } };
+}
+
+const SPOILS = ['invalid contents', 'EISDIR', 'EBUSY', 'no code'];
+
+/** A refusal that names the unreadable file and its problem, records nothing and says to retry once it can be read. */
+const unreadableRefusal = (file, problem) => (error) => {
+  assert.ok(error.message.includes(` in ${file} (${problem}), `), error.message);
+  assert.match(error.message, /records no other outcome and keeps the run's trace inbox reservation\. Try again once that file can be read\.$/);
+  return true;
+};
+
+test('round 11 (a): an abandon while the run\'s copied or abandoned record cannot be read is refused; nothing is written or released', async (t) => {
+  const refusing = refuseRemoval(t);
+  const s = station(t);
+  const reservation = join(s.stateDir, 'reservation.json');
+  const outcomes = join(s.stateDir, 'outcomes');
+  const window = s.store(100);
+  const refusesEveryWay = (run) => {
+    const file = join(run.runFolder, TRACE_ATTACHMENT_FILE);
+    const first = readFileSync(file, 'utf8');
+    for (const how of SPOILS) {
+      const spoiled = spoil(t, file, how);
+      assert.throws(() => window.abandon(run.runId, run.runFolder, 'a later reason'), unreadableRefusal(file, spoiled.problem), how);
+      spoiled.restore();
+      assert.deepEqual([window.reservation()?.runId, window.reservation()?.state], [run.runId, 'pending'], `${how}: the reservation is kept`);
+      assert.equal(existsSync(outcomes), false, `${how}: no outcome is stored`);
+      assert.equal(readFileSync(file, 'utf8'), first, `${how}: once the record can be read, the first outcome is intact`);
+    }
+  };
+
+  const one = s.run('20261209-100000-aaaa');
+  await copiedUnreleased(s, refusing, window, one);
+  refusesEveryWay(one);
+  assert.throws(() => window.abandon(one.runId, one.runFolder, 'a later reason'), /already copied/);
+  assert.equal(window.resume(), undefined, 'once it can be read, the copied run is settled');
+  assert.deepEqual(readTraceAttachment(one.runFolder).files, { dett: 1, iotrace: 2 });
+
+  const two = s.run('20261209-110000-bbbb');
+  window.arm(two);
+  window.markPending(two.runId);
+  refusing.add(reservation);
+  assert.throws(() => window.abandon(two.runId, two.runFolder, 'the first reason'), /EPERM/);
+  refusing.delete(reservation);
+  refusesEveryWay(two);
+  assert.throws(() => window.abandon(two.runId, two.runFolder, 'a later reason'), /already abandoned \(the first reason\); that first reason is kept/);
+  assert.equal(readTraceAttachment(two.runFolder).reason, 'the first reason');
+  assert.equal(window.resume(), undefined);
+
+  // An abandoned record written without a reason is still the first outcome.
+  const three = s.run('20261209-120000-cccc');
+  window.arm(three);
+  window.markPending(three.runId);
+  const file = join(three.runFolder, TRACE_ATTACHMENT_FILE);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), state: 'abandoned' }));
+  assert.throws(() => window.abandon(three.runId, three.runFolder, 'a later reason'), /already abandoned \(no reason recorded\)/);
+  assert.equal(readTraceAttachment(three.runFolder).reason, undefined);
+});
+
+test('round 11 (b): a record that names another run is never taken for no outcome: abandon and collection are refused', async (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  const file = join(one.runFolder, TRACE_ATTACHMENT_FILE);
+  const own = JSON.parse(readFileSync(file, 'utf8'));
+  for (const state of ['pending', 'copied']) {
+    const text = JSON.stringify({ ...own, runId: '20261209-090000-zzzz', state });
+    writeFileSync(file, text);
+    assert.throws(() => window.abandon(one.runId, one.runFolder, 'a reason'), unreadableRefusal(file, 'it names run "20261209-090000-zzzz"'), state);
+    s.replies.push({ status: 'collected', receipt });
+    const collected = await window.collect(one.runId);
+    s.replies.length = 0;
+    assert.equal(collected.status, 'pending', state);
+    assert.ok(collected.remedy.includes(`${file} (it names run "20261209-090000-zzzz")`), collected.remedy);
+    assert.equal(s.calls.length, 0, `${state}: the collector is not called`);
+    assert.equal(readFileSync(file, 'utf8'), text, `${state}: the other run's record is not changed`);
+    assert.deepEqual([window.reservation()?.runId, window.reservation()?.state], [one.runId, 'pending'], `${state}: the reservation is kept`);
+    assert.equal(window.resume()?.runId, one.runId, `${state}: resume neither settles nor releases the run`);
+    assert.equal(existsSync(join(s.stateDir, 'outcomes')), false);
+  }
+});
+
+test('round 11 (c): a stored abandonment that cannot be read is never taken for no outcome: no collection, no release', async (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  renameSync(one.runFolder, `${one.runFolder}-moved`);
+  const remove = fsModule.rmSync;
+  t.after(() => { fsModule.rmSync = remove; });
+  fsModule.rmSync = function failing(target, ...rest) {
+    if (typeof target === 'string' && target.endsWith('reservation.json')) throw Object.assign(new Error('synthetic EBUSY'), { code: 'EBUSY' });
+    return remove.call(this, target, ...rest);
+  };
+  assert.throws(() => window.abandon(one.runId, one.runFolder, 'moved away'), /synthetic EBUSY/);
+  fsModule.rmSync = remove;
+  const stored = join(s.stateDir, 'outcomes', `run-${one.runId}.json`);
+  assert.deepEqual([window.reservation()?.runId, window.reservation()?.state], [one.runId, 'pending'], 'the outcome is stored; its release failed');
+  for (const how of SPOILS) {
+    const spoiled = spoil(t, stored, how);
+    s.replies.push({ status: 'collected', receipt });
+    const collected = await window.collect(one.runId);
+    s.replies.length = 0;
+    assert.equal(collected.status, 'pending', how);
+    assert.ok(collected.remedy.includes(` in ${stored} (${spoiled.problem}), `), collected.remedy);
+    assert.equal(s.calls.length, 0, `${how}: the collector is never called`);
+    assert.deepEqual(traceAttachmentPolicy(window.attachment(one.runId, one.runFolder)), BLOCKED, `${how}: the gates stay closed`);
+    assert.equal(window.resume()?.runId, one.runId, `${how}: resume keeps the run pending`);
+    assert.throws(() => window.abandon(one.runId, one.runFolder, 'a later reason'), unreadableRefusal(stored, spoiled.problem), how);
+    spoiled.restore();
+    assert.deepEqual([window.reservation()?.runId, window.reservation()?.state], [one.runId, 'pending'], `${how}: the reservation is kept`);
+  }
+  assert.equal(window.resume(), undefined, 'once the outcome can be read, resume settles the run');
+  assert.equal(window.reservation(), undefined);
+  assert.equal(s.calls.length, 0, 'still with no collection');
+  const record = window.attachment(one.runId, one.runFolder);
+  assert.deepEqual([record?.state, record?.reason], ['abandoned', 'moved away']);
+});
+
+test('round 11 (d): an outcome that appears while the collector runs is never overwritten by copied', async (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const appearing = (run, write) => {
+    window.arm(run);
+    window.markPending(run.runId);
+    const file = join(run.runFolder, TRACE_ATTACHMENT_FILE);
+    s.replies.push(() => {
+      write(file, JSON.parse(readFileSync(file, 'utf8')));
+      return { status: 'collected', receipt };
+    });
+    return file;
+  };
+
+  const one = s.run('20261209-100000-aaaa');
+  const oneFile = appearing(one, (file, record) => writeFileSync(file, JSON.stringify({ ...record, state: 'abandoned', reason: 'abandoned meanwhile' })));
+  const abandoned = await window.collect(one.runId);
+  assert.deepEqual([abandoned.status, abandoned.record?.state, abandoned.record?.reason], ['settled', 'abandoned', 'abandoned meanwhile']);
+  assert.equal(readTraceAttachment(one.runFolder).reason, 'abandoned meanwhile', 'the abandoned record is not overwritten');
+  assert.equal(JSON.parse(readFileSync(oneFile, 'utf8')).files, undefined);
+  assert.equal(window.reservation(), undefined, 'the run is settled');
+  assert.equal(s.checks.length, 0, 'an abandoned run is not checked');
+
+  const two = s.run('20261209-110000-bbbb');
+  appearing(two, (file, record) => writeFileSync(file, JSON.stringify({ ...record, state: 'copied', attempts: 7, files: { dett: 1, iotrace: 9 } })));
+  const copied = await window.collect(two.runId);
+  assert.deepEqual([copied.status, copied.record?.attempts], ['settled', 7]);
+  assert.deepEqual(readTraceAttachment(two.runFolder).files, { dett: 1, iotrace: 9 }, 'the earlier copied record is kept');
+  assert.deepEqual(s.checks, [{ runFolder: two.runFolder, runId: two.runId }], 'its one check is queued');
+
+  const three = s.run('20261209-120000-cccc');
+  const threeFile = appearing(three, (file) => writeFileSync(file, '{"schema": '));
+  const unreadable = await window.collect(three.runId);
+  assert.equal(unreadable.status, 'pending');
+  assert.equal(unreadable.result, undefined);
+  assert.ok(unreadable.remedy.includes(` in ${threeFile} (invalid contents), `), unreadable.remedy);
+  assert.match(unreadable.remedy, /The traces this collection copied are in the run folder\.$/);
+  assert.equal(readFileSync(threeFile, 'utf8'), '{"schema": ', 'the unreadable record is not overwritten');
+  assert.deepEqual([window.reservation()?.runId, window.reservation()?.state], [three.runId, 'pending'], 'the reservation is kept');
+  assert.equal(s.calls.length, 3);
+});
+
+test('round 11: a stored outcome is read strictly: invalid contents or another run is unreadable, never absent; a digest name round-trips', (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  const outcomes = join(s.stateDir, 'outcomes');
+  mkdirSync(outcomes, { recursive: true });
+  const file = join(outcomes, `run-${one.runId}.json`);
+  const valid = {
+    schema: 'lba-trace-outcome@1', runId: one.runId, runFolder: one.runFolder, state: 'abandoned', reason: 'stored', attempts: 1,
+    updatedUtc: '2026-12-09T10:00:00.000Z',
+  };
+  const invalid = [
+    ['not JSON', '{"schema": '], ['null', 'null'], ['a number', '5'], ['an array', '[]'],
+    ['schema', { ...valid, schema: 'lba-trace-outcome@0' }], ['runId', { ...valid, runId: 7 }], ['runFolder', { ...valid, runFolder: null }],
+    ['state', { ...valid, state: 'copied' }], ['reason', { ...valid, reason: 3 }], ['attempts', { ...valid, attempts: 1.5 }],
+    ['updatedUtc', { ...valid, updatedUtc: 0 }],
+  ];
+  for (const [label, value] of invalid) {
+    writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+    const record = window.attachment(one.runId, one.runFolder);
+    assert.deepEqual([record?.state, record?.remedy], ['pending', `The stored trace outcome of this run in ${outcomes} could not be read.`], label);
+    assert.throws(() => window.abandon(one.runId, one.runFolder, 'a reason'), unreadableRefusal(file, 'invalid contents'), label);
+    assert.equal(window.resume(), undefined, label);
+    assert.equal(existsSync(file), true, `${label}: reconcile leaves it`);
+    assert.equal(readTraceAttachment(one.runFolder), undefined, `${label}: and writes nothing into the folder`);
+  }
+  writeFileSync(file, JSON.stringify({ ...valid, runId: '20261209-090000-zzzz' }));
+  assert.throws(() => window.abandon(one.runId, one.runFolder, 'a reason'), unreadableRefusal(file, 'it names run "20261209-090000-zzzz"'));
+  writeFileSync(file, JSON.stringify(valid));
+  assert.deepEqual([window.attachment(one.runId, one.runFolder)?.state, window.attachment(one.runId, one.runFolder)?.reason], ['abandoned', 'stored']);
+  assert.equal(window.resume(), undefined);
+  assert.deepEqual([readTraceAttachment(one.runFolder)?.state, readTraceAttachment(one.runFolder)?.reason], ['abandoned', 'stored']);
+  assert.equal(existsSync(file), false);
+
+  // A run ID that is not a plain name is stored under its digest, and written back from there.
+  const odd = s.run('synthetic run 1');
+  window.arm(odd);
+  window.markPending(odd.runId);
+  const moved = `${odd.runFolder}-moved`;
+  renameSync(odd.runFolder, moved);
+  window.abandon(odd.runId, odd.runFolder, 'moved away');
+  const names = readdirSync(outcomes);
+  assert.equal(names.length, 1);
+  assert.match(names[0], /^run-[0-9a-f]{32}\.json$/);
+  assert.equal(window.attachment(odd.runId, odd.runFolder)?.reason, 'moved away');
+  renameSync(moved, odd.runFolder);
+  assert.equal(window.resume(), undefined);
+  assert.deepEqual([readTraceAttachment(odd.runFolder)?.state, readTraceAttachment(odd.runFolder)?.reason], ['abandoned', 'moved away']);
+  assert.deepEqual(readdirSync(outcomes), []);
+});
+
+test('round 11: reconcile writes only into a record that is missing or pending, at most 64 a call, and never fails resume', (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const outcomes = join(s.stateDir, 'outcomes');
+  mkdirSync(outcomes, { recursive: true });
+  const store = (run, name = `run-${run.runId}.json`) => {
+    const file = join(outcomes, name);
+    writeFileSync(file, JSON.stringify({
+      schema: 'lba-trace-outcome@1', runId: run.runId, runFolder: run.runFolder, state: 'abandoned', reason: `stored for ${run.runId}`,
+      attempts: 0, updatedUtc: '2026-12-09T10:00:00.000Z',
+    }));
+    return file;
+  };
+  const record = (run, value) => {
+    const text = JSON.stringify({ schema: 'lba-trace-attachment@1', runId: run.runId, state: 'pending', updatedUtc: '', attempts: 0, ...value });
+    writeFileSync(join(run.runFolder, TRACE_ATTACHMENT_FILE), text);
+    return text;
+  };
+  const one = s.run('20261209-100000-aaaa');
+  const misnamed = store(one, 'run-20261209-100000-zzzz.json');
+  const two = s.run('20261209-110000-bbbb');
+  const twoRecord = record(two, { runId: '20261209-090000-yyyy' });
+  const twoStored = store(two);
+  const three = s.run('20261209-120000-cccc');
+  const threeRecord = record(three, { state: 'copied', attempts: 1, files: { dett: 1, iotrace: 1 } });
+  const threeStored = store(three);
+  const four = s.run('20261209-130000-dddd');
+  record(four, {});
+  const fourStored = store(four);
+
+  const link = fsModule.linkSync;
+  t.after(() => { fsModule.linkSync = link; });
+  fsModule.linkSync = () => {
+    fsModule.linkSync = link;
+    throw Object.assign(new Error('synthetic ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  };
+  assert.equal(window.resume(), undefined, 'a lock that cannot be taken does not fail resume');
+  assert.deepEqual(readdirSync(outcomes).sort(), [misnamed, twoStored, threeStored, fourStored].map((file) => file.slice(outcomes.length + 1)).sort(),
+    'every stored outcome stays');
+  assert.equal(readTraceAttachment(four.runFolder).state, 'pending');
+
+  assert.equal(window.resume(), undefined);
+  assert.equal(existsSync(misnamed), true, 'a file not named for its run is left alone');
+  assert.equal(readTraceAttachment(one.runFolder), undefined);
+  assert.equal(readFileSync(join(two.runFolder, TRACE_ATTACHMENT_FILE), 'utf8'), twoRecord, 'another run\'s record is never overwritten');
+  assert.equal(existsSync(twoStored), true, 'and its stored outcome stays');
+  assert.equal(readFileSync(join(three.runFolder, TRACE_ATTACHMENT_FILE), 'utf8'), threeRecord, 'a copied record is the first outcome and is kept');
+  assert.equal(existsSync(threeStored), false, 'and the stored copy is deleted');
+  assert.deepEqual([readTraceAttachment(four.runFolder).state, readTraceAttachment(four.runFolder).reason], ['abandoned', `stored for ${four.runId}`]);
+  assert.equal(existsSync(fourStored), false);
+
+  const s2 = station(t);
+  const later = s2.store(100);
+  const runs = Array.from({ length: 65 }, (_, index) => s2.run(`20261209-1000${String(index).padStart(2, '0')}-eeee`));
+  mkdirSync(join(s2.stateDir, 'outcomes'), { recursive: true });
+  for (const run of runs) {
+    writeFileSync(join(s2.stateDir, 'outcomes', `run-${run.runId}.json`), JSON.stringify({
+      schema: 'lba-trace-outcome@1', runId: run.runId, runFolder: run.runFolder, state: 'abandoned', reason: 'stored', attempts: 0,
+      updatedUtc: '2026-12-09T10:00:00.000Z',
+    }));
+  }
+  assert.equal(later.resume(), undefined);
+  assert.deepEqual(readdirSync(join(s2.stateDir, 'outcomes')), [`run-${runs[64].runId}.json`], 'one call writes at most 64');
+  assert.equal(readTraceAttachment(runs[64].runFolder), undefined);
+  assert.equal(later.resume(), undefined);
+  assert.deepEqual(readdirSync(join(s2.stateDir, 'outcomes')), [], 'the next call writes the rest');
+  assert.ok(runs.every((run) => readTraceAttachment(run.runFolder)?.state === 'abandoned'));
+  assert.equal(later.resume(), undefined, 'an empty outcomes folder changes nothing');
+});
+
+test('round 11: a start that did not begin removes its run folder only while it is empty, and logs only a real failure', (t) => {
+  const s = station(t);
+  const lines = [];
+  const output = { appendLine: (line) => lines.push(line) };
+  const empty = join(s.captures, 'run-20261209-100000-aaaa');
+  mkdirSync(empty);
+  removeEmptyRunFolder(empty, output);
+  assert.equal(existsSync(empty), false, 'an empty run folder is removed');
+  removeEmptyRunFolder(empty, output);
+  const used = s.run('20261209-110000-bbbb').runFolder;
+  writeFileSync(join(used, 'Capture.xml'), '<synthetic/>');
+  removeEmptyRunFolder(used, output);
+  assert.equal(existsSync(join(used, 'Capture.xml')), true, 'a folder that is not empty is kept');
+  assert.deepEqual(lines, [], 'a folder already gone or not empty is kept quietly');
+  const busyFolder = s.run('20261209-120000-cccc').runFolder;
+  const rmdir = fsModule.rmdirSync;
+  t.after(() => { fsModule.rmdirSync = rmdir; });
+  fsModule.rmdirSync = () => { throw Object.assign(new Error('synthetic EBUSY: resource busy or locked'), { code: 'EBUSY' }); };
+  removeEmptyRunFolder(busyFolder, output);
+  fsModule.rmdirSync = rmdir;
+  assert.equal(existsSync(busyFolder), true);
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].includes(`the empty run folder ${busyFolder} of a start that did not begin could not be removed. synthetic EBUSY`), lines[0]);
+});
+
+test('round 11: a collection reports its leftovers, survives a lost reservation and a non-Error failure, and resume restores its remedy', async (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  s.replies.push({ status: 'collected', receipt, leftovers: ['.lba-collect-synthetic.partial'] });
+  const copied = await window.collect(one.runId);
+  assert.deepEqual([copied.status, copied.leftovers], ['copied', ['.lba-collect-synthetic.partial']]);
+
+  const two = s.run('20261209-110000-bbbb');
+  window.arm(two);
+  window.markPending(two.runId);
+  s.replies.push(() => { throw 'synthetic failure that is not an Error'; });
+  const failed = await window.collect(two.runId);
+  assert.deepEqual([failed.status, failed.remedy], ['pending', 'Trace collection failed: synthetic failure that is not an Error']);
+  rmSync(join(two.runFolder, TRACE_ATTACHMENT_FILE));
+  assert.equal(window.resume()?.runId, two.runId);
+  assert.equal(readTraceAttachment(two.runFolder).remedy, failed.remedy, 'resume writes the missing record with the run\'s remedy');
+  window.abandon(two.runId, two.runFolder, 'synthetic test cleanup');
+
+  // The helper's creation time cannot be read, and the reservation is gone before the helper is recorded.
+  const helped = s.store(200, LATER, undefined, { spawn: s.spawn, helperCreated: () => { throw new Error('synthetic query failure'); } });
+  const three = s.run('20261209-120000-cccc');
+  helped.arm(three);
+  helped.markPending(three.runId);
+  s.replies.push((request) => {
+    rmSync(join(s.stateDir, 'reservation.json'));
+    request.spawn('powershell.exe', []);
+    return busy;
+  });
+  const lost = await helped.collect(three.runId);
+  assert.equal(lost.status, 'pending');
+  assert.match(lost.remedy, /could not record the trace collection helper on the inbox reservation \(run 20261209-120000-cccc no longer holds the trace inbox reservation\), so it stopped the helper/);
+  assert.equal(s.spawned.at(-1).killed, true, 'the helper that could not be recorded is stopped');
+  assert.equal(helped.reservation(), undefined, 'no reservation is written for a run that lost it');
+  assert.equal(readTraceAttachment(three.runFolder).state, 'pending', 'its record is not changed');
+
+  // The reservation is lost after the first check, before the transition lock is taken: nothing is collected.
+  const fresh = s.store(300, LATER);
+  const four = s.run('20261209-130000-dddd');
+  fresh.arm(four);
+  fresh.markPending(four.runId);
+  const link = fsModule.linkSync;
+  t.after(() => { fsModule.linkSync = link; });
+  fsModule.linkSync = function losing(...args) {
+    fsModule.linkSync = link;
+    rmSync(join(s.stateDir, 'reservation.json'));
+    return link.apply(this, args);
+  };
+  const calls = s.calls.length;
+  s.replies.push({ status: 'collected', receipt });
+  const raced = await fresh.collect(four.runId);
+  s.replies.length = 0;
+  assert.equal(raced.status, 'lost');
+  assert.equal(s.calls.length, calls, 'the collector is not called');
+  assert.equal(readTraceAttachment(four.runFolder).state, 'pending');
 });
 
 test('the post-Stop guide gives the operator\'s stop order exactly', () => {

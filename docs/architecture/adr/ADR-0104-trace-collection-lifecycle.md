@@ -277,6 +277,11 @@ and `src/extension.ts` wires it into the Windows capture commands.
   run's record, or its stored outcome (below), is already `copied` or
   `abandoned`; the refusal names that outcome, and an earlier abandon reason
   is kept.
+- Abandon is also refused when the run's record or stored outcome exists but
+  cannot be read (see *Unreadable is not absent* below): it writes nothing,
+  releases nothing and keeps the reservation, and the refusal names the file
+  and its error code (or *invalid contents*) and asks to try again once that
+  file can be read.
 - When the run folder cannot take the record (it was moved, another disk is
   mounted at its drive letter, or its drive is unplugged), the abandonment is
   stored instead, under the lock and written complete (temporary name, then
@@ -316,6 +321,32 @@ and `src/extension.ts` wires it into the Windows capture commands.
   *already copied* or *already abandoned* and closes the guide.
 - This applies to this window's reservation and to one whose window has gone.
   A live or unverified owner's reservation is left to that window.
+
+### Unreadable is not absent
+
+At every mutation (abandon, collection, settle in `resume` or a collection,
+and the reconcile of stored outcomes), "there is no outcome" must be proven,
+never inferred from a failed read. Under the lock, one helper classifies a
+run's decision:
+
+- **none**: the run folder's record is verifiably absent (`ENOENT`) or is this
+  run's `pending` record, and no abandonment is stored for the run (its file
+  or the `outcomes` folder is absent: `ENOENT`, `ENOTDIR`);
+- **terminal**: this run's `copied` or `abandoned` record, or its stored
+  abandonment;
+- **unreadable**: a record or stored outcome that exists but cannot be read
+  (any other error code), is not valid, or names another run.
+
+An unreadable decision changes nothing: abandon is refused (above), `resume`
+neither settles nor releases the run, which stays pending, and the reconcile
+leaves that folder and the stored copy alone. A collection checks the decision
+before it calls the collector: unreadable means no collector call, the
+reservation is kept and the remedy names the file. It checks again under the
+lock just before it writes `copied`: a terminal outcome that appeared
+meanwhile is kept and the run is settled; an unreadable one keeps the run
+pending, with the copied traces in its folder and the remedy naming the file.
+Gate lookups (`attachment()`) still fail closed as before; their own
+follow-ups are on #228.
 
 ### Ownership, reload and windows
 
@@ -469,6 +500,31 @@ inbox folders, and covers:
   stored releasing nothing and reaching the caller; the first terminal
   outcome winning (a second abandon keeps the first reason, in the folder or
   stored; abandon after `copied` is refused);
+- an unreadable outcome never taken for no outcome: abandon while the run's
+  `copied` or first `abandoned` record is invalid JSON, a directory, or fails
+  to read with `EBUSY` or with an error without a code is refused, naming the
+  file and the problem, with nothing written or released and the record
+  intact once restored; a record that names another run (`pending` or
+  `copied`) refuses abandon and collection (no collector call) and `resume`
+  keeps the run pending; a stored abandonment that cannot be read, while this
+  window still owns the pending reservation, means no collector call, closed
+  gates and a kept reservation, and once it can be read `resume` settles the
+  run, still with no collection; an `abandoned`, `copied` or invalid record
+  that appears while the collector runs is never overwritten by `copied`
+  (settled, with a copied run's one check, or kept pending);
+- stored outcomes read strictly (invalid JSON, a non-object, and each invalid
+  field are unreadable; a run ID that is not a plain name is stored under its
+  digest and written back from there), and the reconcile skipping a file not
+  named for its run, another run's record and a folder still away, keeping a
+  `copied` record while deleting the stored copy, writing at most 64 per call,
+  and never failing `resume` when it cannot take the lock;
+- the empty run folder of a Start that did not begin removed only while it is
+  empty, with only a real failure logged;
+- a collection's leftovers reported with `copied`, a non-`Error` collector
+  failure kept pending, a reservation lost during a collection (the helper
+  stopped, nothing written) or lost just before the collection takes the lock
+  (`lost`, no collector call), and a missing record written again by `resume`
+  with the run's remedy;
 - **Traces saved** calling the collector exactly once;
 - `busy` staying pending with a retry, and a `gap` remedy kept with its
   leftovers;

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { execFile, spawn, spawnSync, ChildProcess } from 'node:child_process';
-import { readFileSync, mkdirSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync, existsSync, watch, utimesSync } from 'node:fs';
+import { readFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, watch, utimesSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { freemem } from 'node:os';
 import { promisify } from 'node:util';
@@ -59,6 +59,7 @@ import { collectTraces, spawnTraceCollector } from './traceCollect';
 import {
   ABANDON_TRACES,
   readTraceAttachment,
+  removeEmptyRunFolder,
   RETRY_COLLECTION,
   TRACE_COLLECTION_GUIDE,
   TRACE_INBOX_ARMED_DETAIL,
@@ -2832,20 +2833,6 @@ function traceStore(context: vscode.ExtensionContext, output: vscode.OutputChann
       void checkRunTraces(context, output, runFolder, runId).then((outcome) => notifyTraceOutcome(outcome, runId));
     },
   });
-}
-
-/**
- * LBA-REQ-141 (ADR-0104): removes the run folder a start made but did not hand over, only while it is empty (never
- * recursively), so an empty leftover never becomes a run. Best effort: a failure is logged and never fails the start.
- */
-function removeEmptyRunFolder(dir: string, output: vscode.OutputChannel): void {
-  try {
-    rmdirSync(dir);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTEMPTY' || code === 'EEXIST') return;
-    output.appendLine(`[Traces] the empty run folder ${dir} of a start that did not begin could not be removed. ${error instanceof Error ? error.message : String(error)}`);
-  }
 }
 
 /**

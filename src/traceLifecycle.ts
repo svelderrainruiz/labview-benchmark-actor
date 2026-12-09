@@ -9,7 +9,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync } from 'node:fs';
+import { readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type {
@@ -113,7 +113,10 @@ export type TraceArmResult =
 
 export type TraceCollectOutcome =
   | { status: 'copied'; record: TraceAttachmentRecord; receipt: TraceCollectionReceipt; leftovers?: string[] }
-  /** Still pending: the collector refused (retryable), or a retry is not safe yet. Nothing was published. */
+  /**
+   * Still pending: the collector refused (retryable), a retry is not safe yet, or the run's outcome cannot be read.
+   * Nothing was published, except when the outcome became unreadable after the collector published; the remedy says so.
+   */
   | { status: 'pending'; remedy: string; result?: TraceCollectionResult }
   /** This run no longer holds the reservation, so nothing is collected for it. */
   | { status: 'lost'; message: string }
@@ -271,10 +274,18 @@ function trimTrailingBackslashes(value: string): string {
   return value.slice(0, end);
 }
 
+function parseObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseJson(file: string): Record<string, unknown> | undefined {
   try {
-    const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+    return parseObject(readFileSync(file, 'utf8'));
   } catch {
     return undefined;
   }
@@ -322,14 +333,58 @@ export function readTraceAttachment(runFolder: string): TraceAttachmentRecord | 
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     return { schema: TRACE_ATTACHMENT_SCHEMA, runId: '', state: 'pending', updatedUtc: '', attempts: 0, remedy: 'The trace attachment record could not be read.' };
   }
+  return parseAttachment(text)
+    ?? { schema: TRACE_ATTACHMENT_SCHEMA, runId: '', state: 'pending', updatedUtc: '', attempts: 0, remedy: 'The trace attachment record is not valid.' };
+}
+
+function parseAttachment(text: string): TraceAttachmentRecord | undefined {
   try {
     const value = JSON.parse(text) as Partial<TraceAttachmentRecord>;
     if (value.schema === TRACE_ATTACHMENT_SCHEMA && typeof value.runId === 'string'
       && (value.state === 'pending' || value.state === 'copied' || value.state === 'abandoned')) return value as TraceAttachmentRecord;
   } catch {
-    /* falls through */
+    /* not a record */
   }
-  return { schema: TRACE_ATTACHMENT_SCHEMA, runId: '', state: 'pending', updatedUtc: '', attempts: 0, remedy: 'The trace attachment record is not valid.' };
+  return undefined;
+}
+
+/**
+ * A run's outcome as read at a mutation (abandon, collection, settle, reconcile). `none` only when no outcome exists:
+ * the run folder's record is verifiably absent (ENOENT) or is this run's `pending` record, and no abandonment is stored
+ * for the run. `terminal`: this run's `copied` or `abandoned` record, or its stored abandonment. `unreadable`: a record
+ * or stored outcome that exists but cannot be read, is not valid, or names another run. Unreadable is never absent: a
+ * mutation that finds it changes nothing and says which file to fix.
+ */
+type TraceDecision =
+  | { kind: 'none'; record?: TraceAttachmentRecord }
+  | { kind: 'terminal'; record: TraceAttachmentRecord }
+  | { kind: 'unreadable'; file: string; problem: string };
+
+/** A decision file's text; `none` when the read fails with one of the codes of verified absence, else `unreadable` with its errno. */
+function readDecisionFile(file: string, absentCodes: readonly string[]): string | TraceDecision {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return absentCodes.includes(code as string) ? { kind: 'none' } : { kind: 'unreadable', file, problem: String(code ?? error) };
+  }
+}
+
+/** The run folder's part of a run's decision: only ENOENT is absence; a record of another run is unreadable, never absent. */
+function folderDecision(runFolder: string, runId: string): TraceDecision {
+  const file = path.join(runFolder, TRACE_ATTACHMENT_FILE);
+  const text = readDecisionFile(file, ['ENOENT']);
+  if (typeof text !== 'string') return text;
+  const record = parseAttachment(text);
+  if (!record) return { kind: 'unreadable', file, problem: 'invalid contents' };
+  if (record.runId !== runId) return { kind: 'unreadable', file, problem: `it names run ${JSON.stringify(record.runId)}` };
+  return record.state === 'pending' ? { kind: 'none', record } : { kind: 'terminal', record };
+}
+
+/** Why a mutation refused a run whose outcome cannot be read: the file, its errno or problem, and the retry. */
+function unreadableMessage(runId: string, decision: { file: string; problem: string }): string {
+  return `LBA cannot read the trace outcome of run ${runId} in ${decision.file} (${decision.problem}), so it records no other outcome `
+    + 'and keeps the run\'s trace inbox reservation. Try again once that file can be read.';
 }
 
 /**
@@ -510,6 +565,22 @@ function outcomeRecord(outcome: TraceStoredOutcome): TraceAttachmentRecord {
   };
 }
 
+/**
+ * LBA-REQ-141 (ADR-0104): removes the run folder a start made but did not hand over, only while it is empty (never
+ * recursively), so an empty leftover never becomes a run. Best effort: a folder already gone or not empty is kept
+ * quietly; any other failure is logged and never fails the start.
+ */
+export function removeEmptyRunFolder(dir: string, log: { appendLine(line: string): void }): void {
+  try {
+    rmdirSync(dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') {
+      log.appendLine(`[Traces] the empty run folder ${dir} of a start that did not begin could not be removed. ${(error as Error).message}`);
+    }
+  }
+}
+
 /** Whether nothing exists at `file` (ENOENT); any other answer, including an error, is not verified absence. */
 function absent(file: string): boolean {
   try {
@@ -616,18 +687,13 @@ export class TraceAttachments {
    * transition that wrote it ended before it released the reservation (the host ended, or deleting the file failed).
    * Under the lock, and only for this window's reservation or a gone owner's, it is released instead of offering the run
    * again, so no retry can overwrite that outcome. The interrupted collection never queued its check (that follows the
-   * release), so the caller does.
+   * release), so the caller does. Returns the run's decision: an unreadable one releases nothing, so the run stays
+   * pending until it can be read.
    */
-  private settle(current: TraceReservation): TraceAttachmentRecord | undefined {
-    const record = readTraceAttachment(current.runFolder);
-    let terminal = record?.runId === current.runId && (record.state === 'copied' || record.state === 'abandoned') ? record : undefined;
-    if (!terminal) {
-      const stored = this.storedOutcome(current.runId);
-      if (stored !== 'unreadable') terminal = stored;
-    }
-    if (!terminal) return undefined;
-    rmSync(this.file, { force: true });
-    return terminal;
+  private settle(current: TraceReservation): TraceDecision {
+    const decision = this.decision(current.runId, current.runFolder);
+    if (decision.kind === 'terminal') rmSync(this.file, { force: true });
+    return decision;
   }
 
   private settled(reservation: TraceReservation, record: TraceAttachmentRecord): void {
@@ -818,26 +884,29 @@ export class TraceAttachments {
   }
 
   /**
-   * The abandonment stored for a run whose folder could not take its record, as the run's record; 'unreadable' when its
-   * file exists but cannot be read (the run's gates then stay closed); undefined when none is stored.
+   * The abandonment stored for a run whose folder could not take its record: `terminal` with it as the run's record;
+   * `unreadable` when its file exists but cannot be read, is not valid or names another run (the run's gates then stay
+   * closed); `none` only when the file or the outcomes folder verifiably does not exist (ENOENT, ENOTDIR).
    */
-  private storedOutcome(runId: string): TraceAttachmentRecord | 'unreadable' | undefined {
+  private storedDecision(runId: string): TraceDecision {
     const file = path.join(this.outcomes, outcomeName(runId));
-    let text: string;
-    try {
-      text = readFileSync(file, 'utf8');
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : 'unreadable';
-    }
-    let outcome: TraceStoredOutcome | undefined;
-    try {
-      const value: unknown = JSON.parse(text);
-      outcome = value && typeof value === 'object' && !Array.isArray(value) ? parseOutcome(value as Record<string, unknown>) : undefined;
-    } catch {
-      outcome = undefined;
-    }
-    return outcome?.runId === runId ? outcomeRecord(outcome) : 'unreadable';
+    const text = readDecisionFile(file, ['ENOENT', 'ENOTDIR']);
+    if (typeof text !== 'string') return text;
+    const outcome = parseOutcome(parseObject(text));
+    if (!outcome) return { kind: 'unreadable', file, problem: 'invalid contents' };
+    if (outcome.runId !== runId) return { kind: 'unreadable', file, problem: `it names run ${JSON.stringify(outcome.runId)}` };
+    return { kind: 'terminal', record: outcomeRecord(outcome) };
+  }
+
+  /**
+   * A run's decision under the lock: its folder's record first (a terminal or unreadable one decides), then its stored
+   * abandonment. Every mutation reads it, so an outcome that cannot be read is never taken for no outcome.
+   */
+  private decision(runId: string, runFolder: string): TraceDecision {
+    const folder = folderDecision(runFolder, runId);
+    if (folder.kind !== 'none') return folder;
+    const stored = this.storedDecision(runId);
+    return stored.kind === 'none' ? folder : stored;
   }
 
   /** Stores an abandonment in the state folder, written complete (temporary name, then rename); throws when it cannot. */
@@ -873,14 +942,10 @@ export class TraceAttachments {
             const file = path.join(this.outcomes, name);
             const outcome = parseOutcome(parseJson(file));
             if (!outcome || outcomeName(outcome.runId) !== name) continue;
-            const record = readTraceAttachment(outcome.runFolder);
-            if (record?.runId === outcome.runId && record.state !== 'pending') {
-              rmSync(file, { force: true });
-              continue;
-            }
+            const folder = folderDecision(outcome.runFolder, outcome.runId);
             // Another run's record, or one that cannot be read, is never overwritten; the stored outcome keeps the gates.
-            if (record && record.runId !== outcome.runId) continue;
-            atomicWrite(path.join(outcome.runFolder, TRACE_ATTACHMENT_FILE), outcomeRecord(outcome));
+            if (folder.kind === 'unreadable') continue;
+            if (folder.kind === 'none') atomicWrite(path.join(outcome.runFolder, TRACE_ATTACHMENT_FILE), outcomeRecord(outcome));
             rmSync(file, { force: true });
           } catch {
             /* the run folder is not back yet, or refused the record: the stored outcome stays */
@@ -983,14 +1048,14 @@ export class TraceAttachments {
   attachment(runId: string, runFolder: string): TraceAttachmentRecord | undefined {
     const record = readTraceAttachment(runFolder);
     if (record && record.state !== 'pending') return record;
-    const stored = this.storedOutcome(runId);
-    if (stored === 'unreadable') {
+    const stored = this.storedDecision(runId);
+    if (stored.kind === 'unreadable') {
       return {
         schema: TRACE_ATTACHMENT_SCHEMA, runId, state: 'pending', updatedUtc: '', attempts: 0,
         remedy: `The stored trace outcome of this run in ${this.outcomes} could not be read.`,
       };
     }
-    if (stored) return stored;
+    if (stored.kind === 'terminal') return stored.record;
     if (record) return record;
     const held = this.reservation();
     if (held?.runId !== runId) return undefined;
@@ -1008,8 +1073,9 @@ export class TraceAttachments {
    * Stop could not mark it pending. Its run folder existed when it was armed, so a folder that is not there now (moved,
    * another disk at its drive letter, an unplugged drive) never releases it. A pending run's missing record is written
    * again first, once its folder takes it, so its traces stay required. A run whose record is already copied or
-   * abandoned, or whose abandonment is stored, is settled instead (released, and a copied run checked once). A live or
-   * unverified owner's run, including this window's capture in progress, is left alone.
+   * abandoned, or whose abandonment is stored, is settled instead (released, and a copied run checked once); one whose
+   * record or stored outcome cannot be read is neither settled nor released, and stays pending. A live or unverified
+   * owner's run, including this window's capture in progress, is left alone.
    */
   resume(): TraceReservation | undefined {
     this.reconcile();
@@ -1023,8 +1089,8 @@ export class TraceAttachments {
       if (!current) return {};
       const owner = this.ownerOf(current);
       if (owner === 'live' || owner === 'unknown') return {};
-      const record = this.settle(current);
-      if (record) return { settled: [current, record] };
+      const decision = this.settle(current);
+      if (decision.kind === 'terminal') return { settled: [current, decision.record] };
       if (owner === 'mine' && current.state === 'armed' && !this.stopped.has(current.runId)) return {};
       if (readTraceAttachment(current.runFolder) === undefined) {
         try {
@@ -1056,25 +1122,29 @@ export class TraceAttachments {
   /**
    * Traces saved / Retry collection: calls the collector exactly once. Success records `copied`, releases the inbox and
    * queues exactly one normal check of the run copy; any refusal leaves the run pending with the collector's remedy. A
-   * run already copied or abandoned is settled, and a recorded helper that may still run refuses the retry.
+   * run already copied or abandoned is settled, and a recorded helper that may still run refuses the retry. A run whose
+   * record or stored outcome cannot be read is not collected: it stays pending with a remedy naming that file. Under the
+   * lock just before `copied` is written, the run's outcome is read again: one that appeared meanwhile is never
+   * overwritten (a terminal one is settled; an unreadable one keeps the run pending).
    */
   async collect(runId: string): Promise<TraceCollectOutcome> {
     if (this.collecting.has(runId)) return { status: 'in-progress' };
+    const lost: TraceCollectOutcome = {
+      status: 'lost',
+      message: `Run ${runId} no longer holds the trace inbox reservation, so LBA does not collect into it (the inbox may hold another run's traces). Abandon its traces with a reason.`,
+    };
     const held = this.owned(runId);
-    if (!held) {
-      return {
-        status: 'lost',
-        message: `Run ${runId} no longer holds the trace inbox reservation, so LBA does not collect into it (the inbox may hold another run's traces). Abandon its traces with a reason.`,
-      };
-    }
-    const finished = this.locked(() => {
+    if (!held) return lost;
+    const found = this.locked((): TraceDecision | undefined => {
       const current = this.owned(runId);
       return current ? this.settle(current) : undefined;
     });
-    if (finished) {
-      this.settled(held, finished);
-      return { status: 'settled', record: finished };
+    if (!found) return lost;
+    if (found.kind === 'terminal') {
+      this.settled(held, found.record);
+      return { status: 'settled', record: found.record };
     }
+    if (found.kind === 'unreadable') return { status: 'pending', remedy: unreadableMessage(runId, found) };
     if (held.ownerStartedUtc === null) {
       // A takeover records no start (resume never queries it); record it now, so a later crash's reused PID is told apart.
       const ownerStartedUtc = this.startedUtc(true);
@@ -1123,13 +1193,23 @@ export class TraceAttachments {
         dett: receipt.members.filter((member) => member.kind === 'dett').length,
         iotrace: receipt.members.filter((member) => member.kind === 'iotrace').length,
       };
-      const record = this.locked(() => {
-        const written = this.writeRecord(held.runFolder, { runId, state: 'copied', attempts, files });
+      const outcome = this.locked((): Exclude<TraceDecision, { kind: 'none' }> | { copied: TraceAttachmentRecord } => {
+        const now = this.decision(runId, held.runFolder);
+        if (now.kind === 'terminal') this.release(runId);
+        if (now.kind !== 'none') return now;
+        const copied = this.writeRecord(held.runFolder, { runId, state: 'copied', attempts, files });
         this.release(runId);
-        return written;
+        return { copied };
       });
-      this.deps.queueCheck(held.runFolder, runId);
-      return { status: 'copied', record, receipt, ...(settled.leftovers ? { leftovers: settled.leftovers } : {}) };
+      if ('copied' in outcome) {
+        this.deps.queueCheck(held.runFolder, runId);
+        return { status: 'copied', record: outcome.copied, receipt, ...(settled.leftovers ? { leftovers: settled.leftovers } : {}) };
+      }
+      if (outcome.kind === 'terminal') {
+        this.settled(held, outcome.record);
+        return { status: 'settled', record: outcome.record };
+      }
+      return { status: 'pending', remedy: `${unreadableMessage(runId, outcome)} The traces this collection copied are in the run folder.` };
     }
     const leftovers = settled.leftovers?.length
       ? ` Left by an interrupted collection (check and remove once no collection runs): ${settled.leftovers.join(', ')}.` : '';
@@ -1180,7 +1260,9 @@ export class TraceAttachments {
 
   /**
    * An explicit abandon with a reason: the run's attachment is incomplete evidence, and the inbox is released. The first
-   * terminal outcome wins: a run already copied or abandoned (in its folder or stored here) is refused and keeps it. While
+   * terminal outcome wins: a run already copied or abandoned (in its folder or stored here) is refused and keeps it. A
+   * record or stored outcome that cannot be read, is not valid or names another run is not taken for no outcome: abandon
+   * is refused, writes nothing, keeps the reservation and names the file to retry once it can be read. While
    * a live or unverified owner holds the run's reservation, or its recorded collection helper may still run, nothing is
    * written or released. When the run folder cannot take the record (moved, another disk at its drive letter, an
    * unplugged drive), the abandonment is stored in the state folder instead, and resume writes it into the folder once it
@@ -1199,21 +1281,21 @@ export class TraceAttachments {
       if (helper !== 'gone') throw new Error(this.helperRefusal(seen, helper, 'abandon the traces'));
     }
     return this.locked(() => {
-      const existing = readTraceAttachment(runFolder);
-      if (existing?.state === 'copied') throw new Error(`The traces of run ${runId} are already copied.`);
-      const stored = this.storedOutcome(runId);
-      if (stored === 'unreadable') {
-        throw new Error(`The stored trace outcome of run ${runId} in ${this.outcomes} could not be read, so LBA records no other outcome for it. Check that file.`);
+      const decision = this.decision(runId, runFolder);
+      if (decision.kind === 'unreadable') throw new Error(unreadableMessage(runId, decision));
+      if (decision.kind === 'terminal') {
+        const first = decision.record;
+        throw new Error(first.state === 'copied'
+          ? `The traces of run ${runId} are already copied.`
+          : `The traces of run ${runId} are already abandoned (${first.reason ?? 'no reason recorded'}); that first reason is kept.`);
       }
-      const first = existing?.state === 'abandoned' ? existing : stored;
-      if (first) throw new Error(`The traces of run ${runId} are already abandoned (${first.reason ?? 'no reason recorded'}); that first reason is kept.`);
       const current = this.reservation();
       const held = current?.runId === runId ? current : undefined;
       const owner = held ? this.ownerOf(held) : undefined;
       if (held && (owner === 'live' || owner === 'unknown')) throw new Error(this.reservedMessage(held));
       const helper = held ? this.helperOf(held) : 'gone';
       if (held && helper !== 'gone') throw new Error(this.helperRefusal(held, helper, 'abandon the traces'));
-      const value = { runId, attempts: held ? held.attempts : existing?.attempts ?? 0, reason: reason.trim() };
+      const value = { runId, attempts: held ? held.attempts : decision.record?.attempts ?? 0, reason: reason.trim() };
       let record: TraceAttachmentRecord;
       try {
         record = this.writeRecord(runFolder, { ...value, state: 'abandoned' });

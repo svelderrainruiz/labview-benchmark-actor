@@ -24,7 +24,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   that cannot update the reservation keeps the run's traces required. Start creates the run folder before it reserves
   the inbox, so a run folder that is not there (moved, or on an unplugged drive) never releases a run: its traces stay
   required. An abandonment its folder cannot take is kept in LBA's state until the folder is back, and the first outcome
-  (copied, or abandoned with its reason) is kept. Windows that update the reservation at the same time never remove each
+  (copied, or abandoned with its reason) is kept. An outcome that cannot be read is never taken for no outcome: abandon
+  and collection refuse the run, say which file to fix, and keep its traces pending, and an outcome that appears while
+  a collection runs is never overwritten. Windows that update the reservation at the same time never remove each
   other's lock. The lock is published complete, so a window that ends never leaves a partial one, and a lock that names
   no window LBA can verify, or a chain of more than 64 recovery claims, is left in place with a refusal that says how to
   clear it. A file system that keeps refusing the lock is reported as a storage problem in the state folder, not as
