@@ -152,9 +152,16 @@ and `src/extension.ts` wires it into the Windows capture commands.
 
 ### Stop to pending
 
-- `finalizeCapture` records `pending` first, for both a stopped and a failed
-  capture. The record is written before the beacon, the correlator or any
-  message advertises the stopped run. There are two copies:
+- `finalizeCapture` first takes the stop boundary and ends the measurement:
+  the frame source watch and its capturing beacons (ending them writes
+  nothing), the resource sampler, the GPU sampler and the recorder are asked
+  to stop, with nothing awaited in between. Only then does it record
+  `pending`, for both a stopped and a failed capture, so a wait for the
+  transition lock never lengthens the measurement. The record is written
+  before the session state, the beacon, the status bar, the correlator or any
+  message advertises the stopped run. A host that ends between the two steps
+  leaves the run `armed`, and `resume` makes it pending (below). There are two
+  copies:
   - the run-local `trace-attachment.json` (`lba-trace-attachment@1`), outside
     `NITraces`. It holds `runId`, `state`, `attempts`, `files`, `remedy`,
     `reason` and `updatedUtc`, and no paths;
@@ -201,6 +208,11 @@ and `src/extension.ts` wires it into the Windows capture commands.
     traces**.
 - A *Traces pending* status bar item reopens a dismissed guide. It uses the
   internal, uncontributed command `labviewBenchmarkActor.showPendingTraces`.
+  A dismissed guide (or one an error closed) offers nothing more, so a late
+  answer is ignored, but it keeps its run until the run is resolved or a
+  newer guide replaces it. A click then reopens the run as verified now: a
+  lost run with **Abandon traces** only, a run this window holds with its
+  normal choices.
 - Reopening a run's guide (from its status bar item) depends on what the
   guide is doing:
   - while its collection runs, or while it asks for the abandon reason, the
@@ -652,6 +664,10 @@ synthetic profile and a fake collector:
 - on a fresh capture root, the run folder exists (empty) when Start arms the
   inbox, and a Start cancelled at its prompt disarms and removes that empty
   folder, leaving `captures` empty;
+- Stop kills the resource sampler and asks the recorder to quit while the
+  reservation is still `armed`, and the run is `pending` when the capture's
+  status bar item goes (seams on the fake sampler, recorder and status bar
+  item);
 - Stop shows the stop-order guide, not the save guide, and creates no
   `NITraces` itself;
 - **Traces saved** collects once and checks the run copy;
@@ -661,6 +677,7 @@ synthetic profile and a fake collector:
   abandon reason, keeps that guide and offers nothing again; reopening it
   while it waits on its choices shows them again, with one status bar item,
   and the old prompt's late answer does nothing (also for a lost run); a
+  dismissed lost run's status bar item offers **Abandon traces** again; a
   guide that ends leaves a newer guide's status bar item shown;
 - a pending read that fails (another window holds the transition lock past
   the wait) shown with **Retry**, never as a lost run, from *Show pending

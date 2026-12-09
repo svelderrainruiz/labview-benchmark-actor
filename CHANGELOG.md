@@ -33,8 +33,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   no window LBA can verify, or a chain of more than 64 recovery claims, is left in place with a refusal that says how to
   clear it. A file system that keeps refusing the lock is reported as a storage problem in the state folder, not as
   another window. Reopening the guide while it collects or asks for the abandon reason keeps it; while it waits on its
-  choices, its status bar item shows them again. A pending run that cannot be read offers **Retry** and is never shown
-  as lost, and a run already copied or abandoned is offered nothing. Without the inbox, the manual-save guide is
+  choices, or after it was dismissed, its status bar item shows them again (a lost run's Abandon traces included). A
+  pending run that cannot be read offers **Retry** and is never shown as lost, and a run already copied or abandoned is
+  offered nothing. Stop ends the measurement before it records the traces pending, so waiting for another window never
+  lengthens a capture. Without the inbox, the manual-save guide is
   unchanged.
 
 ### Changed

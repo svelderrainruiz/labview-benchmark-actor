@@ -1893,27 +1893,38 @@ async function stopCaptureCommand(context: vscode.ExtensionContext, output: vsco
 }
 
 async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.OutputChannel, cap: ActiveCapture): Promise<void> {
-  // LBA-REQ-141: the traces are pending before anything advertises the stopped run; Stop does not wait for them.
-  if (cap.traceInbox) markTracesPending(context, output, cap.runId);
+  // Stop first ends the measurement at its boundary, so the wait for the trace inbox lock below never lengthens it.
   const stopUtcOffsetMinutes = captureOffsetAtBoundary(process.platform, new Date());
   // LBA-REQ-116: from here the recorder ends because Stop asked. One that exited before was reported then, and Stop
   // keeps the frames it sent instead of failing for that exit.
   const exitedBeforeStop = cap.frameSource.watch.state === 'stopped';
   cap.frameSource.watch.stop();
   // LBA-REQ-128: TDMS may still stop while it finishes; the stop or failed beacon holds that, and no capturing beacon
-  // is written after it.
+  // is written after it. Ending the beacons writes nothing.
   cap.frameSource.end();
-  writeCaptureSessionState(cap, 'finalizing', undefined, output);
-  cap.status.dispose();
   try {
     cap.sampler.kill();
   } catch {
     /* ignore */
   }
+  // The GPU sampler is asked to stop now and awaited below, with nothing awaited before it.
+  const gpuStopped = cap.gpuSampler.stop();
+  // The recorder is asked to finish now: its frames are assembled only after it has closed (below).
+  try {
+    if (cap.recorderKind === 'gnome-video') cap.recorder.kill('SIGINT');
+    else cap.recorder.stdin?.write('q\n');
+  } catch {
+    /* stopRecorder kills it */
+  }
+  // LBA-REQ-141: the traces are pending before anything advertises the stopped run; Stop does not wait for them. A
+  // host that ends before this leaves its run armed, and the next resume takes it over as pending.
+  if (cap.traceInbox) markTracesPending(context, output, cap.runId);
+  writeCaptureSessionState(cap, 'finalizing', undefined, output);
+  cap.status.dispose();
   // A GPU series that cannot be finished is a warning: the recorder, ring and TDMS worker are still stopped below, as
   // Stop has already let go of the capture.
   try {
-    const gpuHeader = await cap.gpuSampler.stop();
+    const gpuHeader = await gpuStopped;
     output.appendLine(`GPU series: ${JSON.stringify({ available: gpuHeader.available, reason: gpuHeader.reason, gpus: gpuHeader.gpus, sampleCount: gpuHeader.sampleCount, queryFallback: gpuHeader.queryFallback })}`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1922,12 +1933,6 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
   }
   // Finalize the active recorder before assembling its frames: the ring is finished only after the recorder has
   // closed, so every frame it wrote to its stdout is in the ring (LBA-REQ-109).
-  try {
-    if (cap.recorderKind === 'gnome-video') cap.recorder.kill('SIGINT');
-    else cap.recorder.stdin?.write('q\n');
-  } catch {
-    /* stopRecorder kills it */
-  }
   let recorderStopFailure: unknown;
   try {
     const outcome = await stopRecorder(cap.recorder, cap.recorderClosed);
@@ -2682,7 +2687,7 @@ let traceArmedRunId: string | undefined;
 // LBA-REQ-141 (ADR-0104): the run folder a starting capture made before arming; removed while empty if not handed over.
 let captureStartDir: string | undefined;
 type PendingTraceRun = { runId: string; runFolder: string; remedy?: string; lost?: boolean };
-let tracePending: { run: PendingTraceRun; phase: 'choices' | 'collecting' | 'reason'; dispose(): void; retire(): void } | undefined;
+let tracePending: { run: PendingTraceRun; phase: 'choices' | 'collecting' | 'reason' | 'dismissed'; dispose(): void; retire(): void } | undefined;
 let tracePendingStatus: vscode.StatusBarItem | undefined;
 let traceRecheckRequested = false;
 
@@ -2970,17 +2975,20 @@ async function presentPendingTraces(
 /**
  * LBA-REQ-141: the post-Stop guide. It names the operator's stop order; Traces saved (or Retry collection after a
  * refusal) runs the collector once, a refusal keeps the run pending with its remedy, and Abandon traces asks for a
- * reason. A run whose reservation is lost can only be abandoned. Dismissing it leaves the status bar item to reopen it.
+ * reason. A run whose reservation is lost can only be abandoned. A dismissed guide (or one that closed on an error)
+ * keeps its run with its status bar item until the run is resolved or a newer guide replaces it, so a click reopens the
+ * run as verified then: a lost run with Abandon traces only, a run this window holds with its normal choices.
  * While the run's collection runs or its abandon reason is asked, its guide is kept, never replaced by a second guide
- * that would offer the run again. While the guide only waits on its choices (a hidden notification never answers), a
- * new request shows them again: the waiting guide is retired, so its late answer does nothing, and the new guide shows
- * only what the request verified now (never an inherited lost label or remedy). A run already copied or abandoned (its
- * record, or the abandonment LBA stores while its folder is away) is offered nothing: that outcome is shown and its
- * guide retired. Each guide has its own status bar item, so a guide that ends never hides the item of a newer one.
+ * that would offer the run again. While the guide only waits on its choices (a hidden notification never answers), or
+ * is dismissed, a new request shows them again: the waiting guide is retired, so its late answer does nothing, and the
+ * new guide shows only what the request verified now (never an inherited lost label or remedy). A run already copied or
+ * abandoned (its record, or the abandonment LBA stores while its folder is away) is offered nothing: that outcome is
+ * shown and its guide retired. Each guide has its own status bar item, so a guide that ends never hides the item of a
+ * newer one.
  */
 function showPendingTraces(context: vscode.ExtensionContext, output: vscode.OutputChannel, request: PendingTraceRun): void {
   const active = tracePending?.run.runId === request.runId ? tracePending : undefined;
-  if (active && active.phase !== 'choices') {
+  if (active && (active.phase === 'collecting' || active.phase === 'reason')) {
     output.appendLine(`[Traces] run ${request.runId}: its collection guide is already open (${active.phase === 'collecting' ? 'its traces are being collected' : 'it asks why its traces are abandoned'})`);
     return;
   }
@@ -3024,6 +3032,13 @@ function showPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
   };
   tracePending = guide;
   const resolved = (): void => guide.retire();
+  // A dismissed guide (or one an error closed) offers nothing more, so a late answer does nothing, but it keeps its run
+  // for its status bar item until the run is resolved or a newer guide replaces it.
+  const park = (): void => {
+    open = false;
+    guide.phase = 'dismissed';
+    idle();
+  };
   output.appendLine(`[Traces] run ${runId}: ${TRACE_COLLECTION_GUIDE}`);
   void (async () => {
     while (open) {
@@ -3085,12 +3100,12 @@ function showPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
         resolved();
         return;
       } else {
-        guide.dispose();
+        park();
         return;
       }
     }
   })().catch((error: unknown) => {
-    guide.dispose();
+    park();
     output.appendLine(`[Traces] run ${runId}: the collection guide closed. ${error instanceof Error ? error.message : String(error)}`);
   });
 }
@@ -3298,7 +3313,8 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     vscode.commands.registerCommand('labviewBenchmarkActor.checkTracesForCapture', (runId?: unknown) => checkTraces(runId)),
     // LBA-REQ-141: internal (the pending-traces status bar item); not contributed to the Command Palette.
     vscode.commands.registerCommand('labviewBenchmarkActor.showPendingTraces', async () => {
-      // A run this window no longer holds is not resumed, but its waiting guide is shown again as verified now.
+      // A run this window no longer holds is not resumed, but its waiting or dismissed guide is shown again, as verified
+      // now.
       const opened = await presentPendingTraces(context, output, undefined, () => tracePending?.run);
       if (opened !== 'none') return;
       tracePendingStatus?.dispose();

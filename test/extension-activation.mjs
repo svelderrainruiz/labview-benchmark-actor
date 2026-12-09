@@ -1696,11 +1696,34 @@ try {
               'a cancelled Start disarms the inbox and removes its empty run folder, so it never becomes the latest run');
           }
           const checksBefore = drsTraceChecks.length;
+          const spawnsAtFirst = spawnCalls.length;
+          const itemsAtFirst = statusBarItems.length;
           const first = await capture();
           const armed = shown.find((call) => call.message === TRACE_INBOX_ARMED_MESSAGE);
           assert(armed?.rest[0]?.modal && armed.rest[0].detail === TRACE_INBOX_ARMED_DETAIL && armed.rest[1] === 'Start capture'
             && JSON.parse(readFileSync(reservation, 'utf8')).state === 'armed', 'Start reserves the trace inbox and asks for the NI writers before it records');
+          // Round 13: Stop ends the measurement (the resource sampler, then the recorder) while the reservation is still
+          // armed, so a wait for its lock never lengthens the measurement, and the run is pending before the capture's
+          // status bar item goes.
+          const stopOrder = [];
+          {
+            const started = spawnCalls.slice(spawnsAtFirst);
+            const seams = [
+              ['sampler', started.find((call) => call.file === 'powershell')?.proc, 'kill'],
+              ['recorder', started.find((call) => call.args?.includes('gdigrab'))?.proc.stdin, 'write'],
+              ['status', statusBarItems.slice(itemsAtFirst).find((item) => item.text === '$(debug-stop) Stop Desktop Capture'), 'dispose'],
+            ];
+            for (const [name, target, method] of seams) {
+              const call = target[method];
+              target[method] = function (...args) {
+                stopOrder.push(`${name}:${JSON.parse(readFileSync(reservation, 'utf8')).state}`);
+                return call.apply(this, args);
+              };
+            }
+          }
           await stopCommand.handler();
+          assert(stopOrder.join() === 'sampler:armed,recorder:armed,status:pending',
+            `Stop ends the measurement before it records the traces pending, and records them before its status goes (got ${stopOrder.join()})`);
           for (let i = 0; i < 200 && drsTraceChecks.length === checksBefore; i += 1) await pause(10);
           const guide = shown.find((call) => call.message.includes(TRACE_COLLECTION_GUIDE));
           assert(guide?.rest.join('|') === 'Traces saved|Abandon traces'
@@ -1782,6 +1805,20 @@ try {
           lostWaiting('Abandon traces');
           await pause(20);
           assert(attachment(first.dir).state === 'pending', 'the waiting prompt\'s late answer does nothing');
+          lostAnswer(undefined);
+          // Round 13: a dismissed lost run's guide keeps its run with its status bar item, so a click reopens Abandon
+          // traces (verified now), never "No traces are pending".
+          await pause(20);
+          lostAnswer = undefined;
+          const shownBeforeClick = shown.length;
+          const infosBeforeClick = infoMessages.length;
+          await showPendingCommand();
+          for (let i = 0; i < 200 && !lostAnswer; i += 1) await pause(10);
+          const reopened = shown.slice(shownBeforeClick).filter((call) => /does not hold its trace inbox reservation/.test(call.message));
+          const lostItems = statusBarItems.filter((item) => !item.disposed && item.tooltip?.startsWith(`Run ${firstId}:`));
+          assert(lostAnswer && reopened.length === 1 && reopened[0].rest.join('|') === 'Abandon traces' && lostItems.length === 1 && lostItems[0].visible
+            && !infoMessages.slice(infosBeforeClick).includes('No traces are pending in this window.'),
+          'a click on a dismissed lost run\'s status bar item offers Abandon traces again');
           lostAnswer(undefined);
           // WORK 36: while the guide only waits on its choices, a click on its status item shows them again and the
           // waiting prompt's late answer does nothing; while it collects, or asks the abandon reason, a click shows no
