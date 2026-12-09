@@ -2,6 +2,7 @@
 // inbox, run folders and state folder are synthetic temporary folders. No profile, trace or NI tool is touched.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -937,6 +938,144 @@ test('no check, launch or seal while pending; abandoned is incomplete; copied at
     'an unreadable record never opens a gate');
   assert.deepEqual(traceAttachmentPolicy({ state: 'abandoned' }), { check: true, launch: 'confirm', report: 'incomplete' });
   assert.deepEqual(traceAttachmentPolicy({ state: 'copied' }), { check: true, launch: 'open', report: 'attached' });
+});
+
+const BLOCKED = { check: false, launch: 'refuse', report: 'blocked' };
+const SYNTHETIC_NOW = () => new Date('2026-12-09T10:00:00.000Z');
+
+/** Makes every atomic write of `file` fail at once (its temporary name is a folder) until the returned undo runs. */
+function blockWrite(file) {
+  const temp = `${file}.${process.pid}.tmp`;
+  mkdirSync(temp, { recursive: true });
+  return () => rmSync(temp, { recursive: true, force: true });
+}
+
+test('a pending reservation whose record is missing keeps the traces required, and resume writes the record again', (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  // What Stop left when it ended after the reservation said pending but before the record was written.
+  rmSync(join(one.runFolder, TRACE_ATTACHMENT_FILE));
+  assert.equal(window.resume()?.runId, one.runId);
+  assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending', 'the owner window writes the record again');
+  rmSync(join(one.runFolder, TRACE_ATTACHMENT_FILE));
+  const reloaded = s.store(200, LATER);
+  assert.deepEqual(traceAttachmentPolicy(reloaded.attachment(one.runId, one.runFolder)), BLOCKED,
+    'while the reservation names the run, a missing record never makes its traces optional');
+  assert.equal(reloaded.resume()?.ownerPid, 200, 'a reloaded window takes the run over');
+  assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending', 'and writes the record again');
+  assert.deepEqual(traceAttachmentPolicy(readTraceAttachment(one.runFolder)), BLOCKED);
+  assert.equal(reloaded.attachment('20261209-110000-bbbb', s.run('20261209-110000-bbbb').runFolder), undefined,
+    'a run the reservation does not name and that has no record keeps ADR-0100');
+});
+
+test('a record that cannot be written at Stop keeps the traces required: the reservation still says pending, and resume writes the record', (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  const unblock = blockWrite(join(one.runFolder, TRACE_ATTACHMENT_FILE));
+  assert.throws(() => window.markPending(one.runId), /EISDIR/);
+  assert.equal(window.reservation().state, 'pending', 'the reservation still says pending');
+  assert.equal(readTraceAttachment(one.runFolder), undefined);
+  assert.deepEqual(traceAttachmentPolicy(window.attachment(one.runId, one.runFolder)), BLOCKED, 'the traces stay required');
+  assert.equal(window.resume()?.runId, one.runId, 'the guide reopens while the record still cannot be written');
+  assert.deepEqual(traceAttachmentPolicy(window.attachment(one.runId, one.runFolder)), BLOCKED);
+  unblock();
+  assert.equal(window.resume()?.runId, one.runId);
+  assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending', 'resume writes the record once it can');
+});
+
+test('a run whose Stop could write neither its record nor its reservation is never disarmed, and resume makes it pending', (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  const unblockRecord = blockWrite(join(one.runFolder, TRACE_ATTACHMENT_FILE));
+  const unblockReservation = blockWrite(join(s.stateDir, 'reservation.json'));
+  assert.throws(() => window.markPending(one.runId), /EISDIR/);
+  assert.equal(window.reservation().state, 'armed');
+  assert.deepEqual(traceAttachmentPolicy(window.attachment(one.runId, one.runFolder)), BLOCKED, 'the armed reservation keeps the traces required');
+  window.disarm(one.runId);
+  assert.equal(window.reservation()?.runId, one.runId, 'a later Start does not release a run that reached Stop');
+  unblockRecord();
+  unblockReservation();
+  assert.equal(window.resume()?.state, 'pending');
+  assert.equal(window.reservation().state, 'pending');
+  assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending');
+});
+
+test('two windows that saw the same ended lock holder: the one that recovers second never removes the lock the first took', (t) => {
+  const s = station(t);
+  s.live.add(100).add(200);
+  const lock = join(s.stateDir, 'reservation.lock');
+  mkdirSync(s.stateDir, { recursive: true });
+  // A window ended while it held the transition lock (the bare-PID form of earlier builds).
+  writeFileSync(lock, '999');
+  const one = s.run('20261209-100000-aaaa');
+  const two = s.run('20261209-110000-bbbb');
+  let held;
+  let aHolds = false;
+  let intact;
+  let checks = 0;
+  const overlaps = [];
+  const a = s.store(100, START, undefined, { now: () => { held = readFileSync(lock, 'utf8'); return SYNTHETIC_NOW(); } });
+  const b = s.store(200, START, undefined, {
+    alive: (pid) => {
+      if (pid === 999 && held === undefined) {
+        // Between B's read of the ended holder and its recovery, A recovers the lock, takes it and still holds it.
+        a.abandon(one.runId, one.runFolder, 'synthetic reason');
+        writeFileSync(lock, held);
+        aHolds = true;
+      }
+      if (pid === 100 && aHolds && ++checks === 3) {
+        intact = readFileSync(lock, 'utf8') === held;
+        rmSync(lock);
+        aHolds = false;
+      }
+      return s.live.has(pid);
+    },
+    now: () => {
+      if (aHolds) overlaps.push('B ran its transition while A held the lock');
+      return SYNTHETIC_NOW();
+    },
+  });
+  assert.equal(b.abandon(two.runId, two.runFolder, 'synthetic reason').state, 'abandoned');
+  assert.deepEqual(overlaps, [], 'only one window runs a transition at a time');
+  assert.equal(intact, true, 'A\'s lock was still its own when A released it');
+  assert.deepEqual(readdirSync(s.stateDir), [], 'no lock or recovery claim is left');
+});
+
+test('the transition lock: an ended holder\'s lock is recovered, a live holder\'s never, and a claim left by an ended recoverer is recovered', (t) => {
+  const s = station(t);
+  s.live.add(100).add(300);
+  const lock = join(s.stateDir, 'reservation.lock');
+  const claim = (observed) => `${lock}.${createHash('sha256').update(observed).digest('hex').slice(0, 16)}.recover`;
+  const window = s.store(100);
+  mkdirSync(s.stateDir, { recursive: true });
+  const transition = (runId) => window.abandon(runId, s.run(runId).runFolder, 'synthetic reason');
+
+  const ended = JSON.stringify({ pid: 999, token: 'host-999', nonce: 'n-1' });
+  writeFileSync(lock, ended);
+  assert.equal(transition('20261209-100000-aaaa').state, 'abandoned', 'a lock whose holder has ended is recovered');
+
+  const earlier = JSON.stringify({ pid: 100, token: 'an earlier host', nonce: 'n-2' });
+  writeFileSync(lock, earlier);
+  assert.equal(transition('20261209-110000-bbbb').state, 'abandoned', 'this PID under another token is an earlier host that has ended');
+
+  const stranded = JSON.stringify({ pid: 999, token: 'host-999', nonce: 'n-3' });
+  writeFileSync(lock, stranded);
+  writeFileSync(claim(stranded), JSON.stringify({ pid: 998, token: 'host-998', nonce: 'n-4' }));
+  assert.equal(transition('20261209-120000-cccc').state, 'abandoned', 'a recovery that ended midway does not block the lock');
+  assert.deepEqual(readdirSync(s.stateDir), [], 'no lock or claim is left');
+
+  const live = JSON.stringify({ pid: 300, token: 'host-300', nonce: 'n-5' });
+  writeFileSync(lock, live);
+  assert.throws(() => transition('20261209-130000-dddd'), /Another VS Code window is updating the trace inbox reservation/);
+  assert.equal(readFileSync(lock, 'utf8'), live, 'a live holder\'s lock is never removed');
+  assert.equal(readTraceAttachment(s.run('20261209-130000-dddd').runFolder), undefined, 'and nothing is written');
 });
 
 test('the post-Stop guide gives the operator\'s stop order exactly', () => {

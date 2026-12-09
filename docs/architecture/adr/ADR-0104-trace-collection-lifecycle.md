@@ -73,9 +73,28 @@ and `src/extension.ts` wires it into the Windows capture commands.
   link is never removed from the reservation's own file. If the copy cannot be
   written, the claim is released and Start is refused (*The trace inbox could
   not be reserved*).
-- Transitions run under `reservation.lock`, which is created exclusively and
-  removed when its holder has died. Each one re-reads the reservation and
-  writes it with a temporary file and a rename.
+- Transitions run under `reservation.lock`, which is created exclusively.
+  Each one re-reads the reservation and writes it with a temporary file and a
+  rename. The lock names its holder (PID and host token) and carries a random
+  nonce, so two holders never write the same content. Its holder removes it
+  only while it still holds that exact content.
+- A lock whose holder has ended (its PID has no process, or this PID with
+  another token, which is an earlier host) is recovered without ever removing
+  a lock that someone else has taken since:
+  1. The recovering window claims that exact lock content: it creates
+     `reservation.lock.<hash>.recover` exclusively, where the hash is that of
+     the content it read.
+  2. Only the claim's winner re-reads the lock and removes it, and only when
+     it still holds the content read. Nobody else can remove that content,
+     because its holder has ended, so it cannot change between that read and
+     the removal.
+  3. A window that took the lock meanwhile wrote another nonce, so its lock
+     is never removed. The claim is then released.
+- A claim left by a recoverer that ended is recovered the same way, one level
+  deep. A live holder's lock, a lock still being written, and a live claim
+  are waited for (about 1 s). After that, the transition is refused with
+  *Another VS Code window is updating the trace inbox reservation. Try
+  again.*
 - Arming happens inside the capture command, before the recorder starts:
   1. An unresolved earlier run refuses the Start and shows that run's guide.
      This window's pending run, or one whose window has gone, counts.
@@ -96,11 +115,26 @@ and `src/extension.ts` wires it into the Windows capture commands.
 - `finalizeCapture` records `pending` first, for both a stopped and a failed
   capture. The record is written before the beacon, the correlator or any
   message advertises the stopped run. There are two copies:
-  - the reservation;
   - the run-local `trace-attachment.json` (`lba-trace-attachment@1`), outside
     `NITraces`. It holds `runId`, `state`, `attempts`, `files`, `remedy`,
-    `reason` and `updatedUtc`, and no paths.
-- A failure to record is reported and never holds up Stop.
+    `reason` and `updatedUtc`, and no paths;
+  - the reservation.
+- The run-local record is written first and the reservation second, so no
+  moment has a `pending` reservation without its record. The gates never
+  treat a run's traces as optional while the reservation names that run:
+  - while the reservation names the run and its record is missing, the gates
+    treat the run as `pending`;
+  - if the host ends between the two writes, the reservation is still
+    `armed` with a `pending` record. That is gated, and the run is taken over
+    and made pending when its window has gone;
+  - if the record cannot be written, the reservation is still made `pending`.
+    `resume` writes a missing record of a pending run again, for this
+    window's run and for one it takes over, as soon as it can be written;
+  - a run that reached Stop is never released by this window as an armed
+    run that did not start, even when neither write succeeded. `resume` then
+    makes it pending.
+- A failure to record is reported (*its traces stay required*) and never
+  holds up Stop.
 - The ADR-0100 guide (an empty `NITraces` and its watcher) is not started for
   an inbox run. Its `NITraces` appears only through publication.
 
@@ -117,6 +151,11 @@ and `src/extension.ts` wires it into the Windows capture commands.
     traces**.
 - A *Traces pending* status bar item reopens a dismissed guide. It uses the
   internal, uncontributed command `labviewBenchmarkActor.showPendingTraces`.
+- While a run's guide is active (its prompt is open or its collection runs),
+  reopening that run's guide keeps it: no second guide offers **Traces
+  saved** for a run that is being copied. Each guide has its own status bar
+  item, so a guide that ends removes only its own item, never the item of a
+  newer guide.
 - Activation on Windows resumes this window's pending run and shows its guide.
 
 ### Collection
@@ -243,7 +282,8 @@ and `src/extension.ts` wires it into the Windows capture commands.
 | `copied` | yes | yes | attached |
 | `abandoned` | yes | only after the operator confirms incomplete evidence | incomplete, never a successful report |
 
-- A record that cannot be read counts as `pending`.
+- A record that cannot be read counts as `pending`, and so does a missing
+  record of a run that the inbox reservation names.
 - *Check Traces for Capture* and *Open Capture in DIAdem Reviewer Station*
   apply this policy. Open in DIAdem still rechecks the exact launch set
   (ADR-0100).
@@ -277,8 +317,11 @@ and `src/extension.ts` wires it into the Windows capture commands.
   creation time. The collection helper has the same identity, so a reused
   helper PID does not block the run; a helper whose creation time could not be
   read blocks retry and abandon until its PID's process ends, even when that
-  PID was reused. The transition lock is still identified by PID alone, and
-  activation can still query a foreign owner synchronously (#228). A
+  PID was reused. The transition lock names its holder by PID and host token,
+  without a creation time, so a dead holder's PID reused by another process
+  makes transitions wait and then ask to try again until that process ends;
+  this fails closed. Activation can still query a foreign owner synchronously
+  (#228). A
   collection queries the new helper's creation time synchronously, once,
   bounded at 5 s.
 - The operator still has to know when the writers have finished. A paused
@@ -343,6 +386,18 @@ inbox folders, and covers:
   reservation is left alone;
 - the pending, copied and abandoned gates, with an unreadable record failing
   closed;
+- Stop interrupted between its writes: a pending reservation whose record is
+  missing keeps the traces required, and the owner's resume, or a reloaded
+  window's takeover, writes the record again; a record that cannot be written
+  still leaves the reservation pending and the traces required until resume
+  can write it; a run whose Stop wrote neither is not disarmed, and resume
+  makes it pending;
+- the transition lock: two windows that saw the same ended holder, where the
+  second to recover never removes the lock the first took and only one runs
+  a transition at a time; an ended holder's lock, this PID's earlier host's
+  lock and a claim left by an ended recoverer are recovered, with nothing
+  left behind; a live holder's lock is never removed and the transition is
+  refused;
 - the guide's exact stop order;
 - the Windows-only inbox path and the run folder layout rule.
 
@@ -354,7 +409,10 @@ synthetic profile and a fake collector:
   `NITraces` itself;
 - **Traces saved** collects once and checks the run copy;
 - a busy writer keeps the run pending, and its trace check is refused;
-- **Abandon traces** records the reason and frees the inbox.
+- **Abandon traces** records the reason and frees the inbox;
+- reopening the guide while its collection runs keeps that guide and offers
+  nothing again, and a guide that ends leaves a newer guide's status bar item
+  shown.
 
 The harness runs under a synthetic `USERPROFILE`, so a host's own inbox
 cannot change other tests. Native acceptance on the VMware guest remains

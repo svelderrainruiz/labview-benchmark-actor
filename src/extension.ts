@@ -2661,8 +2661,9 @@ async function runThroughputLadderCommand(context: vscode.ExtensionContext, outp
 // LBA-REQ-129: the trace guide of the last stopped capture, and the status bar item of the last trace check.
 let traceGuide: { dispose(): void } | undefined;
 let traceStatus: vscode.StatusBarItem | undefined;
-// LBA-REQ-141 (ADR-0104): this extension host's trace inbox store, the run a starting capture armed, the open post-Stop
-// collection guide and its status bar item, and a Recheck asked for after a refused arm.
+// LBA-REQ-141 (ADR-0104): this extension host's trace inbox store, the run a starting capture armed, the active post-Stop
+// collection guide (its prompt is open or its collection runs), the newest guide's status bar item, and a Recheck asked
+// for after a refused arm.
 let traceAttachments: TraceAttachments | undefined;
 let traceArmedRunId: string | undefined;
 let tracePending: { runId: string; dispose(): void } | undefined;
@@ -2882,7 +2883,7 @@ function markTracesPending(context: vscode.ExtensionContext, output: vscode.Outp
     if (traceStore(context, output).markPending(runId)) output.appendLine(`[Traces] run ${runId}: traces pending`);
     else output.appendLine(`[Traces] run ${runId}: this window no longer holds the trace inbox reservation; its traces are not collected`);
   } catch (error) {
-    output.appendLine(`[Traces] run ${runId}: pending was not recorded. ${error instanceof Error ? error.message : String(error)}`);
+    output.appendLine(`[Traces] run ${runId}: pending was not fully recorded; its traces stay required. ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -2904,12 +2905,22 @@ function openPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
  * LBA-REQ-141: the post-Stop guide. It names the operator's stop order; Traces saved (or Retry collection after a
  * refusal) runs the collector once, a refusal keeps the run pending with its remedy, and Abandon traces asks for a
  * reason. A run whose reservation is lost can only be abandoned. Dismissing it leaves the status bar item to reopen it.
+ * While the run's guide is active (its prompt is open or its collection runs), it is kept, never replaced by a second
+ * guide that would offer the run again. Each guide has its own status bar item, so a guide that ends never hides the
+ * item of a newer one.
  */
 function showPendingTraces(
   context: vscode.ExtensionContext, output: vscode.OutputChannel, run: { runId: string; runFolder: string; remedy?: string; lost?: boolean },
 ): void {
   const { runId, runFolder } = run;
-  const status = tracePendingStatus ??= vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1);
+  if (tracePending?.runId === runId) {
+    output.appendLine(`[Traces] run ${runId}: its collection guide is already open`);
+    return;
+  }
+  tracePending?.dispose();
+  tracePendingStatus?.dispose();
+  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1);
+  tracePendingStatus = status;
   const idle = (): void => {
     status.text = '$(warning) Traces pending';
     status.tooltip = `Run ${runId}: traces pending. Select to collect or abandon them.`;
@@ -2917,7 +2928,6 @@ function showPendingTraces(
   idle();
   status.command = 'labviewBenchmarkActor.showPendingTraces';
   status.show();
-  tracePending?.dispose();
   let open = true;
   const guide = {
     runId,
@@ -3005,7 +3015,10 @@ function showPendingTraces(
 async function traceAttachmentAllows(
   context: vscode.ExtensionContext, output: vscode.OutputChannel, capture: { dir: string; runId: string }, action: 'check' | 'launch',
 ): Promise<boolean> {
-  const record = readTraceAttachment(capture.dir);
+  // The reservation exists only on Windows; while it names the run, a missing record still counts as pending.
+  const record = process.platform === 'win32'
+    ? traceStore(context, output).attachment(capture.runId, capture.dir)
+    : readTraceAttachment(capture.dir);
   const policy = traceAttachmentPolicy(record);
   if (action === 'check' ? policy.check : policy.launch === 'open') return true;
   if (policy.launch === 'confirm') {

@@ -8,7 +8,7 @@
  * moves a trace, and nothing here reads a profile on Linux. No vscode import: the extension supplies the UI.
  */
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -144,7 +144,7 @@ export interface TraceLifecycleDeps {
    * Windows, unknown elsewhere).
    */
   helperCreated?: (pid: number) => number | 'exited' | undefined;
-  /** Whether a PID runs: the transition lock's holder, whose identity is the PID alone. */
+  /** Whether a PID runs: the transition lock's holder (or a recovery claim's), named by its PID and host token. */
   alive?: (pid: number) => boolean;
   now?: () => Date;
   listInbox?: (inbox: string) => string[];
@@ -394,6 +394,31 @@ const sleep = (ms: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
+function readText(file: string): string | undefined {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The holder named by a transition lock or a recovery claim: `{pid, token, nonce}`, or a bare PID (earlier builds of
+ * this release, no token). Undefined while it is still being written, so a reader waits.
+ */
+function lockHolder(text: string): { pid: number; token?: string } | undefined {
+  if (/^\d{1,10}$/.test(text)) return Number(text) > 0 ? { pid: Number(text) } : undefined;
+  try {
+    const value = JSON.parse(text) as { pid?: unknown; token?: unknown };
+    if (Number.isSafeInteger(value.pid) && (value.pid as number) > 0 && typeof value.token === 'string') {
+      return { pid: value.pid as number, token: value.token };
+    }
+  } catch {
+    /* still being written */
+  }
+  return undefined;
+}
+
 /** One store per extension host. Every transition re-reads the reservation and never downgrades copied or abandoned. */
 export class TraceAttachments {
   private readonly pid: number;
@@ -406,6 +431,8 @@ export class TraceAttachments {
   private readonly now: () => Date;
   private readonly listInbox: (inbox: string) => string[];
   private readonly collecting = new Set<string>();
+  /** Runs this window has marked pending at Stop (even if the write failed): never disarmed, and resume completes them. */
+  private readonly stopped = new Set<string>();
   private readonly verdicts = new Map<string, { state: TraceOwnerState; at: number }>();
 
   constructor(private readonly deps: TraceLifecycleDeps) {
@@ -528,31 +555,73 @@ export class TraceAttachments {
     }
   }
 
-  /** Serializes takeovers and transitions across windows; the holder only reads and writes a small file. */
+  /**
+   * Serializes takeovers and transitions across windows; the holder only reads and writes a small file. The lock holds
+   * its holder's PID, host token and a fresh nonce, so no two holds have the same content. A lock whose holder has ended
+   * is removed only by `recover`, and only while it still holds the content seen; a hold is released only while the lock
+   * is still its own.
+   */
   private locked<T>(action: () => T): T {
     mkdirSync(this.deps.stateDir, { recursive: true });
     const lock = path.join(this.deps.stateDir, LOCK_FILE);
+    let mine: string | undefined;
     for (let attempt = 0; ; attempt += 1) {
-      try {
-        writeFileSync(lock, String(this.pid), { flag: 'wx' });
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        let holder = Number.NaN;
-        try {
-          holder = Number(readFileSync(lock, 'utf8'));
-        } catch {
-          /* released meanwhile */
-        }
-        if (Number.isInteger(holder) && holder > 0 && holder !== this.pid && !this.alive(holder)) rmSync(lock, { force: true });
-        else if (attempt >= 40) throw new Error('Another VS Code window is updating the trace inbox reservation. Try again.');
-        else sleep(25);
-      }
+      mine = this.take(lock);
+      if (mine !== undefined) break;
+      if (attempt >= 40) throw new Error('Another VS Code window is updating the trace inbox reservation. Try again.');
+      const seen = readText(lock);
+      if (seen === undefined || !this.ended(seen) || !this.recover(lock, seen)) sleep(25);
     }
     try {
       return action();
     } finally {
-      rmSync(lock, { force: true });
+      const now = readText(lock);
+      if (now === undefined || now === mine) rmSync(lock, { force: true });
+    }
+  }
+
+  /** Creates `file` exclusively with this host's identity and a fresh nonce; returns that content, or undefined if it exists. */
+  private take(file: string): string | undefined {
+    const content = JSON.stringify({ pid: this.pid, token: this.token, nonce: randomUUID() });
+    try {
+      writeFileSync(file, content, { flag: 'wx' });
+      return content;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined;
+      throw error;
+    }
+  }
+
+  /**
+   * Whether a lock or claim names a holder that has ended: no process has its PID, or the PID is this host's under
+   * another token (an earlier host; this process holds the PID now). Content still being written is not ended.
+   */
+  private ended(content: string): boolean {
+    const holder = lockHolder(content);
+    if (!holder) return false;
+    return holder.pid === this.pid ? holder.token !== this.token : !this.alive(holder.pid);
+  }
+
+  /**
+   * Removes `file` only while it still holds `observed`, which named a holder that has ended. Every observed content has
+   * one claim, created exclusively, so of the windows that saw the same ended holder only one at a time re-reads and
+   * removes it; a lock taken meanwhile holds another nonce and is left alone. A claim left by a window that ended while
+   * recovering is itself recovered this way, one level deep. Returns whether `observed` is gone, so the caller retries.
+   */
+  private recover(file: string, observed: string, depth = 0): boolean {
+    const claim = `${file}.${createHash('sha256').update(observed).digest('hex').slice(0, 16)}.recover`;
+    const mine = this.take(claim);
+    if (mine === undefined) {
+      const claimant = readText(claim);
+      if (depth === 0 && claimant !== undefined && this.ended(claimant)) this.recover(claim, claimant, depth + 1);
+      return false;
+    }
+    try {
+      if (readText(file) === observed) rmSync(file, { force: true });
+      return true;
+    } finally {
+      const now = readText(claim);
+      if (now === undefined || now === mine) rmSync(claim, { force: true });
     }
   }
 
@@ -610,28 +679,58 @@ export class TraceAttachments {
   disarm(runId: string): void {
     this.locked(() => {
       const current = this.reservation();
-      if (current?.runId === runId && current.state === 'armed' && this.isMine(current)) rmSync(this.file, { force: true });
+      if (current?.runId === runId && current.state === 'armed' && this.isMine(current) && !this.stopped.has(runId)) rmSync(this.file, { force: true });
     });
   }
 
-  /** At Stop, before the stopped run is advertised: the reservation and the run's record become `pending`. */
+  /**
+   * At Stop, before the stopped run is advertised: the run's record becomes `pending`, then the reservation. The record
+   * comes first, so no interruption leaves a pending reservation whose run looks trace-free. If the record cannot be
+   * written, the reservation still becomes pending (it keeps the run's gates closed through `attachment`, and resume
+   * writes the record again) and the error is rethrown. A run that reached Stop is never disarmed in this window.
+   */
   markPending(runId: string): TraceReservation | undefined {
     return this.locked(() => {
       const current = this.reservation();
       if (current?.runId !== runId || !this.isMine(current)) return undefined;
+      this.stopped.add(runId);
+      let failure: { error: unknown } | undefined;
+      try {
+        this.writeRecord(current.runFolder, { runId, state: 'pending', attempts: current.attempts });
+      } catch (error) {
+        failure = { error };
+      }
       const next: TraceReservation = { ...current, state: 'pending', updatedUtc: this.now().toISOString() };
       atomicWrite(this.file, next);
-      this.writeRecord(current.runFolder, { runId, state: 'pending', attempts: current.attempts });
+      if (failure) throw failure.error;
       return next;
     });
+  }
+
+  /**
+   * A run's attachment state for its gates (trace check, review launch, report): its record, or `pending` while the
+   * inbox reservation names the run but its record is missing (Stop was interrupted, or could not write it), so its
+   * required traces never become optional. A run the reservation does not name and with no record never used the inbox.
+   */
+  attachment(runId: string, runFolder: string): TraceAttachmentRecord | undefined {
+    const record = readTraceAttachment(runFolder);
+    if (record) return record;
+    const held = this.reservation();
+    if (held?.runId !== runId) return undefined;
+    return {
+      schema: TRACE_ATTACHMENT_SCHEMA, runId, state: 'pending', updatedUtc: held.updatedUtc, attempts: held.attempts,
+      remedy: 'The run\'s trace attachment record is missing while it holds the trace inbox; reopen its pending traces to restore it.',
+    };
   }
 
   /**
    * After a reload or in another window: the pending run this window owns, or takes over because its owner has gone
    * (its process ended, its PID now names a process created at another time, or it is this PID's earlier host). An
    * armed run whose owner has gone stopped without Stop, so it becomes pending (or is released when its folder was never
-   * created). A run whose record is already copied or abandoned is settled instead (released, and a copied run checked
-   * once). A live or unverified owner's run, including this window's capture in progress, is left alone.
+   * created); so does this window's armed run whose Stop could not mark it pending. A pending run's missing record is
+   * written again first, so its traces stay required. A run whose record is already copied or abandoned is settled
+   * instead (released, and a copied run checked once). A live or unverified owner's run, including this window's capture
+   * in progress, is left alone.
    */
   resume(): TraceReservation | undefined {
     if (!this.exists()) return undefined;
@@ -646,8 +745,8 @@ export class TraceAttachments {
       if (owner === 'live' || owner === 'unknown') return {};
       const record = this.settle(current);
       if (record) return { settled: [current, record] };
-      if (owner === 'mine') return current.state === 'pending' ? { run: current } : {};
-      if (current.state === 'armed') {
+      if (owner === 'mine' && current.state === 'armed' && !this.stopped.has(current.runId)) return {};
+      if (owner === 'gone' && current.state === 'armed') {
         let folder = false;
         try {
           folder = statSync(current.runFolder).isDirectory();
@@ -658,11 +757,20 @@ export class TraceAttachments {
           rmSync(this.file, { force: true });
           return {};
         }
-        this.writeRecord(current.runFolder, { runId: current.runId, state: 'pending', attempts: current.attempts });
       }
+      if (readTraceAttachment(current.runFolder) === undefined) {
+        try {
+          this.writeRecord(current.runFolder, {
+            runId: current.runId, state: 'pending', attempts: current.attempts, ...(current.remedy ? { remedy: current.remedy } : {}),
+          });
+        } catch {
+          /* written again at the next resume; meanwhile the reservation keeps the run's gates closed (`attachment`) */
+        }
+      }
+      if (owner === 'mine' && current.state === 'pending') return { run: current };
       const next: TraceReservation = {
-        ...current, ownerPid: this.pid, ownerStartedUtc: this.startedUtc(false), ownerToken: this.token, state: 'pending',
-        updatedUtc: this.now().toISOString(),
+        ...current, ...(owner === 'gone' ? { ownerPid: this.pid, ownerStartedUtc: this.startedUtc(false), ownerToken: this.token } : {}),
+        state: 'pending', updatedUtc: this.now().toISOString(),
       };
       atomicWrite(this.file, next);
       return { run: next };

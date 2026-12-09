@@ -1706,6 +1706,48 @@ try {
           const abandoned = attachment(second.dir);
           assert(abandoned.state === 'abandoned' && abandoned.reason === reason && !existsSync(reservation) && traceCollections.length === 2,
             'Abandon traces records the reason and frees the inbox without collecting');
+          // #227: a click on the status item while the run's collection runs keeps its guide (a second guide would offer
+          // Traces saved for a run being copied), and a guide that ends never hides the status item of a newer guide.
+          let finish;
+          let lostAnswer;
+          const guidePrompts = [];
+          traceCollector = () => new Promise((resolve) => { finish = resolve; });
+          mockVscode.window.showInformationMessage = (message, ...rest) => {
+            infoMessages.push(message);
+            shown.push({ message, rest });
+            if (message === TRACE_INBOX_ARMED_MESSAGE) return Promise.resolve('Start capture');
+            if (!message.includes(TRACE_COLLECTION_GUIDE)) return Promise.resolve(undefined);
+            guidePrompts.push(message);
+            // The first prompt is answered; any later one stays open, as an operator who has not answered yet.
+            return guidePrompts.length === 1 ? Promise.resolve('Traces saved') : new Promise(() => {});
+          };
+          mockVscode.window.showWarningMessage = (message, ...rest) => {
+            warnMessages.push(message);
+            shown.push({ message, rest });
+            if (/are pending\. Select Traces saved or Abandon traces first/.test(message)) return Promise.resolve('Show pending traces');
+            if (/does not hold its trace inbox reservation/.test(message)) return new Promise((resolve) => { lostAnswer = resolve; });
+            return Promise.resolve(undefined);
+          };
+          const third = await capture();
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && !finish; i += 1) await pause(10);
+          const collecting = statusBarItems.filter((item) => item.text === '$(sync~spin) Collecting traces' && !item.disposed);
+          await registered.find((command) => command.id === 'labviewBenchmarkActor.showPendingTraces').handler();
+          await pause(20);
+          assert(finish && collecting.length === 1 && collecting[0].text === '$(sync~spin) Collecting traces' && guidePrompts.length === 1,
+            'a click on the status item while the collection runs keeps its guide and offers nothing again');
+          const firstId = first.name.replace(/^run-/, '');
+          writeFileSync(join(first.dir, 'trace-attachment.json'), JSON.stringify({ ...attachment(first.dir), state: 'pending' }));
+          await checkTracesCommand(firstId);
+          for (let i = 0; i < 200 && !lostAnswer; i += 1) await pause(10);
+          const lostItem = statusBarItems.find((item) => !item.disposed && item.tooltip?.startsWith(`Run ${firstId}:`));
+          finish({ status: 'collected', receipt: { members: [{ kind: 'dett' }, { kind: 'iotrace' }] } });
+          for (let i = 0; i < 200 && existsSync(reservation); i += 1) await pause(10);
+          assert(attachment(third.dir).state === 'copied' && !existsSync(reservation) && traceCollections.length === 3 && guidePrompts.length === 1,
+            'the kept guide copies the run once');
+          assert(lostAnswer && lostItem?.visible && !lostItem.disposed,
+            'a guide that ends leaves the status bar item of a newer guide (a lost run\'s) alone');
+          lostAnswer(undefined);
         } finally {
           mockVscode.window.showInformationMessage = savedInfo;
           mockVscode.window.showWarningMessage = savedWarn;
