@@ -186,7 +186,8 @@ ASCII without slashes. Malformed, out-of-order or missing output, an unknown
 code, an early exit or the deadline (10 minutes by default) is `io-error`, and
 the helper is killed. `collectTraces` returns only after the helper process has
 exited (stdin closed, then killed after 5 s if it lingers), so no held handle
-outlives the result. If even the killed helper does not exit within the grace
+outlives the result, and no timer of the collection does either (a caller's
+process can end as soon as it has the result). If even the killed helper does not exit within the grace
 period, the result is `io-error` with `cleanup: 'unconfirmed'` — never
 `collected`, and never the refusal it would otherwise have returned: a refusal
 such as `busy` or `changed` tells the caller a retry is safe, which is only
@@ -448,7 +449,9 @@ answers `already-collected`), a helper that exits while `onReady` is pending,
 or while Node waits for its `abort` reply, with stdout left open after the
 exit (settles within the grace period instead of the deadline; no reply
 awaited, and no `abort` sent once it has exited), its last `published` still
-drained into `collected`, a withdrawal `conflict` taking precedence over an
+drained into `collected`, no timer left running after the result when the
+helper exits during either shutdown wait (on stdin close or only when killed),
+a withdrawal `conflict` taking precedence over an
 inconsistent `verified` reply, Linux
 and unsafe paths without spawning. Windows-only cases run the real helper on
 synthetic temp trees: the native any-name layout, unsplit XML, a 3+1-part

@@ -178,6 +178,7 @@ class HelperSession {
   private readonly timer: NodeJS.Timeout;
   private exitTimer?: NodeJS.Timeout;
   private exited = false;
+  private closing = false;
   private readonly ended: Promise<'exited' | 'not-started'>;
   private readonly outputEnded: Promise<true>;
   private terminate!: (error: Error) => void;
@@ -199,10 +200,12 @@ class HelperSession {
     this.outputEnded = new Promise((resolve) => child.stdout.once('end', () => resolve(true)));
     // The helper's death ends a pending callback wait at once. Reads still drain what it wrote before it exited, but
     // Node reports 'exit' apart from stdout closing, so they wait for that output at most `graceMs` (never until the
-    // deadline): an exited helper cannot answer anything sent after it exited.
+    // deadline): an exited helper cannot answer anything sent after it exited. Once the session is closing nothing reads
+    // any more, so no timer is armed that could outlive the result.
     child.once('exit', () => {
       this.exited = true;
       this.terminate(new ProtocolError('The trace collection helper exited before it finished.'));
+      if (this.closing) return;
       this.exitTimer = setTimeout(() => this.fail(new ProtocolError('The trace collection helper exited before it finished.')), graceMs);
     });
     child.stdout.setEncoding('utf8');
@@ -331,6 +334,7 @@ class HelperSession {
    * when its process was never created; `unconfirmed` when it did not exit after stdin closed and a kill.
    */
   async close(graceMs: number): Promise<'exited' | 'not-started' | 'unconfirmed'> {
+    this.closing = true;
     clearTimeout(this.timer);
     clearTimeout(this.exitTimer);
     if (!this.failure) this.failure = new ProtocolError('The trace collection session is closed.');
@@ -339,11 +343,15 @@ class HelperSession {
     } catch {
       // Already closed.
     }
-    // A helper that does not exit after its stdin closes is not left running.
-    const closed = await this.endedWithin(graceMs);
-    if (closed) return closed;
-    this.child.kill();
-    return (await this.endedWithin(graceMs)) ?? 'unconfirmed';
+    try {
+      // A helper that does not exit after its stdin closes is not left running.
+      const closed = await this.endedWithin(graceMs);
+      if (closed) return closed;
+      this.child.kill();
+      return (await this.endedWithin(graceMs)) ?? 'unconfirmed';
+    } finally {
+      clearTimeout(this.exitTimer);
+    }
   }
 
   private endedWithin(ms: number): Promise<'exited' | 'not-started' | undefined> {

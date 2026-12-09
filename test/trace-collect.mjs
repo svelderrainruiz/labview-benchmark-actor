@@ -562,6 +562,50 @@ test('host-free: once the helper has exited, no abort reply is awaited from it, 
   assert.equal((await fake(finishing, { exitGraceMs: 1000 })).status, 'collected');
 });
 
+test('host-free: no timer outlives the result when the helper exits during either shutdown wait', async () => {
+  // A fresh Node process, so its active resources are the collector's alone: the result is checked for live timers at
+  // once, and the process must then end by itself. Each helper refuses the open; the first exits when its stdin
+  // closes (the first shutdown wait), the second only when it is killed (the second wait).
+  const script = [
+    'import { EventEmitter } from \'node:events\';',
+    'import { PassThrough } from \'node:stream\';',
+    'import { createRequire } from \'node:module\';',
+    `const { collectTraces } = createRequire(${JSON.stringify(import.meta.url)})('../out/traceCollect.js');`,
+    fakeHelper.toString(),
+    'const refusing = () => fakeHelper((_message, out) => out.emit({ event: \'error\', code: \'busy\', message: \'Synthetic refusal.\' }));',
+    `const run = (helper, exitGraceMs) => collectTraces({ inbox: ${JSON.stringify('C:\\Users\\synthetic\\NITraces')}, runFolder: ${JSON.stringify('D:\\runs\\run-1')}, platform: 'win32', spawn: helper.spawn, generation: ${JSON.stringify(GEN)}, timeoutMs: 60000, exitGraceMs });`,
+    'const timers = () => process.getActiveResourcesInfo().filter((resource) => resource === \'Timeout\').length;',
+    'const onClose = await run(refusing(), 60000);',
+    'const afterClose = timers();',
+    'const stubborn = refusing();',
+    'stubborn.process.stdin.removeAllListeners(\'finish\');',
+    'const onKill = await run(stubborn, 200);',
+    'const afterKill = timers();',
+    'console.log(JSON.stringify([[onClose.status, afterClose], [onKill.status, afterKill]]));',
+  ].join('\n');
+  const child = spawnProcess(process.execPath, ['--input-type=module'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
+  const line = new Promise((resolve, reject) => {
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+      if (stdout.includes('\n')) resolve(stdout.slice(0, stdout.indexOf('\n')));
+    });
+    child.once('exit', () => reject(new Error(`The probe ended without a result. ${stderr}`)));
+  });
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  child.stdin.end(script);
+  try {
+    const printed = await settledWithin(line, 20_000);
+    assert.notEqual(printed, 'still pending', stderr);
+    assert.deepEqual(JSON.parse(printed), [['busy', 0], ['busy', 0]], 'no timer is left running once the result is returned');
+    assert.equal(await settledWithin(exited, 20_000), 0, 'nothing keeps the caller\'s process alive after the result');
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
+});
+
 test('host-free: an inconsistent verified reply is a protocol io-error, never an inbox outcome, unless withdrawal reports a conflict', async () => {
   for (const members of [
     [digest(DETT, ''), readyMembers[1]],
