@@ -455,16 +455,17 @@ export class TraceAttachments {
   /**
    * The recorded collection helper, by the owner rule on its PID and creation time: `gone` when none is recorded, its PID
    * is free or names a process created at another time; `unknown` (treated as live) while its PID exists and its
-   * creation time was or is unreadable. Only `gone` is kept, as final, so a helper is queried again until it has gone.
+   * creation time was or is unreadable. Only a `gone` verdict for a known creation time is kept, as final: a PID without
+   * one names no single process (a later helper can reuse it), so it is checked again on every decision.
    */
   private helperOf(reservation: TraceReservation): TraceOwnerState {
     const pid = reservation.helperPid;
     if (pid === undefined) return 'gone';
     const startedUtc = reservation.helperStartedUtc ?? null;
-    const key = `helper:${pid}@${startedUtc ?? 'unknown'}`;
-    if (this.verdicts.get(key)?.state === 'gone') return 'gone';
+    const key = startedUtc === null ? undefined : `helper:${pid}@${startedUtc}`;
+    if (key !== undefined && this.verdicts.get(key)?.state === 'gone') return 'gone';
     const state = this.ownerState(pid, startedUtc);
-    if (state === 'gone') this.verdicts.set(key, { state, at: performance.now() });
+    if (key !== undefined && state === 'gone') this.verdicts.set(key, { state, at: performance.now() });
     return state;
   }
 
@@ -812,7 +813,8 @@ export class TraceAttachments {
     if (this.collecting.has(runId)) throw new Error('A collection of this run is still running. Wait for it to finish.');
     const seen = this.reservation();
     if (seen?.runId === runId) {
-      // Both queries run before the lock, so another window never waits on them; under the lock `gone` is reused.
+      // Both queries run before the lock, so another window never waits on them. Under the lock `gone` is reused, or (for
+      // a helper without a creation time) rechecked by its PID alone, which needs no query.
       const owner = this.ownerOf(seen);
       const helper = owner === 'mine' || owner === 'gone' ? this.helperOf(seen) : 'gone';
       if (helper !== 'gone') throw new Error(this.helperRefusal(seen, helper, 'abandon the traces'));

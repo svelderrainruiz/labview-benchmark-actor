@@ -862,6 +862,67 @@ test('after an unconfirmed helper exit, neither a retry nor an abandon runs unti
   assert.equal(window.abandon(three.runId, three.runFolder, 'operator gave up').state, 'abandoned');
 });
 
+/** A collector reply whose helper starts on the shared PID HELPER and is still running when the collector returns. */
+const startedHelper = (s, result) => (request) => {
+  s.live.add(HELPER);
+  request.spawn('powershell.exe', []);
+  return result;
+};
+const unconfirmedExit = { status: 'io-error', cleanup: 'unconfirmed', message: 'The trace collection helper did not exit.' };
+
+test('a retry\'s helper on the PID of an earlier, gone helper, both without a creation time, blocks the next retry and abandon', async (t) => {
+  const s = station(t);
+  s.live.add(100);
+  s.unreadable.add(HELPER);
+  const window = s.store(100, START, undefined, { spawn: s.spawn });
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  s.replies.push(startedHelper(s, unconfirmedExit));
+  await window.collect(one.runId);
+  assert.deepEqual([window.reservation().helperPid, window.reservation().helperStartedUtc], [HELPER, null]);
+  s.live.delete(HELPER);
+  s.replies.push(startedHelper(s, unconfirmedExit));
+  assert.equal((await window.collect(one.runId)).status, 'pending');
+  assert.equal(s.calls.length, 2, 'the first helper had gone, so the retry ran');
+  assert.deepEqual([window.reservation().helperPid, window.reservation().helperStartedUtc], [HELPER, null], 'its helper reused the PID');
+  const retry = await window.collect(one.runId);
+  assert.equal(retry.status, 'pending');
+  assert.match(retry.remedy, /PID 4242\) could not be verified to have exited/);
+  assert.equal(s.calls.length, 2, 'no collection while the second helper may run');
+  assert.throws(() => window.abandon(one.runId, one.runFolder, 'operator gave up'), /PID 4242\) could not be verified to have exited/);
+  assert.equal(window.reservation()?.helperPid, HELPER, 'the inbox stays reserved');
+  assert.equal(readTraceAttachment(one.runFolder).state, 'pending');
+  s.live.delete(HELPER);
+  assert.equal(window.abandon(one.runId, one.runFolder, 'operator gave up').state, 'abandoned', 'released once its PID is free');
+});
+
+test('a later run\'s helper on the PID of an earlier run\'s gone helper, both without a creation time, blocks abandon and retry', async (t) => {
+  const s = station(t);
+  s.live.add(100);
+  s.unreadable.add(HELPER);
+  const window = s.store(100, START, undefined, { spawn: s.spawn });
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  s.replies.push(startedHelper(s, unconfirmedExit));
+  await window.collect(one.runId);
+  s.live.delete(HELPER);
+  assert.equal(window.abandon(one.runId, one.runFolder, 'operator gave up').state, 'abandoned', 'the first helper has gone');
+  const two = s.run('20261209-110000-bbbb');
+  assert.equal(window.arm(two).status, 'armed');
+  window.markPending(two.runId);
+  s.replies.push(startedHelper(s, unconfirmedExit));
+  await window.collect(two.runId);
+  assert.deepEqual([window.reservation().helperPid, window.reservation().helperStartedUtc], [HELPER, null]);
+  assert.throws(() => window.abandon(two.runId, two.runFolder, 'operator gave up'), /PID 4242\) could not be verified to have exited/);
+  assert.equal(window.reservation()?.runId, two.runId, 'the inbox stays reserved');
+  assert.equal(readTraceAttachment(two.runFolder).state, 'pending');
+  const retry = await window.collect(two.runId);
+  assert.match(retry.remedy, /could not be verified to have exited/);
+  assert.equal(s.calls.length, 2);
+});
+
 test('no check, launch or seal while pending; abandoned is incomplete; copied attaches bytes only', (t) => {
   const s = station(t);
   const one = s.run('20261209-100000-aaaa');
