@@ -9,11 +9,11 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync } from 'node:fs';
+import { readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type {
-  TraceCollectionReceipt, TraceCollectionRequest, TraceCollectionResult, TraceCollectorSpawn,
+  TraceCollectionReceipt, TraceCollectionRequest, TraceCollectionResult, TraceCollectorSpawn, TracePathCheckResult,
 } from './traceCollect';
 import { assertTraceInboxEmpty, TraceInboxError } from './traceInbox';
 
@@ -254,8 +254,9 @@ export function validateAbandonReason(text: string): string | undefined {
 
 /**
  * Why the collector (which needs absolute local-drive folders that do not nest) could not collect a run folder from
- * this inbox, checked before arming so the capture never starts armed for a collection that cannot run. Each path must
- * also be reached through plain local folders, as far as Node can tell cheaply (`plainFolderProblem`).
+ * this inbox, checked before arming so the capture never starts armed for a collection that cannot run. No folder on
+ * either path may be a junction or symbolic link, as far as Node can tell cheaply (`plainFolderProblem`); the collection
+ * helper then checks the rest (`traceStartProblem`).
  */
 export function traceInboxPathsProblem(runFolder: string, inbox: string, probe: TraceFolderProbe = hostFolderProbe): string | undefined {
   const local = /^[A-Za-z]:[\\/]/;
@@ -270,34 +271,27 @@ export function traceInboxPathsProblem(runFolder: string, inbox: string, probe: 
   return plainFolderProblem(run, probe) ?? plainFolderProblem(box, probe);
 }
 
-/** The file system calls Start's folder check makes; tests inject their own. `driveRoot` is only given a drive root. */
+/** The file system call Start's folder check makes; tests inject their own. */
 export interface TraceFolderProbe {
   lstat(folder: string): { isDirectory(): boolean; isSymbolicLink(): boolean };
-  driveRoot(root: string): string;
 }
 
-const hostFolderProbe: TraceFolderProbe = { lstat: lstatSync, driveRoot: realpathSync.native };
+const hostFolderProbe: TraceFolderProbe = { lstat: lstatSync };
 
-const TRACE_FOLDER_REMEDY = 'Set labviewBenchmarkActor.captureStorageRoot to a plain local folder and keep %USERPROFILE%\\NITraces a plain '
-  + 'local folder, with no junction, symbolic link, SUBST drive or mapped network drive on either path, or rename the NITraces folder '
-  + 'to capture without collecting traces.';
+const TRACE_FOLDER_REMEDY = 'Set labviewBenchmarkActor.captureStorageRoot to a plain local folder on an NTFS or ReFS volume (not exFAT or '
+  + 'FAT, the format of many new USB drives) and keep %USERPROFILE%\\NITraces a plain local folder, with no junction, symbolic link, '
+  + 'SUBST drive or mapped network drive on either path, or rename the NITraces folder to capture without collecting traces.';
 
 /**
- * Why the collector would refuse a folder's path, as far as Node tells cheaply and reliably: its drive root must resolve
- * to itself (a SUBST drive resolves to its target folder, a mapped network drive to its share), and no folder on it may
- * be a junction or symbolic link (on Windows, lstat reports both as links). Each folder is checked on its own, never by
- * comparing the whole path with its realpath, which differs for a valid folder reached through an 8.3 short name. A
- * folder that cannot be checked is refused. The collector stays the final authority: it also refuses a volume that is
- * not NTFS or ReFS, and any other reparse point.
+ * A junction or symbolic link on a folder's path, which the collector would refuse, named early: no folder on it may be
+ * one (on Windows, lstat reports both as links). Each folder is checked on its own, never by comparing the whole path
+ * with its realpath, which differs for a valid folder reached through an 8.3 short name. A folder that cannot be checked
+ * is refused. The collection helper decides everything else (`traceStartProblem`).
  */
 function plainFolderProblem(folder: string, probe: TraceFolderProbe): string | undefined {
   const [drive, ...names] = folder.split('\\');
   let current = `${drive}\\`;
   try {
-    const resolved = trimTrailingBackslashes(probe.driveRoot(current));
-    if (resolved.toLowerCase() !== drive.toLowerCase()) {
-      return `Trace collection cannot use drive ${drive}: it is a SUBST drive or a mapped network drive (it leads to ${resolved}). ${TRACE_FOLDER_REMEDY}`;
-    }
     for (const name of names) {
       current = path.win32.join(current, name);
       const stat = probe.lstat(current);
@@ -309,6 +303,26 @@ function plainFolderProblem(folder: string, probe: TraceFolderProbe): string | u
     return `Trace collection could not check ${current} (${code}). ${TRACE_FOLDER_REMEDY}`;
   }
   return undefined;
+}
+
+/**
+ * LBA-REQ-141 (ADR-0104): why Start must not arm the inbox for this run folder, or undefined. After the path checks
+ * above, the collection helper itself opens both folders as a collection would (`checkTracePaths`), so Start refuses
+ * exactly what every Retry would: a SUBST, network or other non-local drive, a volume that is not NTFS or ReFS (exFAT
+ * or FAT, for example), or a reparse point on any component. A helper that cannot give an answer also refuses Start.
+ */
+export async function traceStartProblem(
+  runFolder: string, inbox: string, check: (request: { inbox: string; runFolder: string }) => Promise<TracePathCheckResult>, probe?: TraceFolderProbe,
+): Promise<string | undefined> {
+  const problem = traceInboxPathsProblem(runFolder, inbox, probe);
+  if (problem) return problem;
+  const checked = await check({ inbox, runFolder });
+  if (checked.status === 'ok') return undefined;
+  if (checked.status === 'refused') {
+    return `Trace collection cannot use this capture folder or %USERPROFILE%\\NITraces. ${checked.reason} ${TRACE_FOLDER_REMEDY}`;
+  }
+  return `Trace collection could not check this capture folder and %USERPROFILE%\\NITraces, so the capture did not start. ${checked.reason} `
+    + 'Start the capture again, or rename the NITraces folder to capture without collecting traces.';
 }
 
 // A linear scan instead of /\\+$/, which backtracks polynomially on long runs of backslashes.

@@ -12,6 +12,7 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFil
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, posix, relative as relativePath, resolve as resolvePath, sep, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
+import { silentHelper, unstartableHelper, volumeHelper, VOLUME_REFUSAL } from './helpers/trace-helper-fake.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -373,6 +374,11 @@ const drsTraceChecks = [];
 // LBA-REQ-141: the fake trace collector (the real one runs a Windows PowerShell helper on the trace inbox).
 let traceCollector = async () => ({ status: 'io-error', message: 'no trace collection expected' });
 const traceCollections = [];
+// LBA-REQ-141 (round 15): Start's helper check of the capture folder and the inbox. No trace-enabled Start runs before
+// the T-141 block, which runs the real protocol client against a scripted helper.
+let tracePathCheck = async () => { throw new Error('no trace path check expected'); };
+const tracePathChecks = [];
+let realTraceCollect;
 const originalLoad = Module._load;
 Module._load = function patchedLoad(request, parent, isMain) {
   if (request === 'vscode') {
@@ -385,11 +391,16 @@ Module._load = function patchedLoad(request, parent, isMain) {
     return workerThreadsMock;
   }
   if (request === './traceCollect' && parent?.filename === compiled) {
+    realTraceCollect = originalLoad.call(this, request, parent, isMain);
     return {
-      ...originalLoad.call(this, request, parent, isMain),
+      ...realTraceCollect,
       collectTraces: async (collection) => {
         traceCollections.push(collection);
         return traceCollector(collection);
+      },
+      checkTracePaths: async (request) => {
+        tracePathChecks.push(request);
+        return tracePathCheck(request);
       },
     };
   }
@@ -1673,6 +1684,11 @@ try {
           configStore.captureStorageRoot = storage;
           drsTraceCheck = async () => stationCheck('pass', []);
           traceCollector = async () => ({ status: 'collected', receipt: { members: [{ kind: 'dett' }, { kind: 'iotrace' }, { kind: 'iotrace' }] } });
+          // Round 15: no Start before this block had an inbox, and none asked the collection helper to check its folders.
+          // From here on, Start's check runs the real protocol client against a helper on an NTFS volume.
+          assert(tracePathChecks.length === 0, 'a Start without %USERPROFILE%\\NITraces never runs the collection helper\'s path check');
+          const ntfs = (request) => realTraceCollect.checkTracePaths({ ...request, spawn: volumeHelper('NTFS').spawn });
+          tracePathCheck = ntfs;
           // Round 10: Start creates the run folder before it arms the inbox (on first use `captures` does not exist yet),
           // and a Start the operator cancels at its prompt disarms and removes that folder while it is still empty.
           {
@@ -1714,10 +1730,43 @@ try {
               && !existsSync(reservation) && readdirSync(join(storage, 'captures')).length === 0 && spawnCalls.length === spawnsBefore,
             'Start refuses a capture storage root reached through a junction before it arms the inbox, and removes its run folder');
           }
+          // Round 15: Start asks the collection helper itself to open both folders, so a capture volume every Retry would
+          // refuse (exFAT or FAT, as many new USB drives are formatted) never starts armed; a helper that cannot answer, or
+          // answers too late, refuses Start too. Each is refused before the NI writers are asked for, and the run folder goes.
+          {
+            const unchecked = 'Trace collection could not check this capture folder and %USERPROFILE%\\NITraces, so the capture did not start. ';
+            const cases = [
+              ['exFAT', volumeHelper('exFAT'), {}, `Trace collection cannot use this capture folder or %USERPROFILE%\\NITraces. ${VOLUME_REFUSAL} `],
+              ['FAT32', volumeHelper('FAT32'), {}, `Trace collection cannot use this capture folder or %USERPROFILE%\\NITraces. ${VOLUME_REFUSAL} `],
+              ['a helper that cannot start', unstartableHelper(), {}, `${unchecked}The trace collection helper (Windows PowerShell) could not be started.`],
+              ['a helper that never answers', silentHelper(), { timeoutMs: 50, exitGraceMs: 50 }, `${unchecked}The trace collection helper timed out.`],
+            ];
+            for (const [label, helper, limits, expected] of cases) {
+              const warningsBefore = warnMessages.length;
+              const spawnsBefore = spawnCalls.length;
+              const checksBefore = tracePathChecks.length;
+              const shownBefore = shown.length;
+              tracePathCheck = (request) => realTraceCollect.checkTracePaths({ ...request, spawn: helper.spawn, ...limits });
+              try {
+                await desktopCommand.handler();
+              } finally {
+                tracePathCheck = ntfs;
+              }
+              const checked = tracePathChecks.slice(checksBefore);
+              const warning = warnMessages.slice(warningsBefore).find((message) => message.startsWith(expected));
+              assert(warning && (label.startsWith('a helper') || /on an NTFS or ReFS volume \(not exFAT or FAT/.test(warning))
+                && checked.length === 1 && checked[0].inbox === inbox && dirname(checked[0].runFolder) === join(storage, 'captures')
+                && helper.calls.length === 1 && !existsSync(reservation) && readdirSync(join(storage, 'captures')).length === 0
+                && spawnCalls.length === spawnsBefore && !shown.slice(shownBefore).some((call) => call.message === TRACE_INBOX_ARMED_MESSAGE),
+              `Start refuses ${label} before it arms the inbox or asks for the NI writers, and removes its run folder`);
+            }
+          }
           const checksBefore = drsTraceChecks.length;
           const spawnsAtFirst = spawnCalls.length;
           const itemsAtFirst = statusBarItems.length;
           const first = await capture();
+          assert(JSON.stringify(tracePathChecks.at(-1)) === JSON.stringify({ inbox, runFolder: first.dir }),
+            'Start asks the collection helper to check the inbox and the new run folder before it arms the inbox');
           const armed = shown.find((call) => call.message === TRACE_INBOX_ARMED_MESSAGE);
           assert(armed?.rest[0]?.modal && armed.rest[0].detail === TRACE_INBOX_ARMED_DETAIL && armed.rest[1] === 'Start capture'
             && JSON.parse(readFileSync(reservation, 'utf8')).state === 'armed', 'Start reserves the trace inbox and asks for the NI writers before it records');
@@ -1960,6 +2009,7 @@ try {
           mockVscode.window.showInputBox = savedInput;
           drsTraceCheck = async () => ({ status: 'unsupported' });
           traceCollector = async () => ({ status: 'io-error', message: 'no trace collection expected' });
+          tracePathCheck = async () => { throw new Error('no trace path check expected'); };
           if (savedProfile === undefined) delete process.env.USERPROFILE;
           else process.env.USERPROFILE = savedProfile;
           if (savedRoot === undefined) delete configStore.captureStorageRoot;

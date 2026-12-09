@@ -55,7 +55,7 @@ import {
   traceInputsText,
   traceStatusText,
 } from './traceCheck';
-import { collectTraces, spawnTraceCollector } from './traceCollect';
+import { checkTracePaths, collectTraces, spawnTraceCollector } from './traceCollect';
 import {
   ABANDON_TRACES,
   readTraceAttachment,
@@ -67,8 +67,8 @@ import {
   TraceAttachments,
   traceAttachmentPolicy,
   traceInboxPath,
-  traceInboxPathsProblem,
   TRACES_SAVED,
+  traceStartProblem,
   validateAbandonReason,
 } from './traceLifecycle';
 import { resolveLbabusExecutable } from './lbabusPath';
@@ -2870,7 +2870,12 @@ async function armTraceInbox(context: vscode.ExtensionContext, output: vscode.Ou
     return false;
   }
   if (!inbox || !existsSync(inbox)) return true;
-  const problem = traceInboxPathsProblem(dir, inbox);
+  // The collection helper checks both folders as a collection would (drive, volume format, reparse points), so a run is
+  // never armed for traces that no Retry could collect. A trace-enabled Start only; it takes about a second.
+  const problem = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: 'Checking the capture folder for trace collection…' },
+    () => traceStartProblem(dir, inbox, checkTracePaths),
+  );
   if (problem) {
     output.appendLine(`[Traces] capture not started: ${problem}`);
     void vscode.window.showWarningMessage(problem);

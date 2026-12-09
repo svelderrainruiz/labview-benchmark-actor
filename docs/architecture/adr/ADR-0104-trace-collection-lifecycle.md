@@ -38,21 +38,26 @@ and `src/extension.ts` wires it into the Windows capture commands.
   contain it, because the collector refuses any other layout. Otherwise Start
   is refused with a remedy: set `captureStorageRoot`, or rename `NITraces` to
   capture without collecting traces.
-- Both paths must also be plain local folders, because the collector refuses
-  (`unsafe-path`) a reparse point on any component, a SUBST drive and a
-  network drive, and would fail every retry of a run that Start let record.
-  Before it arms, Start (`traceInboxPathsProblem`) resolves only each drive
-  root: a root that does not resolve to itself is a SUBST or mapped network
-  drive. It then `lstat`s every folder of both paths: a junction or symbolic
-  link, a file, or a folder it cannot check refuses Start, naming the path and
-  the cause, with the remedy above. It never compares a whole path's real path
-  with its spelling, so an 8.3 short name (`C:\Users\OPERAT~1`) still passes.
-  The refusal takes the existing path: Start disarms and removes its empty run
-  folder. The collector stays the final authority for what Start does not
-  check: a volume that is not NTFS or ReFS, a reparse point Node does not
-  report as a link (cloud placeholders, a volume mounted in a folder), other
-  drive types, and a path changed after Start. Each fails collection as
-  `unsafe-path`, and the run stays pending (retry or abandon).
+- Both paths must also be folders the collector can open, because it refuses
+  (`unsafe-path`) a drive that is not a local fixed or removable drive, a SUBST
+  drive, a volume that is not NTFS or ReFS (exFAT or FAT, the format of many
+  new USB drives), and a reparse point on any component, and would fail every
+  retry of a run that Start let record. Before it arms, Start
+  (`traceStartProblem`) first `lstat`s every folder of both paths, for an
+  early message that names the path: a junction or symbolic link, a file, or
+  a folder it cannot check refuses Start. It resolves no path, not even a
+  drive root, so an 8.3 short name (`C:\Users\OPERAT~1`) or a second drive
+  letter is never refused there. Then the collection helper itself decides
+  (`checkTracePaths`): it runs the helper's own first operation, `open`, on
+  both paths (folder chains opened by handle and both folders listed; nothing
+  is created or changed), then `abort`, so Start and every collection apply
+  one rule set. The check is asynchronous, bounded (30 s; about 0.7 s on a
+  laptop) and fails closed: a refusal, a helper that cannot start, a timeout
+  or a helper whose exit is not confirmed refuses Start with the cause and the
+  remedy. It runs only when the inbox exists. The refusal takes the existing
+  path: Start disarms and removes its empty run folder. Not covered: a path
+  changed after Start, which fails collection as `unsafe-path`; the run then
+  stays pending (retry or abandon).
 
 ### Arm at Start
 
@@ -545,14 +550,23 @@ inbox folders, and covers:
 
 - arming refused while each earlier trace kind remains, with the inbox
   untouched and `desktop.ini` ignored;
-- Start's plain-folder check, with injected `lstat` and drive-root probes: a
-  junction on the inbox, its parent or a run-folder ancestor, a SUBST or
-  mapped drive on either path, a file on the path and a folder that cannot be
-  checked are refused, a plain pair passes after every folder and both drive
-  roots are checked, and an 8.3 short name passes with only drive roots
-  resolved; on Windows, a real `mklink /J` junction is refused and a real 8.3
-  name passes, and through the extension a junctioned capture root refuses
-  Start before anything is armed or spawned, with the run folder removed;
+- Start's folder check, with an injected `lstat` probe: a junction on the
+  inbox, its parent or a run-folder ancestor, a file on the path and a folder
+  that cannot be checked are refused, a plain pair passes after every folder
+  is checked and no path is resolved, so an 8.3 short name or a second drive
+  letter passes; on Windows, a real `mklink /J` junction is refused and a real
+  8.3 name passes;
+- Start's helper check, through the real protocol client and a scripted
+  helper: exFAT and FAT are refused and NTFS and ReFS pass (only `open`, then
+  `abort`), a SUBST or other non-local drive is refused with the helper's
+  reason, and a helper that cannot start, times out, answers wrongly or
+  outlives its kill refuses Start; the helper is not asked when the `lstat`
+  walk refuses. On Windows the real helper accepts a plain pair, leaving both
+  folders unchanged, and refuses a junction. Through the extension, a
+  junctioned capture root, exFAT, FAT, a helper that cannot start and a
+  timeout each refuse Start before anything is armed or the NI writers are
+  asked for, with the run folder removed, and a Start without the inbox runs
+  no check;
 - a second run unable to claim an unresolved inbox, from this window or
   another;
 - `pending` surviving a reload, and an armed run whose window has gone

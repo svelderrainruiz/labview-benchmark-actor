@@ -4943,9 +4943,12 @@ progressively.
   when `%USERPROFILE%\NITraces` exists at Start: a durable reservation in global
   storage, claimed before the NI writers and refused while any earlier trace
   set remains (*Archive the previous traces, then recheck*; nothing deleted or
-  moved) or while the capture folder or inbox is reached through a junction,
-  symbolic link, SUBST drive or mapped network drive (each folder `lstat`ed and
-  only drive roots resolved, so 8.3 short names pass), bound to the run, its folder (created before it is armed) and the owning extension host's
+  moved) or while the collector could not collect from the capture folder or
+  inbox: a junction or symbolic link (each folder `lstat`ed, no path resolved,
+  so 8.3 short names pass), then the collection helper's own `open` and `abort`
+  on both paths (a SUBST, network or other non-local drive, a volume that is
+  not NTFS or ReFS, such as exFAT or FAT, or any reparse point; a helper that
+  cannot start or answer in 30 s also refuses), bound to the run, its folder (created before it is armed) and the owning extension host's
   identity (its PID and its Windows process creation time, never the wall
   clock), taken over after a reload, a closed window or a crash whose PID
   Windows reused (a process created at another time, earlier or later), while

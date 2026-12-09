@@ -11,8 +11,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 - Post-Stop trace collection on Windows (LBA-REQ-141, ADR-0104; #224). When `%USERPROFILE%\NITraces` exists at Start,
   LBA reserves it for the run before you start the NI writers, and refuses while earlier traces remain (*Archive the
   previous traces, then recheck*; nothing is deleted or moved). Start also refuses a capture storage root or
-  `NITraces` reached through a junction, symbolic link, SUBST drive or mapped network drive, which collection would
-  refuse after the run was recorded; an 8.3 short name still passes. Stop leaves the run's traces pending and shows the stop
+  `NITraces` that collection would refuse after the run was recorded: one reached through a junction, symbolic link,
+  SUBST drive or mapped network drive, or on a volume that is not NTFS or ReFS (exFAT or FAT, as on many new USB
+  drives). The collection helper itself checks both folders at Start, read-only, in about a second; an 8.3 short name
+  still passes. Stop leaves the run's traces pending and shows the stop
   order: LBA Stop (already done), then stop NI I/O Trace logging, then stop DETT and finish its File » Export, then
   select **Traces saved**, which copies the DETT export and the NI I/O Trace XML family into the run (ADR-0103). A
   busy writer keeps the run pending with **Retry collection**; **Abandon traces** needs a reason and leaves incomplete

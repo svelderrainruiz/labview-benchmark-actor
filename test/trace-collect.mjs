@@ -14,9 +14,12 @@ import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { fakeHelper, silentHelper, unstartableHelper, volumeHelper, VOLUME_REFUSAL } from './helpers/trace-helper-fake.mjs';
 
 const require = createRequire(import.meta.url);
-const { collectTraces, parseTraceCollectionReceipt, spawnTraceCollector, traceCollectorCommand, TRACE_COLLECTION_LEFTOVER_LIMIT } = require('../out/traceCollect.js');
+const {
+  checkTracePaths, collectTraces, parseTraceCollectionReceipt, spawnTraceCollector, traceCollectorCommand, TRACE_COLLECTION_LEFTOVER_LIMIT,
+} = require('../out/traceCollect.js');
 const { TRACE_COLLECT_HELPER_SOURCE } = require('../out/traceCollectHelper.js');
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -25,50 +28,6 @@ const DETT = 'Main Application Instance.txt';
 const entry = (name, extra = {}) => ({ name, directory: false, reparse: false, ...extra });
 const digest = (name, text) => ({ name, bytes: Buffer.byteLength(text), sha256: sha(text) });
 const NOW = () => new Date('2026-12-08T17:00:00.000Z');
-
-/** A scripted helper: `reply(message, out)` answers each protocol message the collector sends. */
-function fakeHelper(reply) {
-  const process = new EventEmitter();
-  process.stdin = new PassThrough();
-  process.stdout = new PassThrough();
-  process.stderr = new PassThrough();
-  // Like a real process: its stdout closes when it exits, so a collector can tell that nothing followed.
-  process.on('exit', () => process.stdout.end());
-  process.killed = false;
-  let exited = false;
-  const exit = () => { if (!exited) { exited = true; setImmediate(() => process.emit('exit', 0)); } };
-  process.kill = () => { process.killed = true; process.stdout.end(); exit(); };
-  process.stdin.on('finish', exit);
-  const sent = [];
-  let source;
-  let buffer = '';
-  const out = {
-    // A process that has exited writes nothing more (and a PassThrough would throw on a write after end).
-    emit: (message) => { if (!process.stdout.writableEnded) process.stdout.write(`${JSON.stringify(message)}\n`); },
-    raw: (text) => { if (!process.stdout.writableEnded) process.stdout.write(text); },
-    end: () => process.stdout.end(),
-  };
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk) => {
-    buffer += chunk;
-    let end;
-    while ((end = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, end);
-      buffer = buffer.slice(end + 1);
-      if (source === undefined) {
-        source = Buffer.from(line, 'base64').toString('utf8');
-        out.emit({ event: 'hello' });
-        continue;
-      }
-      const message = JSON.parse(line);
-      sent.push(message);
-      reply(message, out);
-    }
-  });
-  const calls = [];
-  const spawn = (command, args) => { calls.push({ command, args }); return process; };
-  return { spawn, sent, calls, process, source: () => source };
-}
 
 const files = { [DETT]: 'synthetic dett\r\n', 'Capture.xml': '<synthetic/>' };
 const opened = (overrides = {}) => ({
@@ -775,6 +734,90 @@ test('host-free: Linux and unsafe paths return before any helper starts', async 
   assert.equal(helper.calls.length, 0);
 });
 
+// LBA-REQ-141 (ADR-0104): Start's path check runs the helper's own `open`, then `abort`, so Start refuses what every
+// Retry would.
+const check = (helper, extra = {}) => checkTracePaths({
+  inbox: 'C:\\Users\\synthetic\\NITraces', runFolder: 'D:\\runs\\run-1', platform: 'win32', spawn: helper.spawn, ...extra,
+});
+
+test('host-free: Start\'s path check opens both folders through the helper, then aborts; NTFS and ReFS pass, exFAT and FAT are refused', async () => {
+  for (const fileSystem of ['NTFS', 'ReFS']) {
+    const helper = volumeHelper(fileSystem);
+    assert.deepEqual(await check(helper), { status: 'ok' }, fileSystem);
+    assert.equal(helper.source(), TRACE_COLLECT_HELPER_SOURCE);
+    assert.deepEqual(helper.calls[0].args, traceCollectorCommand().args);
+    assert.deepEqual(helper.sent.map((message) => message.op), ['open', 'abort'], 'never a plan: the helper creates nothing');
+    const [open] = helper.sent;
+    assert.equal(open.inbox, 'C:\\Users\\synthetic\\NITraces');
+    assert.equal(open.run, 'D:\\runs\\run-1');
+    assert.match(open.staging, /^\.lba-trace-staging-[0-9a-f]{32}$/);
+    assert.equal(helper.process.killed, false, 'the helper ended by itself when its stdin closed');
+  }
+  for (const fileSystem of ['exFAT', 'FAT32', 'FAT']) {
+    const helper = volumeHelper(fileSystem);
+    assert.deepEqual(await check(helper), { status: 'refused', code: 'unsafe-path', reason: VOLUME_REFUSAL }, fileSystem);
+    assert.deepEqual(helper.sent.map((message) => message.op), ['open']);
+  }
+  // The real helper applies that rule while it opens a path, and ends on an abort before any plan.
+  assert.ok(TRACE_COLLECT_HELPER_SOURCE.includes('fileSystem.ToString() != "NTFS" && fileSystem.ToString() != "ReFS"'));
+  assert.ok(TRACE_COLLECT_HELPER_SOURCE.includes(`throw new HelperFailure("unsafe-path", "${VOLUME_REFUSAL}");`));
+  assert.match(TRACE_COLLECT_HELPER_SOURCE, /Expect\("plan", "abort"\);\s+if \(Text\(plan, "op"\) == "abort"\) \{ Emit\("aborted", null\); return; \}/);
+  // A refusal whose text is not a safe sentence is reported with the code's own wording.
+  const pathy = fakeHelper((message, out) => out.emit({ event: 'error', code: 'unsafe-path', message: 'C:\\x is a junction.' }));
+  const generic = await check(pathy);
+  assert.equal(generic.status, 'refused');
+  assert.match(generic.reason, /not a plain local folder/);
+});
+
+test('host-free: Start\'s path check fails closed, and never leaves a helper behind', async () => {
+  // A helper that could not start: Node's real failed-spawn path and its stand-in.
+  const absent = join(tmpdir(), `lba-missing-helper-${randomBytes(8).toString('hex')}`, 'powershell.exe');
+  for (const spawn of [(_command, args) => spawnTraceCollector(absent, args), unstartableHelper().spawn]) {
+    const started = Date.now();
+    const result = await check({ spawn }, { exitGraceMs: 2000 });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.cleanup, 'not-started');
+    assert.match(result.reason, /could not be started/);
+    assert.ok(Date.now() - started < 2000, 'no wait for a process that never existed');
+  }
+  // A silent helper is stopped at the deadline.
+  const silent = silentHelper();
+  const late = await check(silent, { timeoutMs: 50 });
+  assert.deepEqual(late, { status: 'failed', reason: 'The trace collection helper timed out.' });
+  assert.equal(silent.process.killed, true);
+  // One that survives the kill is reported as such.
+  const stubborn = silentHelper();
+  stubborn.process.stdin.removeAllListeners('finish');
+  stubborn.process.kill = () => { stubborn.process.killed = true; };
+  const lingering = await check(stubborn, { timeoutMs: 50, exitGraceMs: 20 });
+  assert.equal(lingering.status, 'failed');
+  assert.equal(lingering.cleanup, 'unconfirmed');
+  assert.match(lingering.reason, /did not exit/);
+  // A malformed answer, an unknown refusal, and a spawn that throws are failures too.
+  const malformed = fakeHelper((message, out) => out.emit({ event: 'opened', inbox: 'listing', run: [], destination: null, receipt: null }));
+  assert.deepEqual(await check(malformed), { status: 'failed', reason: 'The trace collection helper returned an invalid response.' });
+  const unknown = fakeHelper((message, out) => out.emit({ event: 'error', code: 'mystery' }));
+  assert.equal((await check(unknown)).status, 'failed');
+  assert.deepEqual(await check({ spawn: () => { throw new Error('synthetic spawn failure'); } }), { status: 'failed', reason: 'synthetic spawn failure' });
+  assert.deepEqual(await check({ spawn: () => { throw 'synthetic'; } }), { status: 'failed', reason: 'synthetic' });
+});
+
+test('host-free: Start\'s path check refuses Linux and unsafe paths before any helper starts', async () => {
+  const helper = volumeHelper('NTFS');
+  assert.equal((await check(helper, { platform: 'linux' })).status, 'failed');
+  // The host's own platform when none is given: only Windows runs the helper.
+  const host = await checkTracePaths({ inbox: 'C:\\Users\\synthetic\\NITraces', runFolder: 'D:\\runs\\run-1', spawn: volumeHelper('NTFS').spawn });
+  assert.equal(host.status, process.platform === 'win32' ? 'ok' : 'failed');
+  for (const [inbox, runFolder] of [
+    ['NITraces', 'D:\\runs\\run-1'], ['C:\\Users\\synthetic\\NITraces', 'C:\\Users\\synthetic\\NITraces\\run-1'], ['C:\\runs\\run-1\\inbox', 'C:\\RUNS\\run-1'],
+  ]) {
+    const result = await check(helper, { inbox, runFolder });
+    assert.equal(result.status, 'refused', inbox);
+    assert.equal(result.code, 'unsafe-path', inbox);
+  }
+  assert.equal(helper.calls.length, 0);
+});
+
 // ---------- Windows: the real PowerShell helper on synthetic temp trees ----------
 const windows = process.platform === 'win32';
 const native = { skip: windows ? false : 'Windows PowerShell helper (Windows only)' };
@@ -956,6 +999,24 @@ async function expectCollected(fixture, expected) {
   assert.deepEqual(inboxDigest(fixture), before, 'the inbox is never changed');
   return result;
 }
+
+test('windows: Start\'s path check accepts a plain folder pair, changes nothing, and refuses a junction', native, async () => {
+  const fixture = tree({ [DETT]: 'synthetic\t0\r\n' });
+  const alias = join(fixture.root, 'linked-run');
+  try {
+    const before = [listing(fixture.root), listing(fixture.inbox), listing(fixture.run), inboxDigest(fixture)];
+    assert.deepEqual(await checkTracePaths({ inbox: fixture.inbox, runFolder: fixture.run }), { status: 'ok' });
+    assert.deepEqual([listing(fixture.root), listing(fixture.inbox), listing(fixture.run), inboxDigest(fixture)], before, 'nothing created or changed');
+    symlinkSync(fixture.run, alias, 'junction');
+    const refused = await checkTracePaths({ inbox: fixture.inbox, runFolder: alias });
+    assert.equal(refused.status, 'refused');
+    assert.equal(refused.code, 'unsafe-path');
+    assert.equal(refused.reason, 'A folder on the collection path is a junction, link or other reparse point.');
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('Start path check');
+});
 
 test('windows: native any-name layout, unsplit XML and a 3+1-part case-mixed family keep exact names and bytes', native, async () => {
   const single = tree({ [DETT]: 'synthetic\t0\r\n', 'Capture.xml': '<synthetic/>', 'desktop.ini': '[x]' });

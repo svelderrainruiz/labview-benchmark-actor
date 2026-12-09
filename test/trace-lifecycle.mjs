@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { volumeHelper, VOLUME_REFUSAL } from './helpers/trace-helper-fake.mjs';
 
 const require = createRequire(import.meta.url);
 /** The fs module the compiled store calls through, so a test can watch or interrupt its writes and links. */
@@ -15,8 +16,9 @@ const fsModule = require('node:fs');
 const {
   ABANDON_TRACES, RETRY_COLLECTION, TRACE_ATTACHMENT_FILE, TRACE_COLLECTION_GUIDE, TRACE_COLLECTION_STEPS, TRACE_INBOX_STALE_MESSAGE,
   TRACES_SAVED, TraceAttachments, readTraceAttachment, removeEmptyRunFolder, traceAttachmentPolicy, traceInboxPath, traceInboxPathsProblem, traceLockClaim,
-  traceLockChainMessage, traceLockStorageMessage, traceLockUnverifiableMessage, traceOwnerState, validateAbandonReason, windowsProcessCreated,
+  traceLockChainMessage, traceLockStorageMessage, traceLockUnverifiableMessage, traceOwnerState, traceStartProblem, validateAbandonReason, windowsProcessCreated,
 } = require('../out/traceLifecycle.js');
+const { checkTracePaths } = require('../out/traceCollect.js');
 
 /** The synthetic extension hosts' Windows creation times; LATER is a host created a minute after. */
 const START = '2026-12-09T09:00:00.000Z';
@@ -2089,10 +2091,10 @@ test('only a Windows profile has an inbox, and only a local run folder outside i
 
 /**
  * Round 14: a synthetic Windows file system for Start's folder check. Every folder is plain unless the case names it a
- * link, a file or an error, and every drive root resolves to itself unless the case maps it elsewhere. `resolve` stands
- * in for what a whole-path realpath would give (an 8.3 short name expanded); the check must never rely on it.
+ * link, a file or an error. The probe offers lstat only: the check never resolves a path (round 15: not even a drive
+ * root), so a valid folder reached through an 8.3 short name or a second drive letter is never refused here.
  */
-function folderProbe({ links = [], files = [], drives = {}, errors = {}, resolve = (folder) => folder } = {}) {
+function folderProbe({ links = [], files = [], errors = {} } = {}) {
   const calls = [];
   return {
     calls,
@@ -2102,10 +2104,6 @@ function folderProbe({ links = [], files = [], drives = {}, errors = {}, resolve
       const link = links.includes(folder);
       const file = files.includes(folder);
       return { isSymbolicLink: () => link, isDirectory: () => !link && !file };
-    },
-    driveRoot(root) {
-      calls.push(`root ${root}`);
-      return drives[root] ?? resolve(root);
     },
   };
 }
@@ -2117,7 +2115,7 @@ const PLAIN_LOCAL = /no junction, symbolic link, SUBST drive or mapped network d
 test('Start refuses an inbox that is, or is reached through, a junction or symbolic link', () => {
   for (const link of [INBOX, 'C:\\Users\\operator']) {
     const problem = traceInboxPathsProblem(RUN, INBOX, folderProbe({ links: [link] }));
-    assert.match(problem ?? '', new RegExp(`^Trace collection cannot use ${link.replace(/\\/g, '\\\\')}: it is a junction or symbolic link\\.`));
+    assert.ok(problem?.startsWith(`Trace collection cannot use ${link}: it is a junction or symbolic link.`), problem);
     assert.match(problem, PLAIN_LOCAL);
   }
 });
@@ -2127,19 +2125,7 @@ test('Start refuses a run folder whose ancestor is a junction', () => {
   const problem = traceInboxPathsProblem(RUN, INBOX, probe);
   assert.match(problem ?? '', /^Trace collection cannot use D:\\lba: it is a junction or symbolic link\. /);
   assert.match(problem, /labviewBenchmarkActor\.captureStorageRoot/);
-  assert.deepEqual(probe.calls, ['root D:\\', 'lstat D:\\lba'], 'the walk stops at the first link');
-});
-
-test('Start refuses a SUBST drive or a mapped network drive on either path', () => {
-  for (const [root, target, runFolder, inbox] of [
-    ['D:\\', 'C:\\subst-target', RUN, INBOX],
-    ['Z:\\', '\\\\server\\share\\', 'Z:\\lba\\captures\\run-1', INBOX],
-    ['C:\\', 'E:\\profiles', RUN, INBOX],
-  ]) {
-    const problem = traceInboxPathsProblem(runFolder, inbox, folderProbe({ drives: { [root]: target } }));
-    assert.match(problem ?? '', new RegExp(`^Trace collection cannot use drive ${root[0]}:: it is a SUBST drive or a mapped network drive`), root);
-    assert.match(problem, PLAIN_LOCAL);
-  }
+  assert.deepEqual(probe.calls, ['lstat D:\\lba'], 'the walk stops at the first link');
 });
 
 test('Start refuses a path with a file on it, or a folder it cannot check', () => {
@@ -2147,31 +2133,71 @@ test('Start refuses a path with a file on it, or a folder it cannot check', () =
     /^Trace collection cannot use C:\\Users\\operator\\NITraces: it is not a folder\. /);
   assert.match(traceInboxPathsProblem(RUN, INBOX, folderProbe({ errors: { 'D:\\lba\\captures': 'EACCES' } })) ?? '',
     /^Trace collection could not check D:\\lba\\captures \(EACCES\)\. /);
-  assert.match(traceInboxPathsProblem(RUN, INBOX, { lstat: () => ({}), driveRoot: () => { throw new Error('no drive'); } }) ?? '',
-    /^Trace collection could not check D:\\ \(no drive\)\. /);
-  assert.match(traceInboxPathsProblem(RUN, INBOX, { lstat: () => ({}), driveRoot: () => { throw 'gone'; } }) ?? '',
-    /^Trace collection could not check D:\\ \(gone\)\. /);
+  assert.match(traceInboxPathsProblem(RUN, INBOX, { lstat: () => { throw new Error('no drive'); } }) ?? '',
+    /^Trace collection could not check D:\\lba \(no drive\)\. /);
+  assert.match(traceInboxPathsProblem(RUN, INBOX, { lstat: () => { throw 'gone'; } }) ?? '',
+    /^Trace collection could not check D:\\lba \(gone\)\. /);
 });
 
-test('a plain local pair passes once every folder of both paths and both drive roots are checked', () => {
+test('a plain local pair passes once every folder of both paths is checked, and no path is resolved', () => {
   const probe = folderProbe();
   assert.equal(traceInboxPathsProblem(`${RUN}\\`, 'c:/Users/operator/NITraces', probe), undefined);
   assert.deepEqual(probe.calls, [
-    'root D:\\', 'lstat D:\\lba', 'lstat D:\\lba\\captures', 'lstat D:\\lba\\captures\\run-1',
-    'root c:\\', 'lstat c:\\Users', 'lstat c:\\Users\\operator', 'lstat c:\\Users\\operator\\NITraces',
+    'lstat D:\\lba', 'lstat D:\\lba\\captures', 'lstat D:\\lba\\captures\\run-1',
+    'lstat c:\\Users', 'lstat c:\\Users\\operator', 'lstat c:\\Users\\operator\\NITraces',
   ]);
+  // #228 item 20: a drive letter whose root resolves elsewhere (a second letter for the same volume) is the helper's to judge.
+  assert.equal(traceInboxPathsProblem('E:\\lba\\captures\\run-1', INBOX, folderProbe()), undefined);
 });
 
 test('a plain folder reached through an 8.3 short name passes: no whole-path realpath comparison', () => {
   // As on a host whose %TEMP% is C:\Users\OPERAT~1\AppData\Local\Temp: its realpath spells the long name.
-  const longName = (folder) => folder.replace(/OPERAT~1/i, 'operator-with-a-long-name');
-  const probe = folderProbe({ resolve: longName });
+  const probe = folderProbe();
   const run = 'C:\\Users\\OPERAT~1\\AppData\\Local\\Temp\\lba\\captures\\run-1';
   assert.equal(traceInboxPathsProblem(run, 'C:\\Users\\OPERAT~1\\NITraces', probe), undefined);
-  assert.ok(probe.calls.includes('lstat C:\\Users\\OPERAT~1') && probe.calls.filter((call) => call.startsWith('root ')).every((call) => /^root [A-Za-z]:\\$/.test(call)),
-    'the short-named folder is checked on its own, and only drive roots are resolved');
+  assert.ok(probe.calls.includes('lstat C:\\Users\\OPERAT~1'), 'the short-named folder is checked on its own');
 });
 
+/** Start's helper check through the real protocol client, with a helper on a volume formatted `fileSystem`. */
+const helperCheck = (fileSystem, seen = []) => (request) => {
+  seen.push(request);
+  return checkTracePaths({ ...request, platform: 'win32', spawn: volumeHelper(fileSystem).spawn });
+};
+
+test('Start refuses an exFAT or FAT capture folder or inbox, as every Retry would, through the collection helper itself', async () => {
+  for (const fileSystem of ['exFAT', 'FAT32']) {
+    const seen = [];
+    const problem = await traceStartProblem(RUN, INBOX, helperCheck(fileSystem, seen), folderProbe());
+    assert.ok(problem?.startsWith(`Trace collection cannot use this capture folder or %USERPROFILE%\\NITraces. ${VOLUME_REFUSAL} `), problem);
+    assert.match(problem, /a plain local folder on an NTFS or ReFS volume \(not exFAT or FAT/);
+    assert.match(problem, PLAIN_LOCAL);
+    assert.deepEqual(seen, [{ inbox: INBOX, runFolder: RUN }]);
+  }
+  for (const fileSystem of ['NTFS', 'ReFS']) {
+    const seen = [];
+    assert.equal(await traceStartProblem(RUN, INBOX, helperCheck(fileSystem, seen), folderProbe()), undefined, fileSystem);
+    assert.deepEqual(seen, [{ inbox: INBOX, runFolder: RUN }]);
+  }
+});
+
+test('Start refuses a SUBST, mapped or other non-local drive as the helper reports it, and when the helper gives no answer', async () => {
+  for (const reason of ['Collection paths must not use a SUBST drive.', 'Collection paths must be on a local fixed or removable drive.']) {
+    const problem = await traceStartProblem('Z:\\lba\\captures\\run-1', INBOX, async () => ({ status: 'refused', code: 'unsafe-path', reason }), folderProbe());
+    assert.ok(problem?.startsWith(`Trace collection cannot use this capture folder or %USERPROFILE%\\NITraces. ${reason} `), problem);
+    assert.match(problem, PLAIN_LOCAL);
+  }
+  assert.equal(await traceStartProblem(RUN, INBOX, async () => ({ status: 'failed', reason: 'The trace collection helper timed out.' }), folderProbe()),
+    'Trace collection could not check this capture folder and %USERPROFILE%\\NITraces, so the capture did not start. '
+    + 'The trace collection helper timed out. Start the capture again, or rename the NITraces folder to capture without collecting traces.');
+});
+
+test('Start does not ask the helper when the Node check already refuses', async () => {
+  let checks = 0;
+  const counting = async () => { checks += 1; return { status: 'ok' }; };
+  assert.match(await traceStartProblem(RUN, INBOX, counting, folderProbe({ links: [INBOX] })) ?? '', /junction or symbolic link/);
+  assert.match(await traceStartProblem('\\\\server\\captures\\run-1', INBOX, counting) ?? '', /on a local drive/);
+  assert.equal(checks, 0);
+});
 test('on Windows, a real junction on the capture storage root is refused and a real 8.3 short name is not', { skip: process.platform !== 'win32' }, (t) => {
   const base = mkdtempSync(join(tmpdir(), 'lba-trace-plain-folder-check-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -2184,8 +2210,8 @@ test('on Windows, a real junction on the capture storage root is refused and a r
   const cmd = (line) => spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true });
   const made = cmd(`mklink /J "${alias}" "${storage}"`);
   assert.equal(made.status, 0, made.stderr);
-  assert.match(traceInboxPathsProblem(join(alias, 'captures', 'run-1'), inbox) ?? '',
-    new RegExp(`^Trace collection cannot use ${alias.replace(/\\/g, '\\\\')}: it is a junction or symbolic link\\.`));
+  const problem = traceInboxPathsProblem(join(alias, 'captures', 'run-1'), inbox);
+  assert.ok(problem?.startsWith(`Trace collection cannot use ${alias}: it is a junction or symbolic link.`), problem);
   assert.equal(traceInboxPathsProblem(join(storage, 'captures', 'run-1'), inbox), undefined);
   const short = cmd(`for %I in ("${storage}") do @echo %~sI`).stdout.trim();
   if (short && short.toLowerCase() !== storage.toLowerCase()) {
