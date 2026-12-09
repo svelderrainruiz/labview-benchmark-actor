@@ -613,7 +613,7 @@ test('host-free: leftovers are present exactly when a valid opened was received;
   const admission = scripted({ open: (_m, out) => out.emit({ event: 'error', code: 'busy', message: 'Another trace collection of this run folder is in progress.' }) });
   const held = await fake(admission);
   assert.equal(held.status, 'busy');
-  assert.match(held.message, /^Another trace collection of this run folder is in progress in this Windows logon session; nothing was listed, created or changed\./);
+  assert.match(held.message, /^Another trace collection of this run folder is in progress in this Windows session; nothing was listed, created or changed\./);
   assert.doesNotMatch(held.message, /DETT/);
   assert.equal('leftovers' in held, false);
   assert.deepEqual(admission.sent.map((message) => message.op), ['open']);
@@ -1997,7 +1997,7 @@ test('windows: one attempt per run folder: an overlapping attempt is busy before
     const [a, b] = await Promise.all([first, second]);
     assert.deepEqual({ first: a.status, second: b.status, peak }, { first: 'collected', second: 'busy', peak: TRACE_COLLECTION_LEFTOVER_LIMIT },
       'never more of the collector\'s entries in the run than the limit');
-    assert.match(b.message, /in progress in this Windows logon session/);
+    assert.match(b.message, /in progress in this Windows session/);
     assert.equal('leftovers' in b, false, 'the refused attempt never listed the run');
     assert.deepEqual(afterSecond, beforeSecond, 'the refused attempt changed nothing in the run folder');
     assert.deepEqual(a.leftovers, seeded, 'the inventory is the full exact-match list');

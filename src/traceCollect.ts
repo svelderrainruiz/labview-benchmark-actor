@@ -133,7 +133,7 @@ const MESSAGES: Record<TraceCollectionRefusal, string> = {
 };
 const HELPER_CODES = new Set<string>(['busy', 'missing', 'changed', 'conflict', 'unsafe-path', 'invalid-name', 'io-error']);
 /** `busy` before `opened`: the helper's admission found another attempt on the same run folder (see `Admit`). */
-const RUN_BUSY = 'Another trace collection of this run folder is in progress in this Windows logon session; nothing was listed, created or changed. Retry when it has finished.';
+const RUN_BUSY = 'Another trace collection of this run folder is in progress in this Windows session; nothing was listed, created or changed. Retry when it has finished.';
 
 class Refusal extends Error {
   constructor(readonly code: TraceCollectionRefusal, message?: string) {
