@@ -1,6 +1,7 @@
 // T-141 (#224): the Windows trace inbox lifecycle, host-free. A fake collector stands in for the ADR-0103 helper; the
 // inbox, run folders and state folder are synthetic temporary folders. No profile, trace or NI tool is touched.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -10,8 +11,13 @@ import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 const {
   ABANDON_TRACES, RETRY_COLLECTION, TRACE_ATTACHMENT_FILE, TRACE_COLLECTION_GUIDE, TRACE_COLLECTION_STEPS, TRACE_INBOX_STALE_MESSAGE,
-  TRACES_SAVED, TraceAttachments, readTraceAttachment, traceAttachmentPolicy, traceInboxPath, traceInboxPathsProblem, validateAbandonReason,
+  TRACES_SAVED, TraceAttachments, readTraceAttachment, traceAttachmentPolicy, traceInboxPath, traceInboxPathsProblem, traceOwnerState,
+  validateAbandonReason,
 } = require('../out/traceLifecycle.js');
+
+/** When the synthetic extension hosts started; LATER is a host that started a minute after. */
+const START = '2026-12-09T09:00:00.000Z';
+const LATER = '2026-12-09T09:01:00.000Z';
 
 const sha = '0'.repeat(64);
 const receipt = {
@@ -36,10 +42,23 @@ function station(t) {
   const calls = [];
   const checks = [];
   const replies = [];
+  // A synthetic process table: the live PIDs, their creation times (default START) and those whose time cannot be read.
   const live = new Set();
-  const store = (pid) => new TraceAttachments({
+  const created = new Map();
+  const unreadable = new Set();
+  const queried = [];
+  const probe = {
+    exists: (pid) => live.has(pid),
+    created: (pid) => {
+      queried.push(pid);
+      return unreadable.has(pid) ? undefined : created.get(pid) ?? Date.parse(START);
+    },
+  };
+  const store = (pid, startedUtc = START) => new TraceAttachments({
     stateDir,
     pid,
+    startedUtc,
+    ownerState: (other, started) => traceOwnerState(other, started, probe),
     alive: (other) => live.has(other),
     now: () => new Date('2026-12-09T10:00:00.000Z'),
     collect: async (request) => {
@@ -55,7 +74,7 @@ function station(t) {
     mkdirSync(runFolder, { recursive: true });
     return { runId, runFolder, inbox };
   };
-  return { root, inbox, captures, stateDir, calls, checks, replies, live, store, run };
+  return { root, inbox, captures, stateDir, calls, checks, replies, live, created, unreadable, queried, store, run };
 }
 
 const busy = { status: 'busy', message: 'A trace is still open in DETT or NI I/O Trace. Finish saving and close the export, then retry.' };
@@ -229,6 +248,126 @@ test('a lost reservation never authorizes a collection into the run', async (t) 
   const lost = await other.collect(one.runId);
   assert.equal(lost.status, 'lost', 'only the owner window collects');
   assert.equal(s.calls.length, 0);
+});
+
+test('a dead owner whose PID now names an unrelated process is taken over: resume, collect, abandon, then the next run arms', async (t) => {
+  // The workstation's sequence on the PID-only check: resume undefined, arm reserved, collect lost, arm still reserved.
+  const s = station(t);
+  const one = s.run('20261209-100000-aaaa');
+  s.store(100).arm(one);
+  s.live.add(100);
+  s.created.set(100, Date.parse(START) + 60_000);
+  const other = s.store(200, LATER);
+  const resumed = other.resume();
+  assert.equal(resumed?.runId, one.runId, 'the reused PID does not keep the run');
+  assert.equal(resumed.state, 'pending', 'the armed run stopped without Stop, so it is pending');
+  assert.deepEqual([resumed.ownerPid, resumed.ownerStartedUtc], [200, LATER]);
+  assert.equal(readTraceAttachment(one.runFolder).state, 'pending');
+  s.replies.push(busy);
+  assert.equal((await other.collect(one.runId)).status, 'pending', 'the taken-over run is collected, not lost');
+  other.abandon(one.runId, one.runFolder, 'the capturing window crashed');
+  assert.equal(other.reservation(), undefined, 'abandon releases the inbox');
+  assert.equal(other.arm(s.run('20261209-110000-bbbb')).status, 'armed', 'the next run arms');
+
+  const s2 = station(t);
+  const two = s2.run('20261209-120000-cccc');
+  const crashed = s2.store(100);
+  crashed.arm(two);
+  crashed.markPending(two.runId);
+  s2.live.add(100);
+  s2.created.set(100, Date.parse(START) + 60_000);
+  const reloaded = s2.store(200, LATER).resume();
+  assert.deepEqual([reloaded?.runId, reloaded?.state, reloaded?.ownerPid], [two.runId, 'pending', 200], 'a pending run is taken over too');
+});
+
+test('a live owner keeps its run: no takeover, no release', async (t) => {
+  const s = station(t);
+  s.live.add(100);
+  s.created.set(100, Date.parse(START) - 800);
+  const owner = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  owner.arm(one);
+  owner.markPending(one.runId);
+  const other = s.store(200, LATER);
+  assert.equal(other.resume(), undefined);
+  const refused = other.arm(s.run('20261209-110000-bbbb'));
+  assert.equal(refused.status, 'reserved');
+  assert.match(refused.message, /reserved for run 20261209-100000-aaaa \(traces pending\)\. It belongs to another open VS Code window/);
+  assert.throws(() => other.abandon(one.runId, one.runFolder, 'not this window\'s run'), /another open VS Code window/);
+  assert.equal((await other.collect(one.runId)).status, 'lost');
+  assert.equal(s.calls.length, 0);
+  const kept = owner.reservation();
+  assert.deepEqual([kept.ownerPid, kept.ownerStartedUtc, kept.state], [100, START, 'pending']);
+  assert.equal(readTraceAttachment(one.runFolder).state, 'pending', 'the refused abandon wrote nothing');
+  assert.equal(owner.resume()?.runId, one.runId, 'the owner still has its run');
+  s.created.set(100, Date.parse(START) - 3_600_000);
+  assert.equal(s.store(300, LATER).resume(), undefined, 'a process created before its recorded start (a clock correction) is still the owner');
+});
+
+test('an owner that cannot be verified is protected, and the refusal says it could not be verified', async (t) => {
+  const s = station(t);
+  s.live.add(100);
+  s.unreadable.add(100);
+  const owner = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  owner.arm(one);
+  const other = s.store(200, LATER);
+  assert.equal(other.resume(), undefined);
+  const refused = other.arm(s.run('20261209-110000-bbbb'));
+  assert.equal(refused.status, 'reserved');
+  assert.match(refused.message, /could not be verified/);
+  assert.doesNotMatch(refused.message, /open VS Code window|active/);
+  assert.throws(() => other.abandon(one.runId, one.runFolder, 'not this window\'s run'), /could not be verified/);
+  assert.deepEqual([owner.reservation().ownerPid, owner.reservation().state], [100, 'armed'], 'no takeover, no release');
+  assert.equal(readTraceAttachment(one.runFolder), undefined, 'the refused abandon wrote nothing');
+});
+
+test('a reservation with this PID but another start belongs to a dead earlier host, not to this window', (t) => {
+  const s = station(t);
+  s.live.add(100);
+  const one = s.run('20261209-100000-aaaa');
+  s.store(100).arm(one);
+  const now = s.store(100, LATER);
+  assert.equal(now.markPending(one.runId), undefined, 'not this window\'s capture');
+  const resumed = now.resume();
+  assert.deepEqual([resumed?.runId, resumed?.state, resumed?.ownerStartedUtc], [one.runId, 'pending', LATER], 'taken over as pending');
+  assert.equal(readTraceAttachment(one.runFolder).state, 'pending');
+  assert.deepEqual(s.queried, [], 'no process query for this window\'s own PID');
+  now.abandon(one.runId, one.runFolder, 'the earlier host crashed');
+  assert.equal(now.reservation(), undefined);
+  assert.equal(now.arm(s.run('20261209-110000-bbbb')).status, 'armed');
+
+  const s2 = station(t);
+  s2.store(100).arm({ runId: '20261209-120000-cccc', runFolder: join(s2.captures, 'run-never-created'), inbox: s2.inbox });
+  assert.equal(s2.store(100, LATER).resume(), undefined);
+  assert.equal(s2.store(100, LATER).reservation(), undefined, 'an earlier host\'s armed run without a folder is released');
+});
+
+test('a dead owner PID is taken over as before, without a process query', (t) => {
+  const s = station(t);
+  const owner = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  owner.arm(one);
+  owner.markPending(one.runId);
+  const other = s.store(200, LATER);
+  assert.deepEqual([other.resume()?.runId, other.reservation().ownerPid], [one.runId, 200]);
+  assert.deepEqual(s.queried, [], 'a PID that no process has needs no creation time');
+  other.abandon(one.runId, one.runFolder, 'the capturing window crashed');
+  assert.equal(other.reservation(), undefined);
+  assert.equal(other.arm(s.run('20261209-110000-bbbb')).status, 'armed');
+});
+
+test('the production owner check: a gone PID is gone; Windows compares the creation time; elsewhere a live PID is unverified', { timeout: 30_000 }, () => {
+  const started = new Date(Date.now() - process.uptime() * 1000).toISOString();
+  const exited = spawnSync(process.execPath, ['-e', '']).pid;
+  assert.equal(traceOwnerState(exited, started), 'gone');
+  if (process.platform !== 'win32') {
+    assert.equal(traceOwnerState(process.pid, started), 'unknown');
+    return;
+  }
+  assert.equal(traceOwnerState(process.pid, started), 'live');
+  assert.equal(traceOwnerState(process.pid, new Date(Date.parse(started) - 60_000).toISOString()), 'gone',
+    'a process created a minute after the recorded start has reused the PID');
 });
 
 test('after an unconfirmed helper exit, a retry waits until that helper has gone', async (t) => {

@@ -15,7 +15,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   select **Traces saved**, which copies the DETT export and the NI I/O Trace XML family into the run (ADR-0103). A
   busy writer keeps the run pending with **Retry collection**; **Abandon traces** needs a reason and leaves incomplete
   trace evidence. A copied run is checked once. Pending runs cannot be checked or opened in DIAdem, and the pending
-  state survives a reload. Without the inbox, the manual-save guide is unchanged.
+  state survives a reload. A crashed window's reservation is taken over by its PID and start time, so a PID Windows
+  reused does not keep it; a window that cannot be verified keeps it, and the refusal says so. Without the inbox, the
+  manual-save guide is unchanged.
 
 ## [3.0.1] - 2026-12-08
 

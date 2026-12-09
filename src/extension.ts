@@ -2836,9 +2836,9 @@ async function armTraceInbox(context: vscode.ExtensionContext, output: vscode.Ou
       return false;
     }
     const held = store.reservation();
-    if (held?.ownerPid === process.pid && held.state === 'armed' && activeCapture?.runId !== held.runId) store.disarm(held.runId);
+    if (held && store.isMine(held) && held.state === 'armed' && activeCapture?.runId !== held.runId) store.disarm(held.runId);
     else if (held) {
-      const message = `The trace inbox is reserved for run ${held.runId} by another VS Code window. Collect or abandon its traces there first.`;
+      const message = store.reservedMessage(held);
       output.appendLine(`[Traces] capture not started: ${message}`);
       void vscode.window.showWarningMessage(message);
       return false;
@@ -3012,12 +3012,20 @@ async function traceAttachmentAllows(
   const show = 'Show pending traces';
   const choice = await vscode.window.showWarningMessage(message, show);
   if (choice === show) {
-    const held = traceStore(context, output).reservation();
-    if (!openPendingTraces(context, output, capture.runId) && !(held?.runId === capture.runId && held.ownerPid !== process.pid)) {
-      showPendingTraces(context, output, {
-        runId: capture.runId, runFolder: capture.dir, lost: true,
-        remedy: 'this window does not hold its trace inbox reservation, so LBA does not collect into it. Abandon its traces with a reason.',
-      });
+    const store = traceStore(context, output);
+    if (!openPendingTraces(context, output, capture.runId)) {
+      // A live or unverified other window keeps the run; this window says why instead of offering a lost guide.
+      const held = store.reservation();
+      if (held?.runId === capture.runId && !store.isMine(held)) {
+        const reserved = store.reservedMessage(held);
+        output.appendLine(`[Traces] ${reserved}`);
+        void vscode.window.showWarningMessage(reserved);
+      } else {
+        showPendingTraces(context, output, {
+          runId: capture.runId, runFolder: capture.dir, lost: true,
+          remedy: 'this window does not hold its trace inbox reservation, so LBA does not collect into it. Abandon its traces with a reason.',
+        });
+      }
     }
   }
   return false;

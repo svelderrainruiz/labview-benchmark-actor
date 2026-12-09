@@ -7,8 +7,10 @@
  * run's own state is `trace-attachment.json` beside, never inside, its `NITraces`. Nothing here deletes, truncates or
  * moves a trace, and nothing here reads a profile on Linux. No vscode import: the extension supplies the UI.
  */
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import type {
   TraceCollectionReceipt, TraceCollectionRequest, TraceCollectionResult, TraceCollectorSpawn,
 } from './traceCollect';
@@ -18,9 +20,15 @@ import { assertTraceInboxEmpty, TraceInboxError } from './traceInbox';
 export const TRACE_INBOX_FOLDER = 'NITraces';
 export const TRACE_ATTACHMENT_FILE = 'trace-attachment.json';
 export const TRACE_ATTACHMENT_SCHEMA = 'lba-trace-attachment@1';
-export const TRACE_RESERVATION_SCHEMA = 'lba-trace-inbox-reservation@1';
+export const TRACE_RESERVATION_SCHEMA = 'lba-trace-inbox-reservation@2';
 const RESERVATION_FILE = 'reservation.json';
 const LOCK_FILE = 'reservation.lock';
+/** An owner process created more than this after its recorded start is another process that reused the PID. */
+export const TRACE_OWNER_START_TOLERANCE_MS = 2000;
+/** The Windows creation-time query; past it the owner counts as unverified (fail closed). */
+const OWNER_QUERY_TIMEOUT_MS = 5000;
+/** A live or unverified verdict is reused this long, so one operator action queries a foreign owner at most once. */
+const OWNER_VERDICT_TTL_MS = 3000;
 
 /** Shown at Start, after the reservation: the operator starts the NI writers only now. */
 export const TRACE_INBOX_ARMED_MESSAGE = 'The trace inbox is armed for this capture.';
@@ -56,8 +64,12 @@ export interface TraceReservation {
   runId: string;
   runFolder: string;
   inbox: string;
-  /** The extension host that owns the run; another window takes it over only once that process has gone. */
+  /**
+   * The extension host that owns the run: its PID and when it started. Another window takes the run over only once
+   * that process has gone, or the PID now names a process created after that start (Windows reused it).
+   */
   ownerPid: number;
+  ownerStartedUtc: string;
   state: TraceReservationState;
   armedUtc: string;
   updatedUtc: string;
@@ -102,9 +114,27 @@ export interface TraceLifecycleDeps {
   /** Queues the one normal trace check of the published run copy. */
   queueCheck: (runFolder: string, runId: string) => void;
   pid?: number;
+  /** When this extension host started (ISO 8601 UTC); recorded with its PID as the owner identity. */
+  startedUtc?: string;
+  /** Whether a foreign owner identity is still running (default `traceOwnerState`). */
+  ownerState?: (pid: number, startedUtc: string) => TraceOwnerState;
+  /** Whether a PID runs: the collection helper and the transition lock, whose identity is the PID alone. */
   alive?: (pid: number) => boolean;
   now?: () => Date;
   listInbox?: (inbox: string) => string[];
+}
+
+/**
+ * A reservation owner: `live` (its process runs), `gone` (no process has the PID, or the process that has it was
+ * created after the owner started, so Windows reused the PID) or `unknown` (the creation time could not be read).
+ * Only `gone` permits a takeover; `unknown` is treated as live.
+ */
+export type TraceOwnerState = 'live' | 'gone' | 'unknown';
+
+export interface TraceOwnerProbe {
+  exists: (pid: number) => boolean;
+  /** The process's creation time (ms since the epoch), `exited` when no process has the PID, or undefined when unreadable. */
+  created: (pid: number) => number | 'exited' | undefined;
 }
 
 /** The Windows capture account's inbox; undefined elsewhere, so Linux never resolves a Windows profile. */
@@ -122,6 +152,51 @@ export function processAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/** When this extension host started, fixed once per process. */
+let hostStarted: string | undefined;
+export function hostStartedUtc(): string {
+  return hostStarted ??= new Date(Date.now() - process.uptime() * 1000).toISOString();
+}
+
+/**
+ * One bounded Windows PowerShell 5.1 (from System32, no profile) reads the process's creation time through CIM. The
+ * PID is an integer, so the command holds no untrusted text. Any failure or timeout leaves the time unknown.
+ */
+export function windowsProcessCreated(pid: number, env: NodeJS.ProcessEnv = process.env): number | 'exited' | undefined {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  const root = env.SystemRoot || env.SYSTEMROOT;
+  const command = root ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
+  const script = "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+    + `$p=Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}';`
+    + "if ($p) { ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() } else { 'exited' }";
+  const result = spawnSync(command, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+    encoding: 'utf8', timeout: OWNER_QUERY_TIMEOUT_MS, windowsHide: true,
+  });
+  if (result.error || result.status !== 0) return undefined;
+  const text = result.stdout.trim();
+  if (text === 'exited') return 'exited';
+  return /^\d{1,15}$/.test(text) ? Number(text) : undefined;
+}
+
+const hostProbe: TraceOwnerProbe = {
+  exists: processAlive,
+  created: (pid) => (process.platform === 'win32' ? windowsProcessCreated(pid) : undefined),
+};
+
+/**
+ * Whether the owner identity {pid, startedUtc} still runs. A process that took a reused PID was created after the
+ * owner started (two live processes never share a PID); one created no later than that, within the tolerance, is the
+ * owner itself, whose host starts after Windows creates it and whose recorded start a clock correction can move later.
+ */
+export function traceOwnerState(pid: number, startedUtc: string, probe: TraceOwnerProbe = hostProbe): TraceOwnerState {
+  if (!probe.exists(pid)) return 'gone';
+  const created = probe.created(pid);
+  if (created === 'exited') return 'gone';
+  const started = Date.parse(startedUtc);
+  if (created === undefined || !Number.isFinite(started)) return 'unknown';
+  return created - started > TRACE_OWNER_START_TOLERANCE_MS ? 'gone' : 'live';
 }
 
 /** Single-line, non-empty, at most 200 characters; returns the problem, or undefined when the reason is usable. */
@@ -166,7 +241,8 @@ function parseJson(file: string): Record<string, unknown> | undefined {
 
 function parseReservation(value: Record<string, unknown> | undefined): TraceReservation | undefined {
   if (!value || value.schema !== TRACE_RESERVATION_SCHEMA || typeof value.runId !== 'string' || typeof value.runFolder !== 'string'
-    || typeof value.inbox !== 'string' || !Number.isInteger(value.ownerPid) || (value.state !== 'armed' && value.state !== 'pending')
+    || typeof value.inbox !== 'string' || !Number.isInteger(value.ownerPid) || typeof value.ownerStartedUtc !== 'string'
+    || !Number.isFinite(Date.parse(value.ownerStartedUtc)) || (value.state !== 'armed' && value.state !== 'pending')
     || typeof value.armedUtc !== 'string' || typeof value.updatedUtc !== 'string' || !Number.isInteger(value.attempts)) return undefined;
   return value as unknown as TraceReservation;
 }
@@ -252,16 +328,58 @@ const sleep = (ms: number): void => {
 /** One store per extension host. Every transition re-reads the reservation and never downgrades copied or abandoned. */
 export class TraceAttachments {
   private readonly pid: number;
+  private readonly startedUtc: string;
+  private readonly ownerState: (pid: number, startedUtc: string) => TraceOwnerState;
   private readonly alive: (pid: number) => boolean;
   private readonly now: () => Date;
   private readonly listInbox: (inbox: string) => string[];
   private readonly collecting = new Set<string>();
+  private readonly verdicts = new Map<string, { state: TraceOwnerState; at: number }>();
 
   constructor(private readonly deps: TraceLifecycleDeps) {
     this.pid = deps.pid ?? process.pid;
+    this.startedUtc = deps.startedUtc ?? hostStartedUtc();
+    this.ownerState = deps.ownerState ?? ((pid, startedUtc) => traceOwnerState(pid, startedUtc));
     this.alive = deps.alive ?? processAlive;
     this.now = deps.now ?? (() => new Date());
     this.listInbox = deps.listInbox ?? ((inbox) => readdirSync(inbox));
+  }
+
+  /** Whether a reservation is this window's: this host's PID and start. */
+  isMine(reservation: Pick<TraceReservation, 'ownerPid' | 'ownerStartedUtc'>): boolean {
+    return reservation.ownerPid === this.pid
+      && Math.abs(Date.parse(reservation.ownerStartedUtc) - Date.parse(this.startedUtc)) <= TRACE_OWNER_START_TOLERANCE_MS;
+  }
+
+  /**
+   * A reservation's owner. This PID with another start is a dead earlier host (this process holds the PID now), so it
+   * needs no query; a foreign PID is queried at most once per action, and a `gone` verdict is final.
+   */
+  private ownerOf(reservation: TraceReservation): 'mine' | TraceOwnerState {
+    if (this.isMine(reservation)) return 'mine';
+    if (reservation.ownerPid === this.pid) return 'gone';
+    const key = `${reservation.ownerPid}@${reservation.ownerStartedUtc}`;
+    const known = this.verdicts.get(key);
+    if (known && (known.state === 'gone' || performance.now() - known.at < OWNER_VERDICT_TTL_MS)) return known.state;
+    const state = this.ownerState(reservation.ownerPid, reservation.ownerStartedUtc);
+    this.verdicts.set(key, { state, at: performance.now() });
+    return state;
+  }
+
+  /** Why a new run cannot have the inbox while this reservation holds it; it says when the owner could not be verified. */
+  reservedMessage(reservation: TraceReservation): string {
+    const held = `The trace inbox is still reserved for run ${reservation.runId} (${reservation.state === 'pending' ? 'traces pending' : 'capturing'}).`;
+    switch (this.ownerOf(reservation)) {
+      case 'live':
+        return `${held} It belongs to another open VS Code window: collect or abandon its traces there first.`;
+      case 'unknown':
+        return `${held} The VS Code window that reserved it could not be verified, so LBA neither takes it over nor releases it. `
+          + 'Collect or abandon its traces in that window, or try again later.';
+      case 'gone':
+        return `${held} Its VS Code window has closed; try again to take its traces over in this window.`;
+      default:
+        return `${held} Collect or abandon its traces first.`;
+    }
   }
 
   private get file(): string {
@@ -329,7 +447,8 @@ export class TraceAttachments {
     const { runId, runFolder, inbox } = request;
     const at = this.now().toISOString();
     const reservation: TraceReservation = {
-      schema: TRACE_RESERVATION_SCHEMA, runId, runFolder, inbox, ownerPid: this.pid, state: 'armed', armedUtc: at, updatedUtc: at, attempts: 0,
+      schema: TRACE_RESERVATION_SCHEMA, runId, runFolder, inbox, ownerPid: this.pid, ownerStartedUtc: this.startedUtc, state: 'armed',
+      armedUtc: at, updatedUtc: at, attempts: 0,
     };
     try {
       mkdirSync(this.deps.stateDir, { recursive: true });
@@ -338,7 +457,7 @@ export class TraceAttachments {
         return {
           status: 'reserved',
           message: holder
-            ? `The trace inbox is still reserved for run ${holder.runId} (${holder.state === 'pending' ? 'traces pending' : 'capturing'}). Collect or abandon its traces first.`
+            ? this.reservedMessage(holder)
             : 'The trace inbox reservation could not be read. Collect or abandon the earlier run\'s traces first.',
           ...(holder ? { reservation: holder } : {}),
         };
@@ -362,7 +481,7 @@ export class TraceAttachments {
   disarm(runId: string): void {
     this.locked(() => {
       const current = this.reservation();
-      if (current?.runId === runId && current.state === 'armed' && current.ownerPid === this.pid) rmSync(this.file, { force: true });
+      if (current?.runId === runId && current.state === 'armed' && this.isMine(current)) rmSync(this.file, { force: true });
     });
   }
 
@@ -370,7 +489,7 @@ export class TraceAttachments {
   markPending(runId: string): TraceReservation | undefined {
     return this.locked(() => {
       const current = this.reservation();
-      if (current?.runId !== runId || current.ownerPid !== this.pid) return undefined;
+      if (current?.runId !== runId || !this.isMine(current)) return undefined;
       const next: TraceReservation = { ...current, state: 'pending', updatedUtc: this.now().toISOString() };
       atomicWrite(this.file, next);
       this.writeRecord(current.runFolder, { runId, state: 'pending', attempts: current.attempts });
@@ -379,17 +498,23 @@ export class TraceAttachments {
   }
 
   /**
-   * After a reload or in another window: the pending run this window owns, or takes over because its owner has gone.
-   * An armed run whose owner has gone stopped without Stop, so it becomes pending (or is released when its folder was
-   * never created). A live owner's run, including this window's capture in progress, is left alone.
+   * After a reload or in another window: the pending run this window owns, or takes over because its owner has gone
+   * (its process ended, its PID now names a later process, or it is this PID's earlier host). An armed run whose owner
+   * has gone stopped without Stop, so it becomes pending (or is released when its folder was never created). A live or
+   * unverified owner's run, including this window's capture in progress, is left alone.
    */
   resume(): TraceReservation | undefined {
     if (!this.exists()) return undefined;
+    const seen = this.reservation();
+    if (!seen) return undefined;
+    // The owner query runs before the lock, so another window never waits on it; under the lock it is reused.
+    this.ownerOf(seen);
     return this.locked(() => {
       const current = this.reservation();
       if (!current) return undefined;
-      if (current.ownerPid === this.pid) return current.state === 'pending' ? current : undefined;
-      if (this.alive(current.ownerPid)) return undefined;
+      const owner = this.ownerOf(current);
+      if (owner === 'mine') return current.state === 'pending' ? current : undefined;
+      if (owner !== 'gone') return undefined;
       if (current.state === 'armed') {
         let folder = false;
         try {
@@ -403,7 +528,9 @@ export class TraceAttachments {
         }
         this.writeRecord(current.runFolder, { runId: current.runId, state: 'pending', attempts: current.attempts });
       }
-      const next: TraceReservation = { ...current, ownerPid: this.pid, state: 'pending', updatedUtc: this.now().toISOString() };
+      const next: TraceReservation = {
+        ...current, ownerPid: this.pid, ownerStartedUtc: this.startedUtc, state: 'pending', updatedUtc: this.now().toISOString(),
+      };
       atomicWrite(this.file, next);
       return next;
     });
@@ -412,7 +539,7 @@ export class TraceAttachments {
   /** The reservation, when it is this window's pending run. */
   private owned(runId: string): TraceReservation | undefined {
     const current = this.reservation();
-    return current?.runId === runId && current.ownerPid === this.pid && current.state === 'pending' ? current : undefined;
+    return current?.runId === runId && this.isMine(current) && current.state === 'pending' ? current : undefined;
   }
 
   /**
@@ -487,18 +614,26 @@ export class TraceAttachments {
     return { status: 'pending', remedy, result: settled };
   }
 
-  /** An explicit abandon with a reason: the run's attachment is incomplete evidence, and the inbox is released. */
+  /**
+   * An explicit abandon with a reason: the run's attachment is incomplete evidence, and the inbox is released. While a
+   * live or unverified owner holds the run's reservation, nothing is written or released.
+   */
   abandon(runId: string, runFolder: string, reason: string): TraceAttachmentRecord {
     const problem = validateAbandonReason(reason);
     if (problem) throw new Error(problem);
     if (this.collecting.has(runId)) throw new Error('A collection of this run is still running. Wait for it to finish.');
+    const seen = this.reservation();
+    if (seen?.runId === runId) this.ownerOf(seen);
     return this.locked(() => {
       const existing = readTraceAttachment(runFolder);
       if (existing?.state === 'copied') throw new Error(`The traces of run ${runId} are already copied.`);
       const current = this.reservation();
-      const attempts = current?.runId === runId ? current.attempts : existing?.attempts ?? 0;
+      const held = current?.runId === runId ? current : undefined;
+      const owner = held ? this.ownerOf(held) : undefined;
+      if (held && (owner === 'live' || owner === 'unknown')) throw new Error(this.reservedMessage(held));
+      const attempts = held ? held.attempts : existing?.attempts ?? 0;
       const record = this.writeRecord(runFolder, { runId, state: 'abandoned', attempts, reason: reason.trim() });
-      if (current?.runId === runId && (current.ownerPid === this.pid || !this.alive(current.ownerPid))) rmSync(this.file, { force: true });
+      if (held) rmSync(this.file, { force: true });
       return record;
     });
   }

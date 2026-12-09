@@ -41,14 +41,19 @@ and `src/extension.ts` wires it into the Windows capture commands.
 
 ### Arm at Start
 
-- The reservation is `lba-trace-inbox-reservation@1` in
+- The reservation is `lba-trace-inbox-reservation@2` in
   `<globalStorage>/trace-inbox/reservation.json`. Every window of this VS Code
   installation and profile shares it. It holds:
   - the run ID, the run folder and the inbox;
-  - the owning extension host's PID (`ownerPid`);
+  - the owning extension host's identity: its PID (`ownerPid`) and when it
+    started (`ownerStartedUtc`, the host's start fixed once per process);
   - `armed` or `pending`;
   - the attempt count, and the last remedy;
   - with an unconfirmed helper exit, that helper's PID.
+- A reservation that cannot be parsed (including an `@1` reservation, which
+  has no start time) is never taken over or released: Start in inbox mode
+  stays refused with *The trace inbox reservation could not be read*, and
+  only removing the file clears it.
 - The reservation file is created exclusively: a hard link to a complete
   temporary file, so an existing file means the inbox is held. Transitions run
   under `reservation.lock`, which is created exclusively and removed when its
@@ -57,7 +62,8 @@ and `src/extension.ts` wires it into the Windows capture commands.
 - Arming happens inside the capture command, before the recorder starts:
   1. An unresolved earlier run refuses the Start and shows that run's guide.
      This window's pending run, or one whose window has gone, counts.
-  2. A reservation held by another live window refuses the Start.
+  2. A reservation held by another live window, or by one whose process could
+     not be verified, refuses the Start; the message says which.
   3. The reservation is claimed, and then the inbox must hold no trace
      candidate (`assertTraceInboxEmpty`: any `.txt`, `.xml`, `.det`,
      `.nitrace` or `.csv`). If it holds one, the claim is released and a modal
@@ -122,18 +128,44 @@ and `src/extension.ts` wires it into the Windows capture commands.
 
 - **Abandon traces** requires a reason: one line, at most 200 characters.
 - The run-local record becomes `abandoned`, with that reason. The reservation
-  is released when this window or a window that has gone owns it.
+  is released when this window or a window that has gone owns it. While a
+  live or unverified window holds the run's reservation, abandon is refused
+  and writes nothing.
 - Abandon is refused while a collection runs, and after `copied`.
 
 ### Ownership, reload and windows
 
-- The owner is the extension host process. A reload starts a new host, so the
-  old PID is gone, and `resume` takes the run over:
+- The owner is the extension host process, identified by its PID and start
+  time. Only this host's PID with its start (within 2 s) is this window. The
+  owner of another reservation is:
+
+  | The recorded owner | Verdict |
+  | --- | --- |
+  | this PID, another start | gone: an earlier host (this process holds the PID now); no query |
+  | a PID no process has | gone; no query |
+  | a live PID created more than 2 s after the recorded start | gone: Windows reused the PID |
+  | a live PID created no later than 2 s after the recorded start | live |
+  | a live PID whose creation time cannot be read, or not in 5 s | unknown: treated as live |
+
+  A process that took over a reused PID was created after the owner started,
+  because two live processes never share a PID. One created earlier is the
+  owner itself: its host starts after Windows creates it, and a clock
+  correction (for example a VM's time sync) can move its recorded start later.
+- The creation time comes from one Windows PowerShell 5.1 (System32, no
+  profile) reading `Win32_Process.CreationDate` through CIM, bounded at 5 s.
+  The PID is an integer, so the command holds no untrusted text. It runs only
+  when a reservation names a live foreign PID, at most once per operator
+  action. Elsewhere the result is unknown.
+- When the owner has gone, `resume` takes the run over (a reload starts a new
+  host, so this is the usual case):
   - a pending run stays pending;
   - an armed run whose host died had no Stop, so it becomes pending when its
     run folder exists, and is released when the folder was never created.
-- A reservation owned by a live window is left alone. A second run cannot
-  claim an unresolved inbox from this window or another.
+- A live or unknown owner's reservation is left alone: no takeover, no
+  release, and no abandon. An unknown owner's refusal says that the window
+  could not be verified, not that it is active. A second run cannot claim an
+  unresolved inbox from this window or another.
+- *Show pending traces* for a run held by such a window gives that reason.
 
 ### Gates
 
@@ -168,9 +200,14 @@ and `src/extension.ts` wires it into the Windows capture commands.
 - The reservation is scoped to one VS Code installation and profile, through
   its global storage. Two different VS Code profiles or editions on one
   Windows account do not serialize their arming. The capture account runs one.
-- Ownership is a process ID. If an owner crashes and its PID is reused by
-  another live process, the run looks owned. Start stays refused until that
-  process ends.
+- Ownership is a PID and the host's start time, so a crashed owner's PID
+  reused by an unrelated process no longer keeps the run (#227 review). An
+  owner whose creation time cannot be read fails closed: Start stays refused,
+  saying the owner could not be verified, until the query succeeds or that
+  process ends. If the system clock moves back between the owner's start and
+  the PID's reuse, the reused PID can still look live (fail closed). The
+  transition lock and the collection helper are still identified by PID
+  alone (#228).
 - The operator still has to know when the writers have finished. A paused
   writer can look idle, and `busy` only catches a writer that holds a file.
   The guide's stop order and the retry cover this.
@@ -197,6 +234,13 @@ inbox folders, and covers:
 - a second selection during a collection starting nothing;
 - abandon requiring a valid reason and releasing the inbox;
 - a lost reservation never collecting;
+- owner identity: a crashed owner's PID reused by a process created 60 s
+  later is taken over (resume, collect, abandon, then the next run arms); a
+  live owner and an unverifiable owner keep the run (no takeover, release or
+  abandon; the latter's refusal says it could not be verified); this PID with
+  another start is a dead earlier host; a dead PID is taken over without a
+  query; and the production check (on Windows, the real CIM query) reads this
+  process as live and a minute-earlier start as a reused PID;
 - an unconfirmed helper exit blocking retry until that helper has gone;
 - the pending, copied and abandoned gates, with an unreadable record failing
   closed;
