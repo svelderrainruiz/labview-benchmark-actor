@@ -485,6 +485,61 @@ test('the production owner check: a gone PID is gone; Windows matches the creati
     'a process created a minute before it has reused the PID after a backward clock change');
 });
 
+/** Strings `Date.parse` accepts that the writer, `Date#toISOString()` or null, never produces. */
+const NON_CANONICAL_STARTS = ['1', '2026-02-30T00:00:00.000Z', '2026-01-01T00:00:00+01:00', '2026-01-01T00:00:00Z'];
+
+for (const value of NON_CANONICAL_STARTS) {
+  test(`a recorded creation time of ${JSON.stringify(value)} makes the reservation unreadable: kept byte for byte, never taken over`, async (t) => {
+    for (const ownerLive of [true, false]) {
+      const s = station(t);
+      if (ownerLive) s.live.add(100);
+      const owner = s.store(100);
+      const one = s.run('20261209-100000-aaaa');
+      owner.arm(one);
+      owner.markPending(one.runId);
+      const file = join(s.stateDir, 'reservation.json');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ownerStartedUtc: value }));
+      const bytes = readFileSync(file);
+      const label = `${ownerLive ? 'live' : 'dead'} owner PID`;
+      const other = s.store(200, LATER);
+      assert.equal(other.reservation(), undefined, `${label}: unreadable`);
+      assert.equal(other.resume(), undefined, `${label}: Resume takes nothing over`);
+      const refused = other.arm(s.run('20261209-110000-bbbb'));
+      assert.deepEqual([refused.status, refused.reservation], ['reserved', undefined], `${label}: Start is refused`);
+      assert.match(refused.message, /The trace inbox reservation could not be read/);
+      other.abandon(one.runId, one.runFolder, 'synthetic abandon of an unreadable reservation');
+      assert.equal(owner.resume(), undefined, `${label}: not even the writing window reads it as its own`);
+      assert.equal((await owner.collect(one.runId)).status, 'lost');
+      assert.equal(s.calls.length, 0, `${label}: nothing collected`);
+      assert.deepEqual(s.queried, [], `${label}: the value never reaches the creation-time comparison`);
+      assert.ok(readFileSync(file).equals(bytes), `${label}: Abandon and Start left the record byte for byte`);
+      assert.equal(traceOwnerState(100, value, s.probe), ownerLive ? 'unknown' : 'gone', `${label}: the owner check never compares it`);
+    }
+  });
+}
+
+test('controls: a canonical creation time is compared as before, and null stays unverified', (t) => {
+  const s = station(t);
+  s.live.add(100);
+  const one = s.run('20261209-100000-aaaa');
+  s.store(100).arm(one);
+  assert.equal(s.store(200, LATER).reservation().ownerStartedUtc, START, 'the writer\'s own form reads back');
+  assert.equal(s.store(200, LATER).resume(), undefined, 'a live owner whose creation time matches keeps its run');
+  s.created.set(100, Date.parse(START) + 1_001);
+  const taken = s.store(300, LATER).resume();
+  assert.deepEqual([taken?.runId, taken?.ownerPid], [one.runId, 300], 'a creation time beyond the tolerance is a reused PID');
+
+  const s2 = station(t);
+  s2.live.add(100);
+  const two = s2.run('20261209-110000-bbbb');
+  s2.store(100, null).arm(two);
+  const other = s2.store(200, LATER);
+  assert.equal(other.reservation().ownerStartedUtc, null, 'null reads back');
+  assert.equal(other.resume(), undefined);
+  assert.match(other.arm(s2.run('20261209-120000-cccc')).message, /could not be verified/);
+  assert.equal(traceOwnerState(100, null, s2.probe), 'unknown');
+});
+
 test('after an unconfirmed helper exit, a retry waits until that helper has gone', async (t) => {
   const s = station(t);
   const window = new TraceAttachments({

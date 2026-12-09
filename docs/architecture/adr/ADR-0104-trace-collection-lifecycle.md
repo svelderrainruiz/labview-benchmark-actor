@@ -46,15 +46,22 @@ and `src/extension.ts` wires it into the Windows capture commands.
   installation and profile shares it. It holds:
   - the run ID, the run folder and the inbox;
   - the owning extension host's identity: its PID (`ownerPid`), its Windows
-    process creation time (`ownerStartedUtc`, or `null` when it could not be
-    read) and a random token of that host (`ownerToken`);
+    process creation time (`ownerStartedUtc`: an instant exactly as
+    `Date#toISOString()` writes it, or `null` when it could not be read) and a
+    random token of that host (`ownerToken`);
   - `armed` or `pending`;
   - the attempt count, and the last remedy;
   - with an unconfirmed helper exit, that helper's PID.
-- A reservation that cannot be parsed (including an `@1` or `@2` reservation
-  from a pre-release test build, which has no token) is never taken over or
-  released: Start in inbox mode stays refused with *The trace inbox
-  reservation could not be read*, and only removing the file clears it.
+- A reservation that cannot be parsed is never taken over or released: Start
+  in inbox mode stays refused with *The trace inbox reservation could not be
+  read*, and only removing the file clears it. This includes:
+  - an `@1` or `@2` reservation from a pre-release test build, which has no
+    token;
+  - an `ownerStartedUtc` that is neither `null` nor the writer's exact form.
+    The reader requires an exact round trip, so `"1"`, an offset, a time
+    without milliseconds or 30 February is refused rather than normalised and
+    never reaches the creation-time comparison. `armedUtc` and `updatedUtc`
+    decide nothing, so only their type is checked.
 - The reservation file is created exclusively: a hard link to a complete
   temporary file, so an existing file means the inbox is held. Transitions run
   under `reservation.lock`, which is created exclusively and removed when its
@@ -262,6 +269,10 @@ inbox folders, and covers:
   ignores a shifted wall clock and uptime; and the production check (on
   Windows, the real CIM query) reads this process as live and a minute-earlier
   or minute-later time as a reused PID;
+- a recorded creation time of `"1"`, 30 February, an offset or no
+  milliseconds making the reservation unreadable, with a live or dead owner
+  PID: left byte for byte, never taken over by Resume, Abandon or Start, and
+  never compared; a canonical time and `null` behave as before;
 - an unconfirmed helper exit blocking retry until that helper has gone;
 - the pending, copied and abandoned gates, with an unreadable record failing
   closed;

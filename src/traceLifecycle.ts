@@ -207,11 +207,12 @@ const hostProbe: TraceOwnerProbe = {
  * Whether the owner identity {pid, Windows creation time} still runs. Both times come from the same Windows query, so a
  * wall-clock change moves neither. A PID that no process has is gone. A PID whose process was created at another time,
  * earlier or later, is gone: after a backward clock change a reused PID can carry an earlier time. An owner whose
- * creation time was never recorded, or whose PID's time cannot be read now, is unknown and is not queried needlessly.
+ * creation time was never recorded (or is not a canonical instant), or whose PID's time cannot be read now, is unknown
+ * and is not queried needlessly.
  */
 export function traceOwnerState(pid: number, startedUtc: string | null, probe: TraceOwnerProbe = hostProbe): TraceOwnerState {
   if (!probe.exists(pid)) return 'gone';
-  const started = startedUtc === null ? Number.NaN : Date.parse(startedUtc);
+  const started = canonicalUtc(startedUtc);
   if (!Number.isFinite(started)) return 'unknown';
   const created = probe.created(pid);
   if (created === 'exited') return 'gone';
@@ -259,10 +260,26 @@ function parseJson(file: string): Record<string, unknown> | undefined {
   }
 }
 
+/**
+ * A timestamp in the writer's only form, `Date#toISOString()`, as ms since the epoch; NaN for anything else. `Date.parse`
+ * alone also accepts "1", offsets, missing milliseconds and impossible dates (30 February becomes 2 March), so the
+ * string must round-trip exactly.
+ */
+function canonicalUtc(value: unknown): number {
+  if (typeof value !== 'string') return Number.NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : Number.NaN;
+}
+
+/**
+ * A reservation in the @3 form the writer produces, or undefined (unreadable: kept as it is and never taken over). The
+ * owner's creation time is null or a canonical instant; armedUtc and updatedUtc decide nothing, so only their type is
+ * checked.
+ */
 function parseReservation(value: Record<string, unknown> | undefined): TraceReservation | undefined {
   if (!value || value.schema !== TRACE_RESERVATION_SCHEMA || typeof value.runId !== 'string' || typeof value.runFolder !== 'string'
     || typeof value.inbox !== 'string' || !Number.isInteger(value.ownerPid) || typeof value.ownerToken !== 'string' || !value.ownerToken
-    || (value.ownerStartedUtc !== null && (typeof value.ownerStartedUtc !== 'string' || !Number.isFinite(Date.parse(value.ownerStartedUtc))))
+    || (value.ownerStartedUtc !== null && !Number.isFinite(canonicalUtc(value.ownerStartedUtc)))
     || (value.state !== 'armed' && value.state !== 'pending')
     || typeof value.armedUtc !== 'string' || typeof value.updatedUtc !== 'string' || !Number.isInteger(value.attempts)) return undefined;
   return value as unknown as TraceReservation;
