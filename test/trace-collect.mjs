@@ -1439,53 +1439,86 @@ const OPLOCK_BOOTSTRAP = [
   'exit [LbaTestOplock]::Run([Console]::In.ReadLine())',
 ].join(';');
 
-async function oplock(path) {
-  const holder = spawnProcess(traceCollectorCommand().command,
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', OPLOCK_BOOTSTRAP],
-    { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+const OPLOCK_ARM_TIMEOUT_MS = 30_000;
+
+/**
+ * Starts the oplock holder and returns at once, so a caller can register `stop` (kill the holder if it is still
+ * running, then wait for it to exit) before waiting on `armed`. `armed` resolves to `{ broken, release }` once the
+ * oplock is granted; otherwise, including when the holder is silent for `armTimeoutMs`, it stops the holder, waits for
+ * it to exit and rejects.
+ */
+function oplock(path, {
+  armTimeoutMs = OPLOCK_ARM_TIMEOUT_MS,
+  command = traceCollectorCommand().command,
+  args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', OPLOCK_BOOTSTRAP],
+} = {}) {
+  const holder = spawnProcess(command, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const exited = new Promise((resolve) => holder.once('close', resolve));
+  holder.on('error', () => undefined);
+  holder.stdin.on('error', () => undefined);
   holder.stderr.resume();
+  const stop = async () => { if (holder.exitCode === null && holder.signalCode === null) holder.kill(); await exited; };
   const lines = createInterface({ input: holder.stdout })[Symbol.asyncIterator]();
   const line = async () => (await lines.next()).value;
   holder.stdin.write(`${Buffer.from(OPLOCK_SOURCE, 'utf8').toString('base64')}\n${path}\n`);
-  const armed = await line();
-  if (armed !== 'armed') {
-    holder.kill();
-    throw new Error(`The test oplock was not granted: ${armed}`);
-  }
-  return {
-    /** Resolves 'broken' once another program's open of the file is waiting on the oplock. */
-    broken: line(),
-    release: async () => { holder.stdin.end('release\n'); await exited; },
-    stop: async () => { if (holder.exitCode === null && holder.signalCode === null) holder.kill(); await exited; },
-  };
+  let timer;
+  const deadline = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`The test oplock holder did not arm within ${armTimeoutMs} ms.`)), armTimeoutMs);
+  });
+  const armed = (async () => {
+    try {
+      const reply = await Promise.race([line(), deadline]);
+      if (reply !== 'armed') throw new Error(`The test oplock was not granted: ${reply ?? 'the holder exited before arming'}`);
+    } catch (error) {
+      await stop();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    return {
+      /** Resolves 'broken' once another program's open of the file is waiting on the oplock. */
+      broken: line(),
+      release: async () => { holder.stdin.end('release\n'); await exited; },
+    };
+  })();
+  armed.catch(() => undefined);
+  return { armed, stop, process: holder };
 }
 
 /**
  * Holds the open of `held` inside the file system while the helper opens its sources (armed just before the plan is
- * forwarded), and touches `touched`, a source the helper opened before `held`, while that open waits.
+ * forwarded), and touches `touched`, a source the helper opened before `held`, while that open waits. The holder's
+ * `stop` is registered as soon as it is spawned, and the helper's exit runs it, so the holder never outlives the
+ * collection; `done` settles only after the holder has exited.
  */
-function touchWhileOpening(fixture, held, touched, mtime) {
+function touchWhileOpening(fixture, held, touched, mtime, holderOptions = {}) {
   const state = { touched: false, done: Promise.resolve(), stop: async () => undefined };
   const spawn = (command, args) => {
     const child = spawnTraceCollector(command, args);
+    child.once('close', () => { void state.stop(); });
     const write = child.stdin.write.bind(child.stdin);
     let planned = false;
     child.stdin.write = (chunk, ...writeArgs) => {
       if (planned || typeof chunk !== 'string' || !chunk.includes('"op":"plan"')) return write(chunk, ...writeArgs);
       planned = true;
+      const lock = oplock(join(fixture.inbox, held), holderOptions);
+      state.stop = lock.stop;
+      state.holder = lock.process;
       state.done = (async () => {
-        let lock;
         try {
-          lock = await oplock(join(fixture.inbox, held));
-          state.stop = lock.stop;
+          let granted;
+          try {
+            granted = await lock.armed;
+          } finally {
+            write(chunk, ...writeArgs);
+          }
+          if ((await granted.broken) !== 'broken') throw new Error(`The helper never opened ${held}.`);
+          utimesSync(join(fixture.inbox, touched), new Date(), mtime);
+          state.touched = true;
+          await granted.release();
         } finally {
-          write(chunk, ...writeArgs);
+          await lock.stop();
         }
-        if ((await lock.broken) !== 'broken') throw new Error(`The helper never opened ${held}.`);
-        utimesSync(join(fixture.inbox, touched), new Date(), mtime);
-        state.touched = true;
-        await lock.release();
       })();
       state.done.catch(() => undefined);
       return true;
@@ -1494,6 +1527,51 @@ function touchWhileOpening(fixture, held, touched, mtime) {
   };
   return { spawn, state };
 }
+
+test('host-free: the test oplock holder is stopped and awaited when it is silent, whether its deadline or the caller ends the wait', async () => {
+  const silent = { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1 << 30)'] };
+  const exited = (holder) => holder.exitCode !== null || holder.signalCode !== null;
+  const timedOut = oplock('unused', { ...silent, armTimeoutMs: 200 });
+  await assert.rejects(timedOut.armed, /^Error: The test oplock holder did not arm within 200 ms\.$/);
+  assert.ok(exited(timedOut.process), 'the holder has exited once the arming deadline rejects');
+  const stopped = oplock('unused', { ...silent, armTimeoutMs: 60_000 });
+  await stopped.stop();
+  assert.ok(exited(stopped.process), 'cleanup is available before arming and waits for the exit');
+  await assert.rejects(stopped.armed, /not granted: the holder exited before arming/);
+});
+
+test('windows: the oplock hook stops a silent holder when the helper exits or arming times out', native, async () => {
+  const silent = { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1 << 30)'] };
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>', 'Capture.000001.xml': '<b/>' });
+  const exited = (holder) => holder.exitCode !== null || holder.signalCode !== null;
+  try {
+    const killed = touchWhileOpening(fixture, 'Capture.000001.xml', DETT, new Date(), { ...silent, armTimeoutMs: 600_000 });
+    const died = await collect(fixture, {
+      spawn: (command, args) => {
+        const child = killed.spawn(command, args);
+        const write = child.stdin.write;
+        child.stdin.write = (chunk, ...writeArgs) => {
+          const accepted = write(chunk, ...writeArgs);
+          if (typeof chunk === 'string' && chunk.includes('"op":"plan"')) child.kill();
+          return accepted;
+        };
+        return child;
+      },
+    });
+    assert.equal(died.status, 'io-error', 'the helper died while the holder was silent');
+    await assert.rejects(killed.state.done, /not granted: the holder exited before arming/);
+    assert.ok(exited(killed.state.holder), 'the helper exit stopped the holder');
+    assert.equal(killed.state.touched, false);
+    const timedOut = touchWhileOpening(fixture, 'Capture.000001.xml', DETT, new Date(), { ...silent, armTimeoutMs: 200 });
+    const collected = await collect(fixture, { spawn: timedOut.spawn });
+    await assert.rejects(timedOut.state.done, /^Error: The test oplock holder did not arm within 200 ms\.$/);
+    assert.ok(exited(timedOut.state.holder), 'the arming deadline stopped the holder');
+    assert.equal(collected.status, 'collected', 'the plan is forwarded once arming fails');
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('silent oplock holder stopped on helper exit', 'silent oplock holder arming deadline');
+});
 
 test('windows: an attribute write to an opened source while a later part is being opened is busy, not absorbed', native, async () => {
   // The plan opens the DETT first and the last split part last; the DETT is touched while the last part's open waits.
