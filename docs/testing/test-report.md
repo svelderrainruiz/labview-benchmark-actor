@@ -300,7 +300,7 @@ The controlled state of the repository's configuration items, derived from the r
 | — Status: Planned | 16 | rtm.csv |
 | — Status: Proven | 114 | rtm.csv |
 | — Status: Superseded | 1 | rtm.csv |
-| Architecture decisions (ADRs) | 103 | docs/architecture/adr/README.md |
+| Architecture decisions (ADRs) | 104 | docs/architecture/adr/README.md |
 | Governed gates | 224 | experiments/verify-local-gates.mjs |
 | Correspondence rules | 7 | experiments/reqs-coverage/verify-correspondences.mjs |
 | Governed test items | 131 | docs/testing/test-plan.md |
@@ -320,4 +320,4 @@ the same correspondence graph (ADR-0013).
 `node experiments/reqs-coverage/generate-test-report.mjs` rewrites this file; `--check` (the
 `test-report-current` gate) fails closed on drift, so the report can never silently lag the apparatus.
 
-_Generated from 224 gates, 7 correspondence rules, 131 requirements, 103 ADRs, 131 test items._
+_Generated from 224 gates, 7 correspondence rules, 131 requirements, 104 ADRs, 131 test items._

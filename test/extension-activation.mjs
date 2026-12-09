@@ -22,6 +22,9 @@ const require = createRequire(import.meta.url);
 const gsRoot = join(tmpdir(), 'lba-test-globalstorage-nonexistent-xyz');
 const brokenExtRoot = join(tmpdir(), 'lba-nonexistent-ext-xyz');
 const brokenGsRoot = join(tmpdir(), 'lba-nonexistent-gs2-xyz');
+// LBA-REQ-141: a Windows host's own %USERPROFILE%\NITraces would switch the capture tests to the trace inbox, so they
+// run under a synthetic profile without one (the T-141 test below creates its own).
+if (process.platform === 'win32') process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'lba-test-profile-'));
 
 const compiled = join(here, '..', 'out', 'extension.js');
 if (!existsSync(compiled)) {
@@ -367,6 +370,9 @@ let drsPrepare;
 // LBA-REQ-129: the fake station trace check. By default the fake station cannot check traces, as DRS v0.1.0 could not.
 let drsTraceCheck = async () => ({ status: 'unsupported' });
 const drsTraceChecks = [];
+// LBA-REQ-141: the fake trace collector (the real one runs a Windows PowerShell helper on the trace inbox).
+let traceCollector = async () => ({ status: 'io-error', message: 'no trace collection expected' });
+const traceCollections = [];
 const originalLoad = Module._load;
 Module._load = function patchedLoad(request, parent, isMain) {
   if (request === 'vscode') {
@@ -377,6 +383,15 @@ Module._load = function patchedLoad(request, parent, isMain) {
   }
   if (request === 'node:worker_threads') {
     return workerThreadsMock;
+  }
+  if (request === './traceCollect' && parent?.filename === compiled) {
+    return {
+      ...originalLoad.call(this, request, parent, isMain),
+      collectTraces: async (collection) => {
+        traceCollections.push(collection);
+        return traceCollector(collection);
+      },
+    };
   }
   if (request === './drsRuntime' && parent?.filename === compiled) {
     return {
@@ -411,6 +426,7 @@ try {
   assert(typeof ext.deactivate === 'function', 'the extension exports deactivate()');
   // LBA-REQ-129: the fake station's trace check result, written as drs-trace-check@1 and read by LBA's own parser.
   const { parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_MESSAGE, TRACE_GUIDE_STEPS, NI_TRACE_SAVE_URL } = require(join(dirname(compiled), 'traceCheck.js'));
+  const { TRACE_INBOX_ARMED_MESSAGE, TRACE_INBOX_ARMED_DETAIL, TRACE_COLLECTION_GUIDE } = require(join(dirname(compiled), 'traceLifecycle.js'));
   const allTraces = { dettDet: true, dettTxt: true, ioTraceCapture: true, ioTraceExport: true };
   const stationCheck = (verdict, findings, inputs = allTraces) => ({
     status: 'checked',
@@ -1608,6 +1624,103 @@ try {
           rmSync(`${realStorage}-alias`, { force: true });
           rmSync(realStorage, { recursive: true, force: true });
         }
+      }
+      // T-141 (LBA-REQ-141): with %USERPROFILE%\NITraces present, Start reserves the inbox and asks for the NI writers
+      // before it records; Stop records pending and shows the stop-order guide instead of the save guide; Traces saved
+      // runs the collector once and queues one check of the run copy. A busy writer keeps the run pending, which blocks
+      // its trace check, until its traces are abandoned with a reason. The inbox needs a drive path: Windows hosts only.
+      if (sep === '\\') {
+        const profile = realpathSync(mkdtempSync(join(tmpdir(), 'lba-trace-profile-')));
+        const storage = realpathSync(mkdtempSync(join(tmpdir(), 'lba-trace-runs-')));
+        const inbox = join(profile, 'NITraces');
+        mkdirSync(inbox);
+        const reservation = join(gsRoot, 'trace-inbox', 'reservation.json');
+        const attachment = (dir) => JSON.parse(readFileSync(join(dir, 'trace-attachment.json'), 'utf8'));
+        const stopCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture');
+        const checkTracesCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.checkTracesForCapture').handler;
+        const savedProfile = process.env.USERPROFILE;
+        const savedRoot = configStore.captureStorageRoot;
+        const savedInfo = mockVscode.window.showInformationMessage;
+        const savedWarn = mockVscode.window.showWarningMessage;
+        const savedInput = mockVscode.window.showInputBox;
+        const shown = [];
+        let pendingAnswer;
+        mockVscode.window.showInformationMessage = (message, ...rest) => {
+          infoMessages.push(message);
+          shown.push({ message, rest });
+          if (message === TRACE_INBOX_ARMED_MESSAGE) return Promise.resolve('Start capture');
+          return Promise.resolve(message.includes(TRACE_COLLECTION_GUIDE) ? 'Traces saved' : undefined);
+        };
+        mockVscode.window.showWarningMessage = (message, ...rest) => {
+          warnMessages.push(message);
+          shown.push({ message, rest });
+          return /traces still pending/.test(message) ? new Promise((resolve) => { pendingAnswer = resolve; }) : Promise.resolve(undefined);
+        };
+        const reason = 'NI I/O Trace stopped responding';
+        mockVscode.window.showInputBox = async (options) => (options.validateInput('') && !options.validateInput(reason) ? reason : undefined);
+        const capture = async () => {
+          const root = join(storage, 'captures');
+          const previous = new Set(existsSync(root) ? readdirSync(root) : []);
+          await desktopCommand.handler();
+          const name = readdirSync(root).find((entry) => !previous.has(entry));
+          writeFileSync(join(root, name, 'frame-00001.png'), image);
+          writeFileSync(join(root, name, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+          return { name, dir: join(root, name) };
+        };
+        try {
+          process.env.USERPROFILE = profile;
+          configStore.captureStorageRoot = storage;
+          drsTraceCheck = async () => stationCheck('pass', []);
+          traceCollector = async () => ({ status: 'collected', receipt: { members: [{ kind: 'dett' }, { kind: 'iotrace' }, { kind: 'iotrace' }] } });
+          const checksBefore = drsTraceChecks.length;
+          const first = await capture();
+          const armed = shown.find((call) => call.message === TRACE_INBOX_ARMED_MESSAGE);
+          assert(armed?.rest[0]?.modal && armed.rest[0].detail === TRACE_INBOX_ARMED_DETAIL && armed.rest[1] === 'Start capture'
+            && JSON.parse(readFileSync(reservation, 'utf8')).state === 'armed', 'Start reserves the trace inbox and asks for the NI writers before it records');
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && drsTraceChecks.length === checksBefore; i += 1) await pause(10);
+          const guide = shown.find((call) => call.message.includes(TRACE_COLLECTION_GUIDE));
+          assert(guide?.rest.join('|') === 'Traces saved|Abandon traces'
+            && guide.message.includes('LBA Stop (already done), then stop NI I/O Trace logging, then stop DETT and finish its File » Export, then select Traces saved'),
+          'Stop shows the stop-order guide with Traces saved');
+          assert(!shown.some((call) => call.message === TRACE_GUIDE_MESSAGE) && !existsSync(join(first.dir, 'NITraces')),
+            'an inbox run gets no save guide, and LBA creates no NITraces folder in it');
+          assert(traceCollections.length === 1 && traceCollections[0].inbox === inbox && traceCollections[0].runFolder === first.dir,
+            'Traces saved collects the inbox into the run once');
+          assert(drsTraceChecks.length === checksBefore + 1 && drsTraceChecks.at(-1).request.runFolder === first.dir, 'one trace check is queued, on the run copy');
+          const copied = attachment(first.dir);
+          assert(copied.state === 'copied' && copied.files.dett === 1 && copied.files.iotrace === 2 && !existsSync(reservation),
+            'a collected run records copied and frees the inbox');
+          traceCollector = async () => ({ status: 'busy', message: 'NI I/O Trace is still writing. Stop NI I/O Trace logging, then retry collection.' });
+          const second = await capture();
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && !pendingAnswer; i += 1) await pause(10);
+          const retry = shown.find((call) => /traces still pending/.test(call.message));
+          assert(pendingAnswer && traceCollections.length === 2 && attachment(second.dir).state === 'pending' && retry.rest.join('|') === 'Retry collection|Abandon traces'
+            && JSON.parse(readFileSync(reservation, 'utf8')).state === 'pending', 'a busy writer keeps the run pending with Retry collection');
+          const checksPending = drsTraceChecks.length;
+          await checkTracesCommand(second.name.replace(/^run-/, ''));
+          assert(drsTraceChecks.length === checksPending && /are pending/.test(warnMessages.at(-1)), 'no trace check runs while the traces are pending');
+          pendingAnswer('Abandon traces');
+          for (let i = 0; i < 200 && existsSync(reservation); i += 1) await pause(10);
+          const abandoned = attachment(second.dir);
+          assert(abandoned.state === 'abandoned' && abandoned.reason === reason && !existsSync(reservation) && traceCollections.length === 2,
+            'Abandon traces records the reason and frees the inbox without collecting');
+        } finally {
+          mockVscode.window.showInformationMessage = savedInfo;
+          mockVscode.window.showWarningMessage = savedWarn;
+          mockVscode.window.showInputBox = savedInput;
+          drsTraceCheck = async () => ({ status: 'unsupported' });
+          traceCollector = async () => ({ status: 'io-error', message: 'no trace collection expected' });
+          if (savedProfile === undefined) delete process.env.USERPROFILE;
+          else process.env.USERPROFILE = savedProfile;
+          if (savedRoot === undefined) delete configStore.captureStorageRoot;
+          else configStore.captureStorageRoot = savedRoot;
+          rmSync(profile, { recursive: true, force: true });
+          rmSync(storage, { recursive: true, force: true });
+        }
+      } else {
+        console.log('  skip  the trace inbox lifecycle: %USERPROFILE%\\NITraces needs a Windows drive path');
       }
       // #134 slice 2: no nvidia-smi (execFile is mocked to ENOENT) => the GPU series is unavailable WITH the reason.
       assert(finalized.gpu && finalized.gpu.available === false && /nvidia-smi not found/.test(finalized.gpu.reason) && finalized.gpu.samples.length === 0, 'a capture without nvidia-smi records an unavailable GPU series with the reason, never zeros');

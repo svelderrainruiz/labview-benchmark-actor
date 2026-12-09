@@ -187,7 +187,7 @@ progressively.
 | LBA-REQ-128 | The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written. | A TDMS stop was only named in a warning and the Output channel, and its code reached only `tdms.json` at Stop. A live capture showed TDMS commits stalling while frames continued, with no stop event, so `capture-status.json` still read as a healthy capture to an agent polling it (#182). | `capture-status.json` gets an optional `tdms` object in the capturing beacons and the final `stopped` or `failed` beacon, with `state` (`writing`, `stalled` or `stopped`), `code` (the stop code, such as `TDMS_LOW_SPACE`, or `TDMS_START` when the sink could not start; null otherwise), `reason`, `framesWritten`, `lastFrameAt`, `stallThresholdMs` and `updatedAt`; a stop rewrites the capturing beacon at once with its code; frames that TDMS could take but does not hand over, while no TDMS frame has been committed for longer than `stallThresholdMs` (20 s, `TDMS_STALL_MS`), mark it `stalled` once, with an Output line and a rewrite, and its next commit marks it `writing` again; frames are seen as they arrive, so a PNG write that never completes does not hide a stall, and a frame the ring defers is not awaited as an offer; the first frame of each second of a stream to arrive is awaited with its arrival until it or a later frame of that second is offered or its second is taken, and a frame of a second already taken is not; the stall is measured from the oldest awaited frame's arrival or the last commit, whichever is later, and the wait ends only when none is awaited or in flight and none was skipped or deferred since the last commit; the ring's capacity bounds the frames awaited; every capturing rewrite reads TDMS as it is then, none is written once Stop starts and no stall or writing-again line is told then; the stop beacon's `framesWritten` and `lastFrameAt` (the capture time of the last frame) match `tdms.json`, recovered frames included; the schema id does not change and a capture without TDMS has no `tdms`. | Test (T-128) |
 | LBA-REQ-129 | The extension shall guide the developer, when a capture stops, to save the manual DETT and NI I/O Trace files into the run's `NITraces` folder, check them with the pinned station's read-only trace check, and gate **Open Capture in DIAdem Reviewer Station** on the check's verdict. | Both 3.0.0 release checks went wrong at the manual trace step: the traces were saved in the wrong places (#191, #193), and a missing DETT `.txt` export surfaced only when the station refused the run (#194). The station's `drs-trace-check@1` (DRS-REQ-024) judges a run's traces read-only (#196; ADR-0100). | On Windows, Stop creates the run's `NITraces` folder and shows a guide with Copy NITraces path, Reveal in File Explorer, Show steps (a before-capture NI I/O Trace Call history depth step, then the DETT and NI I/O Trace save steps) and Check traces; while it is open, each set of trace files whose names and sizes stay stable is checked once, with capture-recorded UTC offsets when present (ADR-0102), never a reviewer-timezone fallback; **Check Traces for Capture** checks the latest or a picked run; before DIAdem, a `fail` keeps DIAdem closed and shows each fail with its fix, any other `warn` asks with Open anyway, and a `pass` or the lone `no-traces` warn opens; a pinned station without `tools/check-traces.ps1` is named and DIAdem opens as before; Output and the status bar get the verdict, the aggregates and each finding with its fix, and no path or trace content. | Test (T-129) |
 | LBA-REQ-130 | The extension shall create issues and comments only on `labview-benchmark-actor-plugins/labview-icon-editor`, `labview-benchmark-actor-plugins/actor-framework`, `labview-benchmark-actor-plugins/diadem-reviewer-station` and `svelderrainruiz/labview-benchmark-actor`, and refuse every other target, including every `ni` repository, before sending any GitHub request that writes. | The plugins copies are frozen, permanent issue homes; a finding or report must never reach ni (#203, epic #202 decision 1; ADR-0101). | Exact case-insensitive owner/name matching; before each issue or comment POST resolve the current target with GET and require the same `full_name`; refuse malformed targets, foreign forks, renames, transfers and failed resolution with zero writes; disable redirects on writes too; read-only ni access remains possible. | Host-free fake-transport tests (T-130). |
-| LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata tests; native backend, durable lifecycle, runner, compatible DRS pin and VMware acceptance pending. |
+| LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; compatible DRS pin and VMware acceptance pending. |
 
 ---
 
@@ -4937,12 +4937,31 @@ progressively.
   `cause`), while a helper that could not be started at
   all is `io-error` with `not-started` cleanup and no wait for an exit,
   tested host-free and with the real helper on synthetic Windows trees.
-  Durable reservations, the Stop/acknowledgement/retry/abandon workflow,
-  reload/ownership tests, required-attachment gating, the checker handoff and
-  native acceptance remain **unimplemented**; see ADR-0102/ADR-0103 and the
-  full proposal. This requirement is not Proven.
+  The Windows capture lifecycle (`src/traceLifecycle.ts`, ADR-0104) calls it
+  when `%USERPROFILE%\NITraces` exists at Start: a durable reservation in global
+  storage, claimed before the NI writers and refused while any earlier trace
+  set remains (*Archive the previous traces, then recheck*; nothing deleted or
+  moved), bound to the run, its folder and the owning extension host, taken
+  over after a reload or a closed window and never claimable by a second run
+  while unresolved; `pending` recorded at Stop before the stopped run is
+  advertised, in the reservation and a pathless run-local
+  `trace-attachment.json`; a post-Stop guide stating the stop order exactly,
+  whose **Traces saved** runs the collector once; any refusal stays `pending`
+  with its remedy and **Retry collection** (no retry while an unconfirmed
+  helper lives, and a window without the reservation never collects);
+  **Abandon traces** with a reason records incomplete evidence; `copied`
+  releases the inbox and queues one check of the run copy, at most once per
+  collection (a crash leaves it to Check Traces or the recheck at Open in
+  DIAdem); pending runs are not checked or opened in DIAdem, abandoned runs
+  open only after the operator confirms, and the report state is blocked
+  while pending and incomplete when abandoned. Tested host-free
+  (`test/trace-lifecycle.mjs`) and through the extension with a fake collector.
+  Native VMware acceptance, the test VSIX (#225) and a compatible released DRS
+  pin remain; see ADR-0102/ADR-0103/ADR-0104 and the full proposal. This
+  requirement is not Proven.
 - Change Guidance: Do not enable a Node path-check/copy/rename shortcut;
-  collect only through `collectTraces` (ADR-0103) after the acknowledgement.
+  collect only through `collectTraces` (ADR-0103) after the acknowledgement,
+  through the ADR-0104 lifecycle.
   #206/#207 own runner integration; #208 consumes the incomplete-evidence gate.
   DRS #103 is under review and does not authorize an unreleased LBA pin.
 
@@ -5080,4 +5099,4 @@ progressively.
 | LBA-REQ-128 | Actor / run-result (TDMS stop/stall status) | T-128 |
 | LBA-REQ-129 | DIAdem Reviewer Station entry (trace guide and check) | T-129 |
 | LBA-REQ-130 | Issue-filing boundary (exact four-repository write targets) | T-130 |
-| LBA-REQ-141 | Trace inbox boundary (partial; collection transaction API, workflow pending) | T-141 |
+| LBA-REQ-141 | Trace inbox boundary (partial; collection transaction and Windows lifecycle, native acceptance pending) | T-141 |

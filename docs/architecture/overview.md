@@ -415,11 +415,19 @@ never substitute the review host's timezone. Legacy missing metadata stays absen
 PowerShell 5.1 `Add-Type` helper holds handle-relative, reparse-refusing paths
 and read-share-only sources, stages and verifies on the run volume, rechecks
 the inbox, publishes `NITraces` without replacement and writes a run-local
-receipt. Nothing calls it yet: no reservation, Stop-flow, acknowledgement or
-required-attachment workflow is enabled. [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) names the
-missing Windows safe-handle/no-replace primitives, the durable lifecycle boundary
+receipt. `src/traceLifecycle.ts` calls it from the Windows capture lifecycle
+([ADR-0104](adr/ADR-0104-trace-collection-lifecycle.md)) when
+`%USERPROFILE%\NITraces` exists at Start: Start reserves the empty inbox
+across windows and reloads, Stop records `pending` before the stopped run is
+advertised, the post-Stop guide gives the stop order and **Traces saved**
+collects once (a refusal stays pending with **Retry collection**; **Abandon
+traces** needs a reason), and a copied run queues one check of the run copy.
+Pending runs cannot be checked or opened in DIAdem; an abandoned run opens only
+after the operator confirms incomplete evidence. Without the inbox, the
+ADR-0100 manual save is unchanged. [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) names the
+Windows safe-handle/no-replace primitives, the durable lifecycle boundary
 for #206/#207/#208, and the remaining native/release gates. The released DRS pin
-and default manual-save/Linux routes are unchanged.
+and Linux routes are unchanged.
 
 ## 4. Architecture decisions (42010 §5.7)
 
@@ -574,6 +582,7 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0101](adr/ADR-0101-issue-write-target-boundary.md) | One exact four-repository issue/comment write boundary | WIN |
 | [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) | Trace inbox planning and the safe collection boundary | WIN |
 | [ADR-0103](adr/ADR-0103-trace-collection-transaction.md) | Windows post-Stop trace collection transaction | WIN |
+| [ADR-0104](adr/ADR-0104-trace-collection-lifecycle.md) | Post-Stop trace collection lifecycle in the Windows manual runner | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |

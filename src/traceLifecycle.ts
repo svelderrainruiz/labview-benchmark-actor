@@ -1,0 +1,498 @@
+/**
+ * LBA-REQ-141 (ADR-0104): the Windows trace inbox lifecycle around one capture. LBA arms the capture account's fixed
+ * `%USERPROFILE%\NITraces` inbox for the run at Start, records `pending` at Stop, and collects only when the operator
+ * selects Traces saved (or Retry collection), through the ADR-0103 collector it is given. A refusal leaves the run
+ * pending with the collector's remedy; an explicit abandon needs a reason. The reservation lives in the extension's
+ * global storage, outside the inbox and every run, so every window of this VS Code sees it and a reload resumes it; the
+ * run's own state is `trace-attachment.json` beside, never inside, its `NITraces`. Nothing here deletes, truncates or
+ * moves a trace, and nothing here reads a profile on Linux. No vscode import: the extension supplies the UI.
+ */
+import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, mkdirSync } from 'node:fs';
+import * as path from 'node:path';
+import type {
+  TraceCollectionReceipt, TraceCollectionRequest, TraceCollectionResult, TraceCollectorSpawn,
+} from './traceCollect';
+import { assertTraceInboxEmpty, TraceInboxError } from './traceInbox';
+
+/** The inbox folder in the capture account's profile; fixed (operator decision on #224), never a setting. */
+export const TRACE_INBOX_FOLDER = 'NITraces';
+export const TRACE_ATTACHMENT_FILE = 'trace-attachment.json';
+export const TRACE_ATTACHMENT_SCHEMA = 'lba-trace-attachment@1';
+export const TRACE_RESERVATION_SCHEMA = 'lba-trace-inbox-reservation@1';
+const RESERVATION_FILE = 'reservation.json';
+const LOCK_FILE = 'reservation.lock';
+
+/** Shown at Start, after the reservation: the operator starts the NI writers only now. */
+export const TRACE_INBOX_ARMED_MESSAGE = 'The trace inbox is armed for this capture.';
+export const TRACE_INBOX_ARMED_DETAIL = 'LBA reserved %USERPROFILE%\\NITraces for this run and found no earlier traces in it. '
+  + 'Start NI I/O Trace logging and DETT now, saving into that folder, then select Start capture.';
+export const TRACE_INBOX_STALE_MESSAGE = 'Archive the previous traces, then recheck.';
+export const TRACE_INBOX_STALE_DETAIL = '%USERPROFILE%\\NITraces still holds an earlier trace set (a .txt, .xml, .det, .nitrace or .csv file). '
+  + 'Move it to an archive folder yourself; LBA never deletes, truncates or moves traces. Start the NI writers only after LBA has armed the inbox.';
+
+/**
+ * The post-Stop guide: the operator's stop order exactly (#215, #224). LBA Stop is already done; NI I/O Trace logging
+ * stops next, then DETT stops and finishes its File » Export, and only then does the operator select Traces saved.
+ */
+export const TRACE_COLLECTION_STEPS = [
+  'LBA Stop (already done)',
+  'stop NI I/O Trace logging',
+  'stop DETT and finish its File » Export',
+  'select Traces saved',
+] as const;
+export const TRACE_COLLECTION_GUIDE = `Traces pending. Stop order: ${TRACE_COLLECTION_STEPS[0]}, then ${TRACE_COLLECTION_STEPS[1]}, `
+  + `then ${TRACE_COLLECTION_STEPS[2]}, then ${TRACE_COLLECTION_STEPS[3]}. LBA then copies them from %USERPROFILE%\\NITraces into the run; `
+  + 'do not move or copy them yourself.';
+export const TRACES_SAVED = 'Traces saved';
+export const RETRY_COLLECTION = 'Retry collection';
+export const ABANDON_TRACES = 'Abandon traces';
+
+export type TraceReservationState = 'armed' | 'pending';
+export type TraceAttachmentState = 'pending' | 'copied' | 'abandoned';
+
+/** The durable claim on the inbox, in global storage. Released (deleted) once the run is copied or abandoned. */
+export interface TraceReservation {
+  schema: typeof TRACE_RESERVATION_SCHEMA;
+  runId: string;
+  runFolder: string;
+  inbox: string;
+  /** The extension host that owns the run; another window takes it over only once that process has gone. */
+  ownerPid: number;
+  state: TraceReservationState;
+  armedUtc: string;
+  updatedUtc: string;
+  attempts: number;
+  remedy?: string;
+  /** A collection helper that was not confirmed to have exited (ADR-0103 `cleanup: 'unconfirmed'`). */
+  helperPid?: number;
+}
+
+/** The run's own attachment state, beside its NITraces; no path, payload or digest. */
+export interface TraceAttachmentRecord {
+  schema: typeof TRACE_ATTACHMENT_SCHEMA;
+  runId: string;
+  state: TraceAttachmentState;
+  updatedUtc: string;
+  attempts: number;
+  remedy?: string;
+  reason?: string;
+  files?: { dett: number; iotrace: number };
+}
+
+export type TraceArmResult =
+  | { status: 'armed'; reservation: TraceReservation }
+  | { status: 'stale' | 'reserved' | 'error'; message: string; detail?: string; reservation?: TraceReservation };
+
+export type TraceCollectOutcome =
+  | { status: 'copied'; record: TraceAttachmentRecord; receipt: TraceCollectionReceipt; leftovers?: string[] }
+  /** Still pending: the collector refused (retryable), or a retry is not safe yet. Nothing was published. */
+  | { status: 'pending'; remedy: string; result?: TraceCollectionResult }
+  /** This run no longer holds the reservation, so nothing is collected for it. */
+  | { status: 'lost'; message: string }
+  /** A collection of this run is already running in this window; nothing new was started. */
+  | { status: 'in-progress' };
+
+export interface TraceLifecycleDeps {
+  /** A folder in the extension's global storage, outside the inbox and every run. */
+  stateDir: string;
+  /** The ADR-0103 collector (`collectTraces`); called exactly once per Traces saved or Retry collection. */
+  collect: (request: TraceCollectionRequest) => Promise<TraceCollectionResult>;
+  /** The collector's real spawn, wrapped to learn the helper's PID. */
+  spawn?: TraceCollectorSpawn;
+  /** Queues the one normal trace check of the published run copy. */
+  queueCheck: (runFolder: string, runId: string) => void;
+  pid?: number;
+  alive?: (pid: number) => boolean;
+  now?: () => Date;
+  listInbox?: (inbox: string) => string[];
+}
+
+/** The Windows capture account's inbox; undefined elsewhere, so Linux never resolves a Windows profile. */
+export function traceInboxPath(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string | undefined {
+  if (platform !== 'win32') return undefined;
+  const profile = env.USERPROFILE;
+  if (!profile || !/^[A-Za-z]:[\\/]/.test(profile)) return undefined;
+  return path.win32.join(profile, TRACE_INBOX_FOLDER);
+}
+
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Single-line, non-empty, at most 200 characters; returns the problem, or undefined when the reason is usable. */
+export function validateAbandonReason(text: string): string | undefined {
+  const reason = text.trim();
+  if (!reason) return 'Give a reason: an abandoned trace attachment is incomplete evidence.';
+  if (/[\x00-\x1f\x7f]/.test(reason)) return 'Keep the reason on one line.';
+  if (reason.length > 200) return 'Keep the reason to 200 characters.';
+  return undefined;
+}
+
+/**
+ * Why the collector (which needs absolute local-drive folders that do not nest) could not collect a run folder from
+ * this inbox, checked before arming so the capture never starts armed for a collection that cannot run.
+ */
+export function traceInboxPathsProblem(runFolder: string, inbox: string): string | undefined {
+  const local = /^[A-Za-z]:[\\/]/;
+  const x = path.win32.normalize(runFolder).replace(/\\+$/, '').toLowerCase();
+  const y = path.win32.normalize(inbox).replace(/\\+$/, '').toLowerCase();
+  if (!local.test(runFolder) || !local.test(inbox) || x === y || x.startsWith(`${y}\\`) || y.startsWith(`${x}\\`)) {
+    return 'Trace collection needs the capture folder on a local drive, outside %USERPROFILE%\\NITraces. Set '
+      + 'labviewBenchmarkActor.captureStorageRoot to such a folder, or rename the NITraces folder to capture without collecting traces.';
+  }
+  return undefined;
+}
+
+function parseJson(file: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseReservation(value: Record<string, unknown> | undefined): TraceReservation | undefined {
+  if (!value || value.schema !== TRACE_RESERVATION_SCHEMA || typeof value.runId !== 'string' || typeof value.runFolder !== 'string'
+    || typeof value.inbox !== 'string' || !Number.isInteger(value.ownerPid) || (value.state !== 'armed' && value.state !== 'pending')
+    || typeof value.armedUtc !== 'string' || typeof value.updatedUtc !== 'string' || !Number.isInteger(value.attempts)) return undefined;
+  return value as unknown as TraceReservation;
+}
+
+/**
+ * The run's attachment record, or undefined for a run that never used the inbox (legacy manual saves and no-trace
+ * captures, ADR-0100). A record that exists but cannot be read counts as pending, so it never opens a gate.
+ */
+export function readTraceAttachment(runFolder: string): TraceAttachmentRecord | undefined {
+  const file = path.join(runFolder, TRACE_ATTACHMENT_FILE);
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    return { schema: TRACE_ATTACHMENT_SCHEMA, runId: '', state: 'pending', updatedUtc: '', attempts: 0, remedy: 'The trace attachment record could not be read.' };
+  }
+  try {
+    const value = JSON.parse(text) as Partial<TraceAttachmentRecord>;
+    if (value.schema === TRACE_ATTACHMENT_SCHEMA && typeof value.runId === 'string'
+      && (value.state === 'pending' || value.state === 'copied' || value.state === 'abandoned')) return value as TraceAttachmentRecord;
+  } catch {
+    /* falls through */
+  }
+  return { schema: TRACE_ATTACHMENT_SCHEMA, runId: '', state: 'pending', updatedUtc: '', attempts: 0, remedy: 'The trace attachment record is not valid.' };
+}
+
+/**
+ * What a run's attachment state permits. While pending: no trace check, no review launch and no manual-report seal.
+ * Abandoned: incomplete evidence, never a successful Windows manual-test report; a review opens only after the operator
+ * confirms. Copied: the bytes are attached (not a trace pass; Open in DIAdem still rechecks the launch set). No record:
+ * the ADR-0100 behavior, traces optional.
+ */
+export function traceAttachmentPolicy(record: Pick<TraceAttachmentRecord, 'state'> | undefined): {
+  check: boolean;
+  launch: 'open' | 'confirm' | 'refuse';
+  report: 'not-required' | 'blocked' | 'incomplete' | 'attached';
+} {
+  if (!record) return { check: true, launch: 'open', report: 'not-required' };
+  if (record.state === 'copied') return { check: true, launch: 'open', report: 'attached' };
+  if (record.state === 'abandoned') return { check: true, launch: 'confirm', report: 'incomplete' };
+  return { check: false, launch: 'refuse', report: 'blocked' };
+}
+
+function atomicWrite(file: string, value: unknown): void {
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  // Windows refuses a replace for a moment while a scanner or another process holds the target open; retry briefly.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(temp, file);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 40 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
+        rmSync(temp, { force: true });
+        throw error;
+      }
+      sleep(25);
+    }
+  }
+}
+
+/** Exclusive creation with complete content: the hard link fails if the file exists, across windows. */
+function createExclusive(file: string, value: unknown): boolean {
+  const temp = `${file}.${process.pid}.new`;
+  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  try {
+    linkSync(temp, file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+const sleep = (ms: number): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+
+/** One store per extension host. Every transition re-reads the reservation and never downgrades copied or abandoned. */
+export class TraceAttachments {
+  private readonly pid: number;
+  private readonly alive: (pid: number) => boolean;
+  private readonly now: () => Date;
+  private readonly listInbox: (inbox: string) => string[];
+  private readonly collecting = new Set<string>();
+
+  constructor(private readonly deps: TraceLifecycleDeps) {
+    this.pid = deps.pid ?? process.pid;
+    this.alive = deps.alive ?? processAlive;
+    this.now = deps.now ?? (() => new Date());
+    this.listInbox = deps.listInbox ?? ((inbox) => readdirSync(inbox));
+  }
+
+  private get file(): string {
+    return path.join(this.deps.stateDir, RESERVATION_FILE);
+  }
+
+  /** The current reservation, or undefined when the inbox is free. */
+  reservation(): TraceReservation | undefined {
+    return parseReservation(parseJson(this.file));
+  }
+
+  private exists(): boolean {
+    try {
+      statSync(this.file);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Serializes takeovers and transitions across windows; the holder only reads and writes a small file. */
+  private locked<T>(action: () => T): T {
+    mkdirSync(this.deps.stateDir, { recursive: true });
+    const lock = path.join(this.deps.stateDir, LOCK_FILE);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        writeFileSync(lock, String(this.pid), { flag: 'wx' });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        let holder = Number.NaN;
+        try {
+          holder = Number(readFileSync(lock, 'utf8'));
+        } catch {
+          /* released meanwhile */
+        }
+        if (Number.isInteger(holder) && holder > 0 && holder !== this.pid && !this.alive(holder)) rmSync(lock, { force: true });
+        else if (attempt >= 40) throw new Error('Another VS Code window is updating the trace inbox reservation. Try again.');
+        else sleep(25);
+      }
+    }
+    try {
+      return action();
+    } finally {
+      rmSync(lock, { force: true });
+    }
+  }
+
+  private writeRecord(runFolder: string, record: Omit<TraceAttachmentRecord, 'schema' | 'updatedUtc'>): TraceAttachmentRecord {
+    const value: TraceAttachmentRecord = { schema: TRACE_ATTACHMENT_SCHEMA, ...record, updatedUtc: this.now().toISOString() };
+    atomicWrite(path.join(runFolder, TRACE_ATTACHMENT_FILE), value);
+    return value;
+  }
+
+  private release(runId: string): void {
+    const current = this.reservation();
+    if (current?.runId === runId) rmSync(this.file, { force: true });
+  }
+
+  /**
+   * Arms the inbox for a run before the NI writers start: claims the reservation exclusively, then refuses (and
+   * releases) while any earlier trace set remains. Nothing in the inbox is deleted, truncated or moved.
+   */
+  arm(request: { runId: string; runFolder: string; inbox: string }): TraceArmResult {
+    const { runId, runFolder, inbox } = request;
+    const at = this.now().toISOString();
+    const reservation: TraceReservation = {
+      schema: TRACE_RESERVATION_SCHEMA, runId, runFolder, inbox, ownerPid: this.pid, state: 'armed', armedUtc: at, updatedUtc: at, attempts: 0,
+    };
+    try {
+      mkdirSync(this.deps.stateDir, { recursive: true });
+      if (!createExclusive(this.file, reservation)) {
+        const holder = this.reservation();
+        return {
+          status: 'reserved',
+          message: holder
+            ? `The trace inbox is still reserved for run ${holder.runId} (${holder.state === 'pending' ? 'traces pending' : 'capturing'}). Collect or abandon its traces first.`
+            : 'The trace inbox reservation could not be read. Collect or abandon the earlier run\'s traces first.',
+          ...(holder ? { reservation: holder } : {}),
+        };
+      }
+    } catch (error) {
+      return { status: 'error', message: `The trace inbox could not be reserved: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    try {
+      assertTraceInboxEmpty(this.listInbox(inbox));
+    } catch (error) {
+      this.release(runId);
+      if (error instanceof TraceInboxError && error.code === 'stale') {
+        return { status: 'stale', message: TRACE_INBOX_STALE_MESSAGE, detail: TRACE_INBOX_STALE_DETAIL };
+      }
+      return { status: 'error', message: `The trace inbox could not be checked: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    return { status: 'armed', reservation };
+  }
+
+  /** Releases an armed reservation whose capture did not start. A pending one is released only by copy or abandon. */
+  disarm(runId: string): void {
+    this.locked(() => {
+      const current = this.reservation();
+      if (current?.runId === runId && current.state === 'armed' && current.ownerPid === this.pid) rmSync(this.file, { force: true });
+    });
+  }
+
+  /** At Stop, before the stopped run is advertised: the reservation and the run's record become `pending`. */
+  markPending(runId: string): TraceReservation | undefined {
+    return this.locked(() => {
+      const current = this.reservation();
+      if (current?.runId !== runId || current.ownerPid !== this.pid) return undefined;
+      const next: TraceReservation = { ...current, state: 'pending', updatedUtc: this.now().toISOString() };
+      atomicWrite(this.file, next);
+      this.writeRecord(current.runFolder, { runId, state: 'pending', attempts: current.attempts });
+      return next;
+    });
+  }
+
+  /**
+   * After a reload or in another window: the pending run this window owns, or takes over because its owner has gone.
+   * An armed run whose owner has gone stopped without Stop, so it becomes pending (or is released when its folder was
+   * never created). A live owner's run, including this window's capture in progress, is left alone.
+   */
+  resume(): TraceReservation | undefined {
+    if (!this.exists()) return undefined;
+    return this.locked(() => {
+      const current = this.reservation();
+      if (!current) return undefined;
+      if (current.ownerPid === this.pid) return current.state === 'pending' ? current : undefined;
+      if (this.alive(current.ownerPid)) return undefined;
+      if (current.state === 'armed') {
+        let folder = false;
+        try {
+          folder = statSync(current.runFolder).isDirectory();
+        } catch {
+          folder = false;
+        }
+        if (!folder) {
+          rmSync(this.file, { force: true });
+          return undefined;
+        }
+        this.writeRecord(current.runFolder, { runId: current.runId, state: 'pending', attempts: current.attempts });
+      }
+      const next: TraceReservation = { ...current, ownerPid: this.pid, state: 'pending', updatedUtc: this.now().toISOString() };
+      atomicWrite(this.file, next);
+      return next;
+    });
+  }
+
+  /** The reservation, when it is this window's pending run. */
+  private owned(runId: string): TraceReservation | undefined {
+    const current = this.reservation();
+    return current?.runId === runId && current.ownerPid === this.pid && current.state === 'pending' ? current : undefined;
+  }
+
+  /**
+   * Traces saved / Retry collection: calls the collector exactly once. Success records `copied`, releases the inbox and
+   * queues exactly one normal check of the run copy; any refusal leaves the run pending with the collector's remedy.
+   */
+  async collect(runId: string): Promise<TraceCollectOutcome> {
+    if (this.collecting.has(runId)) return { status: 'in-progress' };
+    const held = this.owned(runId);
+    if (!held) {
+      return {
+        status: 'lost',
+        message: `Run ${runId} no longer holds the trace inbox reservation, so LBA does not collect into it (the inbox may hold another run's traces). Abandon its traces with a reason.`,
+      };
+    }
+    if (held.helperPid !== undefined && this.alive(held.helperPid)) {
+      return {
+        status: 'pending',
+        remedy: 'The previous trace collection helper (Windows PowerShell) has not exited yet. Wait for it to end, then retry collection.',
+      };
+    }
+    this.collecting.add(runId);
+    let helperPid: number | undefined;
+    let result: TraceCollectionResult;
+    try {
+      const base = this.deps.spawn;
+      result = await this.deps.collect({
+        inbox: held.inbox,
+        runFolder: held.runFolder,
+        ...(base ? {
+          spawn: (command: string, args: readonly string[]) => {
+            const child = base(command, args);
+            helperPid = child.pid;
+            return child;
+          },
+        } : {}),
+      });
+    } catch (error) {
+      result = { status: 'io-error', message: `Trace collection failed: ${error instanceof Error ? error.message : String(error)}` };
+    } finally {
+      this.collecting.delete(runId);
+    }
+    const attempts = held.attempts + 1;
+    const settled: TraceCollectionResult = result;
+    if ('receipt' in settled) {
+      const { receipt } = settled;
+      const files = {
+        dett: receipt.members.filter((member) => member.kind === 'dett').length,
+        iotrace: receipt.members.filter((member) => member.kind === 'iotrace').length,
+      };
+      const record = this.locked(() => {
+        const written = this.writeRecord(held.runFolder, { runId, state: 'copied', attempts, files });
+        this.release(runId);
+        return written;
+      });
+      this.deps.queueCheck(held.runFolder, runId);
+      return { status: 'copied', record, receipt, ...(settled.leftovers ? { leftovers: settled.leftovers } : {}) };
+    }
+    const leftovers = settled.leftovers?.length
+      ? ` Left by an interrupted collection (check and remove once no collection runs): ${settled.leftovers.join(', ')}.` : '';
+    const remedy = `${settled.message}${leftovers}`;
+    const unconfirmed = settled.status === 'io-error' && settled.cleanup === 'unconfirmed' && helperPid !== undefined;
+    this.locked(() => {
+      const current = this.owned(runId);
+      if (!current) return;
+      const next: TraceReservation = { ...current, attempts, remedy, updatedUtc: this.now().toISOString() };
+      if (unconfirmed) next.helperPid = helperPid;
+      else delete next.helperPid;
+      atomicWrite(this.file, next);
+      this.writeRecord(current.runFolder, { runId, state: 'pending', attempts, remedy });
+    });
+    return { status: 'pending', remedy, result: settled };
+  }
+
+  /** An explicit abandon with a reason: the run's attachment is incomplete evidence, and the inbox is released. */
+  abandon(runId: string, runFolder: string, reason: string): TraceAttachmentRecord {
+    const problem = validateAbandonReason(reason);
+    if (problem) throw new Error(problem);
+    if (this.collecting.has(runId)) throw new Error('A collection of this run is still running. Wait for it to finish.');
+    return this.locked(() => {
+      const existing = readTraceAttachment(runFolder);
+      if (existing?.state === 'copied') throw new Error(`The traces of run ${runId} are already copied.`);
+      const current = this.reservation();
+      const attempts = current?.runId === runId ? current.attempts : existing?.attempts ?? 0;
+      const record = this.writeRecord(runFolder, { runId, state: 'abandoned', attempts, reason: reason.trim() });
+      if (current?.runId === runId && (current.ownerPid === this.pid || !this.alive(current.ownerPid))) rmSync(this.file, { force: true });
+      return record;
+    });
+  }
+}

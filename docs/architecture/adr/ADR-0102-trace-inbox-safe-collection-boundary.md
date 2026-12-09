@@ -100,7 +100,8 @@ points 1–3 with a Windows PowerShell 5.1 `Add-Type` helper (held
 handle-relative component walk refusing reparse points, read-share-only
 sources, held-handle enumeration, `ReplaceIfExists = FALSE` publication
 relative to the held run folder) and synthetic Windows race/fault tests. Point
-4 (durable reservation/ownership across windows and reloads) remains open.
+4 (durable reservation/ownership across windows and reloads) is supplied by
+[ADR-0104](ADR-0104-trace-collection-lifecycle.md).
 
 ## Station-root integration implemented
 
@@ -133,6 +134,12 @@ not the collector's still-missing safe-handle/race-proof transaction.
 
 ## Integration boundary still pending
 
+**Update:** [ADR-0104](ADR-0104-trace-collection-lifecycle.md) implements the
+reservation, `pending` at Stop, **Traces saved**, retry and abandon, the
+pending/abandoned gates and the one run-copy check (with its crash semantics)
+in the Windows capture lifecycle. The compatible released DRS pin, #206/#207/#208
+runner integration and the two-run VMware acceptance remain pending.
+
 - Reserve the capture-account inbox for the exact run/destination before
   writers; persist a generation-bound ownership record across windows and
   reloads. Require an empty candidate set under the reservation. Old traces
@@ -147,9 +154,10 @@ not the collector's still-missing safe-handle/race-proof transaction.
   Recover interrupted publication by verification, never assumption; delete
   only what the current attempt created (an earlier attempt's staging is
   kept and reported, never deleted; ADR-0103). Keep the durable run-local receipt outside NITraces.
-  **Implemented as an exported API only** by
+  **Implemented as an exported API** by
   [ADR-0103](ADR-0103-trace-collection-transaction.md) (`src/traceCollect.ts`);
-  nothing calls it yet. The other items in this section remain pending.
+  [ADR-0104](ADR-0104-trace-collection-lifecycle.md) calls it from the Windows
+  capture lifecycle.
 - Do not invoke `startTraceGuide`'s empty-directory creation or its watcher
   for required inbox mode. Pending/abandoned attachments cannot launch
   review or seal trace-complete reports. Publication schedules one normal

@@ -6,6 +6,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+### Added
+
+- Post-Stop trace collection on Windows (LBA-REQ-141, ADR-0104; #224). When `%USERPROFILE%\NITraces` exists at Start,
+  LBA reserves it for the run before you start the NI writers, and refuses while earlier traces remain (*Archive the
+  previous traces, then recheck*; nothing is deleted or moved). Stop leaves the run's traces pending and shows the stop
+  order: LBA Stop (already done), then stop NI I/O Trace logging, then stop DETT and finish its File » Export, then
+  select **Traces saved**, which copies the DETT export and the NI I/O Trace XML family into the run (ADR-0103). A
+  busy writer keeps the run pending with **Retry collection**; **Abandon traces** needs a reason and leaves incomplete
+  trace evidence. A copied run is checked once. Pending runs cannot be checked or opened in DIAdem, and the pending
+  state survives a reload. Without the inbox, the manual-save guide is unchanged.
+
 ## [3.0.1] - 2026-12-08
 
 ### Added
