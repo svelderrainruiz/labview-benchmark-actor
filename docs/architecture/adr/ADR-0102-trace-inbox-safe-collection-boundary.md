@@ -17,6 +17,8 @@ The full [proposal](../../proposals/3.1.0-ni-trace-inbox.md) remains the
 acceptance contract. #206/#207 have not supplied a runner. DRS #103 remains
 under review; the released DRS v0.2.0 pin cannot consume text-only DETT plus
 split XML. Copying is not checking, coverage proof or native acceptance.
+**Update:** LBA 3.1.0 bundles DRS v0.3.0 (#216, PR #231), which accepts
+text-only DETT plus split XML.
 
 ## Decision: partial slice, no unsafe filesystem adapter
 
@@ -137,8 +139,9 @@ not the collector's still-missing safe-handle/race-proof transaction.
 **Update:** [ADR-0104](ADR-0104-trace-collection-lifecycle.md) implements the
 reservation, `pending` at Stop, **Traces saved**, retry and abandon, the
 pending/abandoned gates and the one run-copy check (with its crash semantics)
-in the Windows capture lifecycle. The compatible released DRS pin, #206/#207/#208
-runner integration and the two-run VMware acceptance remain pending.
+in the Windows capture lifecycle. LBA 3.1.0 bundles the compatible released
+DRS v0.3.0 (#216, PR #231). The #206/#207/#208 runner integration and the
+two-run VMware acceptance remain pending.
 
 - Reserve the capture-account inbox for the exact run/destination before
   writers; persist a generation-bound ownership record across windows and
@@ -164,8 +167,9 @@ runner integration and the two-run VMware acceptance remain pending.
   run-copy check via a durable deduplicated handoff; `copied` is not a DRS pass.
   Define crash recovery of that handoff, rather than claiming exactly-once
   execution across a crash without a transactional/idempotent consumer.
-- Release a compatible immutable DRS artifact before updating the LBA pin;
-  then integrate #206/#207/#208 and perform the two-run VMware acceptance.
+- Release a compatible immutable DRS artifact before updating the LBA pin
+  (done: LBA 3.1.0 pins DRS v0.3.0, #216, PR #231); then integrate
+  #206/#207/#208 and perform the two-run VMware acceptance.
 
 ## Verification
 

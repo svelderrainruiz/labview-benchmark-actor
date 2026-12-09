@@ -426,8 +426,8 @@ Pending runs cannot be checked or opened in DIAdem; an abandoned run opens only
 after the operator confirms incomplete evidence. Without the inbox, the
 ADR-0100 manual save is unchanged. [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) names the
 Windows safe-handle/no-replace primitives, the durable lifecycle boundary
-for #206/#207/#208, and the remaining native/release gates. The released DRS pin
-and Linux routes are unchanged.
+for #206/#207/#208, and the remaining native/release gates. LBA 3.1.0 bundles
+DRS v0.3.0 (#216); Linux routes are unchanged.
 
 ## 4. Architecture decisions (42010 §5.7)
 

@@ -162,11 +162,10 @@ you start it. Without that folder, the manual-save guide above is unchanged.
 While a run's traces are pending, no other capture can start, and the run
 cannot be checked or opened in DIAdem. Once copied, LBA checks the run's copy
 once. An abandoned run opens in DIAdem only after you confirm its incomplete
-evidence. Do not expect the released DRS v0.2.0 pin to accept text-only DETT
-plus split XML: the compatible released DRS pin and the native acceptance are
-still prerequisites for the release; see the
-[full proposal](../proposals/3.1.0-ni-trace-inbox.md). Linux remains
-unchanged.
+evidence. LBA 3.1.0 bundles DRS v0.3.0 (#216), which accepts a text-only DETT
+export plus split XML. The native acceptance is still a prerequisite for the
+release; see the [full proposal](../proposals/3.1.0-ni-trace-inbox.md). Linux
+remains unchanged.
 
 ## 4. Run across multiple VMs (optional)
 

@@ -284,9 +284,9 @@ and `src/extension.ts` wires it into the Windows capture commands.
 - The operator still has to know when the writers have finished. A paused
   writer can look idle, and `busy` only catches a writer that holds a file.
   The guide's stop order and the retry cover this.
-- Enabling the runner for release still needs a compatible released DRS pin
-  and the native two-run VMware acceptance (#225, #216). This ADR adds no
-  runtime pin gate.
+- Enabling the runner for release still needs the native two-run VMware
+  acceptance (#225). LBA 3.1.0 bundles the compatible released DRS v0.3.0
+  (#216, PR #231). This ADR adds no runtime pin gate.
 
 ## Verification
 
