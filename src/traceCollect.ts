@@ -136,7 +136,8 @@ const HELPER_CODES = new Set<string>(['busy', 'missing', 'changed', 'conflict', 
 const RUN_BUSY = 'Another trace collection of this run folder is in progress in this Windows session; nothing was listed, created or changed. Retry when it has finished.';
 
 class Refusal extends Error {
-  constructor(readonly code: TraceCollectionRefusal, message?: string) {
+  /** `reason`: the helper's own sentence, when it sent a safe one (see `helperText`). */
+  constructor(readonly code: TraceCollectionRefusal, message?: string, readonly reason?: string) {
     super(message ?? MESSAGES[code]);
   }
 }
@@ -296,7 +297,7 @@ class HelperSession {
       if (typeof code !== 'string' || !HELPER_CODES.has(code)) {
         throw new ProtocolError('The trace collection helper returned an unknown refusal.');
       }
-      throw new Refusal(code as TraceCollectionRefusal, helperMessage(code as TraceCollectionRefusal, message.message));
+      throw new Refusal(code as TraceCollectionRefusal, helperMessage(code as TraceCollectionRefusal, message.message), helperText(message.message));
     }
     if (message.event !== event) throw new ProtocolError('The trace collection helper answered out of order.');
     return message;
@@ -375,10 +376,15 @@ class HelperSession {
   }
 }
 
+/** The helper's own text, only when it is a short plain sentence without any path. */
+function helperText(text: unknown): string | undefined {
+  return typeof text === 'string' && /^[ -~]{1,200}$/.test(text) && !/[\\/]/.test(text) ? text : undefined;
+}
+
 /** The helper's own text is shown only when it is a short plain sentence without any path. */
 function helperMessage(code: TraceCollectionRefusal, text: unknown): string {
-  return typeof text === 'string' && /^[ -~]{1,200}$/.test(text) && !/[\\/]/.test(text)
-    ? `${text} ${MESSAGES[code]}` : MESSAGES[code];
+  const own = helperText(text);
+  return own ? `${own} ${MESSAGES[code]}` : MESSAGES[code];
 }
 
 interface Listed {
@@ -611,6 +617,74 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
   return noting(result!);
 }
 
+/** How long Start waits for the helper's path check, Windows PowerShell's start and the helper's compilation included. */
+export const TRACE_PATH_CHECK_TIMEOUT_MS = 30_000;
+
+export interface TracePathCheckRequest {
+  /** The capture account's trace inbox, e.g. `%USERPROFILE%\NITraces`. */
+  inbox: string;
+  /** The new run's folder, which Start has just created (empty). */
+  runFolder: string;
+  platform?: NodeJS.Platform;
+  spawn?: TraceCollectorSpawn;
+  timeoutMs?: number;
+  exitGraceMs?: number;
+}
+
+/**
+ * `refused`: a collection from these folders would be refused, for `reason` (the helper's own sentence when it sent a
+ * safe one). `failed`: the folders could not be checked (the helper could not start, timed out, broke the protocol or
+ * did not exit; `cleanup` as in `TraceCollectionResult`). Start refuses on both.
+ */
+export type TracePathCheckResult =
+  | { status: 'ok' }
+  | { status: 'refused'; code: TraceCollectionRefusal; reason: string }
+  | { status: 'failed'; reason: string; cleanup?: 'unconfirmed' | 'not-started' };
+
+/**
+ * LBA-REQ-141 (ADR-0104): Start's check, before the inbox is reserved, that a collection could open both folders. The
+ * collection helper makes it, so Start and collection apply one rule set: a local fixed or removable drive that is not
+ * a SUBST drive, an NTFS or ReFS volume, no junction, link or other reparse point on any component of either path, and
+ * separate folders. It runs the helper's own first operation, `open` (both folder chains opened by handle and both
+ * folders listed; nothing is created, written or deleted), then `abort`, so the helper ends without a plan. The result
+ * is returned only after the helper has exited, except `failed` with `cleanup: 'unconfirmed'` (it was killed and did not
+ * exit in time). Bounded by `timeoutMs`; never blocks the extension host.
+ */
+export async function checkTracePaths(request: TracePathCheckRequest): Promise<TracePathCheckResult> {
+  const platform = request.platform ?? process.platform;
+  if (platform !== 'win32') return { status: 'failed', reason: MESSAGES['unsupported-platform'] };
+  const graceMs = request.exitGraceMs ?? 5000;
+  let session: HelperSession | undefined;
+  let result: TracePathCheckResult = { status: 'ok' };
+  try {
+    const inbox = localPath(request.inbox);
+    const run = localPath(request.runFolder);
+    if (within(inbox, run) || within(run, inbox)) {
+      throw new Refusal('unsafe-path', 'The run folder and the trace inbox must be separate folders.');
+    }
+    const { command, args } = traceCollectorCommand();
+    const child = (request.spawn ?? spawnTraceCollector)(command, args);
+    session = new HelperSession(child, request.timeoutMs ?? TRACE_PATH_CHECK_TIMEOUT_MS, graceMs);
+    child.stdin.write(`${Buffer.from(TRACE_COLLECT_HELPER_SOURCE, 'utf8').toString('base64')}\n`);
+    await session.expect('hello');
+    session.send(openMessage(inbox, run, randomBytes(16).toString('hex')));
+    opened(await session.expect('opened'));
+    session.send({ op: 'abort' });
+    await session.expect('aborted');
+  } catch (error) {
+    result = error instanceof Refusal ? { status: 'refused', code: error.code, reason: error.reason ?? error.message }
+      : { status: 'failed', reason: error instanceof Error ? error.message : String(error) };
+  }
+  const ended = session ? await session.close(graceMs) : 'exited';
+  if (ended === 'unconfirmed') {
+    return { status: 'failed', cleanup: 'unconfirmed', reason: 'The trace collection helper did not exit after checking the folders.' };
+  }
+  if (ended === 'not-started') {
+    return { status: 'failed', cleanup: 'not-started', reason: 'The trace collection helper (Windows PowerShell) could not be started.' };
+  }
+  return result;
+}
+
 interface Transaction {
   inbox: string;
   run: string;
@@ -639,12 +713,17 @@ function requireSamePlan(plan: readonly TraceInboxMember[], entries: readonly Li
   }
 }
 
+/** The helper's first operation, which opens both folder chains and lists both folders; it creates nothing. */
+function openMessage(inbox: string, run: string, generation: string): Json {
+  return {
+    op: 'open', inbox, run, destination: TRACE_COLLECTION_DESTINATION, receipt: TRACE_COLLECTION_RECEIPT,
+    staging: stagingName(generation), receiptTemp: receiptTempName(generation), candidates: [...TRACE_INBOX_CANDIDATE_SUFFIXES],
+  };
+}
+
 async function transact(session: HelperSession, tx: Transaction): Promise<TraceCollectionResult> {
   await session.expect('hello');
-  session.send({
-    op: 'open', inbox: tx.inbox, run: tx.run, destination: TRACE_COLLECTION_DESTINATION, receipt: TRACE_COLLECTION_RECEIPT,
-    staging: stagingName(tx.generation), receiptTemp: receiptTempName(tx.generation), candidates: [...TRACE_INBOX_CANDIDATE_SUFFIXES],
-  });
+  session.send(openMessage(tx.inbox, tx.run, tx.generation));
   let state: Opened;
   try {
     state = opened(await session.expect('opened'));

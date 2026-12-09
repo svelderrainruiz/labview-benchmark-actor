@@ -55,6 +55,22 @@ import {
   traceInputsText,
   traceStatusText,
 } from './traceCheck';
+import { checkTracePaths, collectTraces, spawnTraceCollector } from './traceCollect';
+import {
+  ABANDON_TRACES,
+  readTraceAttachment,
+  removeEmptyRunFolder,
+  RETRY_COLLECTION,
+  TRACE_COLLECTION_GUIDE,
+  TRACE_INBOX_ARMED_DETAIL,
+  TRACE_INBOX_ARMED_MESSAGE,
+  TraceAttachments,
+  traceAttachmentPolicy,
+  traceInboxPath,
+  TRACES_SAVED,
+  traceStartProblem,
+  validateAbandonReason,
+} from './traceLifecycle';
 import { resolveLbabusExecutable } from './lbabusPath';
 import { reviewerStationForEnvironment } from './reviewerStation';
 import {
@@ -1136,6 +1152,8 @@ interface ActiveCapture {
   status: vscode.StatusBarItem;
   startedAt: string;
   utcOffsetMinutes?: number;
+  /** LBA-REQ-141 (ADR-0104): the run holds the trace inbox reservation, so Stop leaves its traces pending. */
+  traceInbox?: boolean;
 }
 let activeCapture: ActiveCapture | undefined;
 
@@ -1392,12 +1410,39 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
   }
   captureStarting = true;
   captureStopRequested = false;
+  traceRecheckRequested = false;
   // LBA-REQ-129: the last capture's trace guide stops watching its NITraces folder once another capture starts.
   traceGuide?.dispose();
   try {
     await startCaptureLaunch(context, output, workload);
   } finally {
     captureStarting = false;
+    // LBA-REQ-141: a start that did not hand over the capture releases the trace inbox it armed.
+    const armed = traceArmedRunId;
+    traceArmedRunId = undefined;
+    const startDir = captureStartDir;
+    captureStartDir = undefined;
+    // Read again: the start's awaits may have handed the capture over.
+    const started = activeCapture as ActiveCapture | undefined;
+    let released = true;
+    if (armed && started?.runId !== armed) {
+      try {
+        const store = traceStore(context, output);
+        store.disarm(armed);
+        const holder = store.holder();
+        released = holder === 'free' || (holder !== 'unreadable' && holder.runId !== armed);
+      } catch (error) {
+        released = false;
+        output.appendLine(`[Traces] run ${armed}: the trace inbox was not released. ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    // A reservation that still names the run keeps its folder, so its record has somewhere to go.
+    if (startDir && started?.dir !== startDir && released) removeEmptyRunFolder(startDir, output);
+  }
+  if (traceRecheckRequested) {
+    traceRecheckRequested = false;
+    await captureLaunchCommand(context, output, workload);
+    return;
   }
   const stopNow = captureStopRequested;
   captureStopRequested = false;
@@ -1521,12 +1566,18 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
   const runId = newCaptureRunId();
   const dir = path.join(capturesDir, `run-${runId}`);
   const framePattern = path.join(dir, 'frame-%05d.png');
+  // LBA-REQ-141 (ADR-0104): the run folder exists before the inbox is armed, so every reservation names a folder its
+  // capture made; a start that does not hand the capture over removes it again while it is empty.
   try {
     mkdirSync(dir, { recursive: true });
   } catch (err) {
     reportUiError(output, 'Capture LabVIEW Launch', err);
     return;
   }
+  captureStartDir = dir;
+  // LBA-REQ-141 (ADR-0104): with the capture account's NITraces inbox present, the run reserves it before the NI
+  // writers start; without it, traces stay the optional manual save of ADR-0100.
+  if (process.platform === 'win32' && !await armTraceInbox(context, output, runId, dir)) return;
   let ffmpegArgs: string[] = [];
   let passthrough: string[] = [];
   // LBA-REQ-117: an ffmpeg that lists each frame's grab time as the frame passes times the frames by it.
@@ -1777,7 +1828,8 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
       gpuSampler,
       status,
       startedAt,
-      utcOffsetMinutes
+      utcOffsetMinutes,
+      traceInbox: traceArmedRunId === runId,
     };
     activeCapture = captureOwner;
   } catch (err) {
@@ -1841,25 +1893,38 @@ async function stopCaptureCommand(context: vscode.ExtensionContext, output: vsco
 }
 
 async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.OutputChannel, cap: ActiveCapture): Promise<void> {
+  // Stop first ends the measurement at its boundary, so the wait for the trace inbox lock below never lengthens it.
   const stopUtcOffsetMinutes = captureOffsetAtBoundary(process.platform, new Date());
   // LBA-REQ-116: from here the recorder ends because Stop asked. One that exited before was reported then, and Stop
   // keeps the frames it sent instead of failing for that exit.
   const exitedBeforeStop = cap.frameSource.watch.state === 'stopped';
   cap.frameSource.watch.stop();
   // LBA-REQ-128: TDMS may still stop while it finishes; the stop or failed beacon holds that, and no capturing beacon
-  // is written after it.
+  // is written after it. Ending the beacons writes nothing.
   cap.frameSource.end();
-  writeCaptureSessionState(cap, 'finalizing', undefined, output);
-  cap.status.dispose();
   try {
     cap.sampler.kill();
   } catch {
     /* ignore */
   }
+  // The GPU sampler is asked to stop now and awaited below, with nothing awaited before it.
+  const gpuStopped = cap.gpuSampler.stop();
+  // The recorder is asked to finish now: its frames are assembled only after it has closed (below).
+  try {
+    if (cap.recorderKind === 'gnome-video') cap.recorder.kill('SIGINT');
+    else cap.recorder.stdin?.write('q\n');
+  } catch {
+    /* stopRecorder kills it */
+  }
+  // LBA-REQ-141: the traces are pending before anything advertises the stopped run; Stop does not wait for them. A
+  // host that ends before this leaves its run armed, and the next resume takes it over as pending.
+  if (cap.traceInbox) markTracesPending(context, output, cap.runId);
+  writeCaptureSessionState(cap, 'finalizing', undefined, output);
+  cap.status.dispose();
   // A GPU series that cannot be finished is a warning: the recorder, ring and TDMS worker are still stopped below, as
   // Stop has already let go of the capture.
   try {
-    const gpuHeader = await cap.gpuSampler.stop();
+    const gpuHeader = await gpuStopped;
     output.appendLine(`GPU series: ${JSON.stringify({ available: gpuHeader.available, reason: gpuHeader.reason, gpus: gpuHeader.gpus, sampleCount: gpuHeader.sampleCount, queryFallback: gpuHeader.queryFallback })}`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1868,12 +1933,6 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
   }
   // Finalize the active recorder before assembling its frames: the ring is finished only after the recorder has
   // closed, so every frame it wrote to its stdout is in the ring (LBA-REQ-109).
-  try {
-    if (cap.recorderKind === 'gnome-video') cap.recorder.kill('SIGINT');
-    else cap.recorder.stdin?.write('q\n');
-  } catch {
-    /* stopRecorder kills it */
-  }
   let recorderStopFailure: unknown;
   try {
     const outcome = await stopRecorder(cap.recorder, cap.recorderClosed);
@@ -1955,12 +2014,14 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
     const achieved = achievedFramesPerSecond(record.frames.map((frame) => Number(frame.tMs)));
     const rate = `${achieved === null ? 'rate unknown' : `${achieved.toFixed(2)} fps achieved`}${cap.maxFps === undefined ? '' : ` (maximum ${cap.maxFps} fps)`}`;
     output.appendLine(`capture stopped: ${record.frameCount} frames, ${rate} -> correlator @ frame ${peakIndex + 1} (peak write; beacon written)`);
-    startTraceGuide(context, output, cap.dir, cap.runId);
+    if (cap.traceInbox) void presentPendingTraces(context, output, cap.runId);
+    else startTraceGuide(context, output, cap.dir, cap.runId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     writeCaptureSessionState(cap, 'failed', stoppedAt, output);
     await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message, frameSource: cap.frameSource.watch.status(), tdms: cap.frameSource.tdmsStatus() }), output);
     reportUiError(output, 'Assemble LabVIEW capture', err);
+    if (cap.traceInbox) void presentPendingTraces(context, output, cap.runId);
   }
 }
 
@@ -2618,6 +2679,17 @@ async function runThroughputLadderCommand(context: vscode.ExtensionContext, outp
 // LBA-REQ-129: the trace guide of the last stopped capture, and the status bar item of the last trace check.
 let traceGuide: { dispose(): void } | undefined;
 let traceStatus: vscode.StatusBarItem | undefined;
+// LBA-REQ-141 (ADR-0104): this extension host's trace inbox store, the run a starting capture armed, the active post-Stop
+// collection guide (waiting on its choices, collecting, or asking the abandon reason), the newest guide's status bar
+// item, and a Recheck asked for after a refused arm.
+let traceAttachments: TraceAttachments | undefined;
+let traceArmedRunId: string | undefined;
+// LBA-REQ-141 (ADR-0104): the run folder a starting capture made before arming; removed while empty if not handed over.
+let captureStartDir: string | undefined;
+type PendingTraceRun = { runId: string; runFolder: string; remedy?: string; lost?: boolean };
+let tracePending: { run: PendingTraceRun; phase: 'choices' | 'collecting' | 'reason' | 'dismissed'; dispose(): void; retire(): void } | undefined;
+let tracePendingStatus: vscode.StatusBarItem | undefined;
+let traceRecheckRequested = false;
 
 function drsPaths(context: vscode.ExtensionContext): DrsPaths {
   return { packageDirectory: path.join(context.extensionUri.fsPath, 'drs'), storageDirectory: context.globalStorageUri.fsPath };
@@ -2755,6 +2827,324 @@ function startTraceGuide(context: vscode.ExtensionContext, output: vscode.Output
   });
 }
 
+/** LBA-REQ-141: the trace inbox store; its reservation lives in global storage, shared by every window of this VS Code. */
+function traceStore(context: vscode.ExtensionContext, output: vscode.OutputChannel): TraceAttachments {
+  return traceAttachments ??= new TraceAttachments({
+    stateDir: path.join(context.globalStorageUri.fsPath, 'trace-inbox'),
+    collect: collectTraces,
+    spawn: spawnTraceCollector,
+    // The one normal check of the published run copy, never of the inbox; Open in DIAdem still rechecks at launch.
+    queueCheck: (runFolder, runId) => {
+      void checkRunTraces(context, output, runFolder, runId).then((outcome) => notifyTraceOutcome(outcome, runId));
+    },
+  });
+}
+
+/**
+ * LBA-REQ-141: at a Windows capture's Start, before anything is recorded. Without `%USERPROFILE%\NITraces` the capture
+ * starts as before (ADR-0100). With it, an unresolved earlier run blocks the start, and the inbox is reserved for this
+ * run only while it holds no earlier trace set; the operator then starts the NI writers and confirms. False: do not
+ * start (a refused arm, or the operator cancelled); the caller releases what was armed.
+ */
+async function armTraceInbox(context: vscode.ExtensionContext, output: vscode.OutputChannel, runId: string, dir: string): Promise<boolean> {
+  const store = traceStore(context, output);
+  const inbox = traceInboxPath(process.platform, process.env);
+  try {
+    const unresolved = store.resume();
+    if (unresolved) {
+      output.appendLine(`[Traces] capture not started: the traces of run ${unresolved.runId} are pending`);
+      void vscode.window.showWarningMessage(`The traces of run ${unresolved.runId} are pending. Select Traces saved or Abandon traces for it before another capture.`);
+      showPendingTraces(context, output, { runId: unresolved.runId, runFolder: unresolved.runFolder, remedy: unresolved.remedy });
+      return false;
+    }
+    const held = store.reservation();
+    if (held && store.isMine(held) && held.state === 'armed' && activeCapture?.runId !== held.runId) store.disarm(held.runId);
+    else if (held) {
+      const message = store.reservedMessage(held);
+      output.appendLine(`[Traces] capture not started: ${message}`);
+      void vscode.window.showWarningMessage(message);
+      return false;
+    }
+  } catch (error) {
+    reportUiError(output, 'Capture (trace inbox)', error);
+    return false;
+  }
+  if (!inbox || !existsSync(inbox)) return true;
+  // The collection helper checks both folders as a collection would (drive, volume format, reparse points), so a run is
+  // never armed for traces that no Retry could collect. A trace-enabled Start only; it takes about a second.
+  const problem = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: 'Checking the capture folder for trace collection…' },
+    () => traceStartProblem(dir, inbox, checkTracePaths),
+  );
+  if (problem) {
+    output.appendLine(`[Traces] capture not started: ${problem}`);
+    void vscode.window.showWarningMessage(problem);
+    return false;
+  }
+  const armed = store.arm({ runId, runFolder: dir, inbox });
+  if (armed.status !== 'armed') {
+    output.appendLine(`[Traces] capture not started: the trace inbox was not armed. ${armed.message}`);
+    if (armed.status === 'stale') {
+      const choice = await vscode.window.showWarningMessage(armed.message, { modal: true, detail: armed.detail }, 'Recheck');
+      traceRecheckRequested = choice === 'Recheck';
+    } else {
+      void vscode.window.showWarningMessage(armed.message);
+    }
+    return false;
+  }
+  traceArmedRunId = runId;
+  output.appendLine(`[Traces] run ${runId}: the trace inbox is armed; start NI I/O Trace logging and DETT, then start the capture`);
+  const start = 'Start capture';
+  const choice = await vscode.window.showInformationMessage(TRACE_INBOX_ARMED_MESSAGE, { modal: true, detail: TRACE_INBOX_ARMED_DETAIL }, start);
+  if (choice !== start) {
+    output.appendLine(`[Traces] run ${runId}: capture cancelled; the trace inbox is released`);
+    return false;
+  }
+  return true;
+}
+
+/** LBA-REQ-141: at Stop, before the stopped run is advertised. A failure is reported; it never holds Stop up. */
+function markTracesPending(context: vscode.ExtensionContext, output: vscode.OutputChannel, runId: string): void {
+  try {
+    if (traceStore(context, output).markPending(runId)) output.appendLine(`[Traces] run ${runId}: traces pending`);
+    else output.appendLine(`[Traces] run ${runId}: this window no longer holds the trace inbox reservation; its traces are not collected`);
+  } catch (error) {
+    output.appendLine(`[Traces] run ${runId}: pending was not fully recorded; its traces stay required. ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+const TRACE_LOST_REMEDY = 'this window does not hold its trace inbox reservation, so LBA does not collect into it. Abandon its traces with a reason.';
+
+/**
+ * LBA-REQ-141: shows the collection guide of this window's pending run (after Stop, a reload, or from the status bar):
+ * 'shown', 'none' (no pending run of this window, or not `runId`), or 'error' when the reservation could not be read.
+ */
+function openPendingTraces(
+  context: vscode.ExtensionContext, output: vscode.OutputChannel, runId?: string,
+): { status: 'shown' | 'none' } | { status: 'error'; message: string } {
+  let pending;
+  try {
+    pending = traceStore(context, output).resume();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    output.appendLine(`[Traces] the pending traces could not be read. ${message}`);
+    return { status: 'error', message };
+  }
+  if (!pending || (runId !== undefined && pending.runId !== runId)) return { status: 'none' };
+  showPendingTraces(context, output, { runId: pending.runId, runFolder: pending.runFolder, remedy: pending.remedy });
+  return { status: 'shown' };
+}
+
+/**
+ * LBA-REQ-141: `openPendingTraces`, with a read error shown with Retry (never as a lost run). When no pending run of this
+ * window is returned and `unresumed` names a run, that run is labelled lost (it can only be abandoned) only when that is
+ * verified: the reservation is gone or names another run. While the reservation names the run, the window holding it
+ * is named instead, and an unreadable reservation is a read error. A lost label is never inherited: it is verified now.
+ */
+async function presentPendingTraces(
+  context: vscode.ExtensionContext, output: vscode.OutputChannel, runId?: string, unresumed?: () => PendingTraceRun | undefined,
+): Promise<'shown' | 'none' | 'dismissed'> {
+  for (;;) {
+    const opened = openPendingTraces(context, output, runId);
+    if (opened.status === 'shown') return 'shown';
+    let problem = opened.status === 'error' ? opened.message : undefined;
+    const run = opened.status === 'none' ? unresumed?.() : undefined;
+    if (opened.status === 'none' && !run) return 'none';
+    if (run) {
+      const store = traceStore(context, output);
+      const held = store.holder();
+      if (held === 'free' || (held !== 'unreadable' && held.runId !== run.runId)) {
+        showPendingTraces(context, output, { runId: run.runId, runFolder: run.runFolder, lost: true, remedy: TRACE_LOST_REMEDY });
+        return 'shown';
+      }
+      if (held !== 'unreadable') {
+        // A live or unverified other window keeps the run, or this window is still capturing it: say so, offer nothing.
+        const message = store.isMine(held)
+          ? `Run ${run.runId} is still being captured in this window. Stop it, then select Traces saved or Abandon traces.`
+          : store.reservedMessage(held);
+        output.appendLine(`[Traces] ${message}`);
+        void vscode.window.showWarningMessage(message);
+        return 'shown';
+      }
+      problem = 'The trace inbox reservation exists but could not be read.';
+      output.appendLine(`[Traces] run ${run.runId}: ${problem}`);
+    }
+    const retry = 'Retry';
+    const subject = runId ?? run?.runId;
+    const choice = await vscode.window.showWarningMessage(
+      `The pending traces${subject ? ` of run ${subject}` : ''} could not be read. ${problem ?? ''}`.trimEnd(), retry);
+    if (choice !== retry) return 'dismissed';
+  }
+}
+
+/**
+ * LBA-REQ-141: the post-Stop guide. It names the operator's stop order; Traces saved (or Retry collection after a
+ * refusal) runs the collector once, a refusal keeps the run pending with its remedy, and Abandon traces asks for a
+ * reason. A run whose reservation is lost can only be abandoned. A dismissed guide (or one that closed on an error)
+ * keeps its run with its status bar item until the run is resolved or a newer guide replaces it, so a click reopens the
+ * run as verified then: a lost run with Abandon traces only, a run this window holds with its normal choices.
+ * While the run's collection runs or its abandon reason is asked, its guide is kept, never replaced by a second guide
+ * that would offer the run again. While the guide only waits on its choices (a hidden notification never answers), or
+ * is dismissed, a new request shows them again: the waiting guide is retired, so its late answer does nothing, and the
+ * new guide shows only what the request verified now (never an inherited lost label or remedy). A run already copied or
+ * abandoned (its record, or the abandonment LBA stores while its folder is away) is offered nothing: that outcome is
+ * shown and its guide retired. Each guide has its own status bar item, so a guide that ends never hides the item of a
+ * newer one.
+ */
+function showPendingTraces(context: vscode.ExtensionContext, output: vscode.OutputChannel, request: PendingTraceRun): void {
+  const active = tracePending?.run.runId === request.runId ? tracePending : undefined;
+  if (active && (active.phase === 'collecting' || active.phase === 'reason')) {
+    output.appendLine(`[Traces] run ${request.runId}: its collection guide is already open (${active.phase === 'collecting' ? 'its traces are being collected' : 'it asks why its traces are abandoned'})`);
+    return;
+  }
+  const record = traceStore(context, output).attachment(request.runId, request.runFolder);
+  if (record?.runId === request.runId && (record.state === 'copied' || record.state === 'abandoned')) {
+    active?.retire();
+    const message = record.state === 'copied'
+      ? `The traces of run ${request.runId} are already copied into its NITraces.`
+      : `The traces of run ${request.runId} are already abandoned (${record.reason ?? 'no reason recorded'}).`;
+    output.appendLine(`[Traces] ${message}`);
+    void vscode.window.showInformationMessage(message);
+    return;
+  }
+  const run: PendingTraceRun = { ...request };
+  if (active) output.appendLine(`[Traces] run ${run.runId}: showing its collection choices again`);
+  const { runId, runFolder } = run;
+  tracePending?.dispose();
+  tracePendingStatus?.dispose();
+  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1);
+  tracePendingStatus = status;
+  const idle = (): void => {
+    status.text = '$(warning) Traces pending';
+    status.tooltip = `Run ${runId}: traces pending. Select to collect or abandon them.`;
+  };
+  idle();
+  status.command = 'labviewBenchmarkActor.showPendingTraces';
+  status.show();
+  let open = true;
+  const guide: NonNullable<typeof tracePending> = {
+    run,
+    phase: 'choices',
+    dispose(): void {
+      open = false;
+      if (tracePending === guide) tracePending = undefined;
+    },
+    retire(): void {
+      guide.dispose();
+      if (tracePendingStatus === status) tracePendingStatus = undefined;
+      status.dispose();
+    },
+  };
+  tracePending = guide;
+  const resolved = (): void => guide.retire();
+  // A dismissed guide (or one an error closed) offers nothing more, so a late answer does nothing, but it keeps its run
+  // for its status bar item until the run is resolved or a newer guide replaces it.
+  const park = (): void => {
+    open = false;
+    guide.phase = 'dismissed';
+    idle();
+  };
+  output.appendLine(`[Traces] run ${runId}: ${TRACE_COLLECTION_GUIDE}`);
+  void (async () => {
+    while (open) {
+      guide.phase = 'choices';
+      const { remedy, lost } = run;
+      const choice = lost
+        ? await vscode.window.showWarningMessage(`Run ${runId}: ${remedy ?? 'its traces cannot be collected.'}`, ABANDON_TRACES)
+        : remedy
+          ? await vscode.window.showWarningMessage(`Run ${runId}: traces still pending. ${remedy}`, RETRY_COLLECTION, ABANDON_TRACES)
+          : await vscode.window.showInformationMessage(`Run ${runId} stopped. ${TRACE_COLLECTION_GUIDE}`, TRACES_SAVED, ABANDON_TRACES);
+      if (!open) return;
+      if (choice === TRACES_SAVED || choice === RETRY_COLLECTION) {
+        output.appendLine(`[Traces] run ${runId}: collecting the traces from the trace inbox`);
+        guide.phase = 'collecting';
+        status.text = '$(sync~spin) Collecting traces';
+        const outcome = await traceStore(context, output).collect(runId);
+        idle();
+        if (outcome.status === 'copied') {
+          const { files } = outcome.record;
+          output.appendLine(`[Traces] run ${runId}: copied ${files?.dett ?? 0} DETT export and ${files?.iotrace ?? 0} NI I/O Trace XML file(s) into the run's NITraces; checking that copy (a copy is not a trace pass)`);
+          if (outcome.leftovers?.length) output.appendLine(`[Traces] run ${runId}: left by an interrupted collection (check and remove): ${outcome.leftovers.join(', ')}`);
+          resolved();
+          return;
+        }
+        if (outcome.status === 'settled') {
+          const { state, reason } = outcome.record;
+          output.appendLine(state === 'copied'
+            ? `[Traces] run ${runId}: its traces were already copied into the run's NITraces; the trace inbox is released and that copy is checked`
+            : `[Traces] run ${runId}: its traces were already abandoned (${reason ?? 'no reason recorded'}); the trace inbox is released`);
+          resolved();
+          return;
+        }
+        if (outcome.status === 'pending') {
+          run.remedy = outcome.remedy;
+          output.appendLine(`[Traces] run ${runId}: still pending. ${outcome.remedy}`);
+        } else if (outcome.status === 'lost') {
+          run.lost = true;
+          run.remedy = outcome.message;
+          output.appendLine(`[Traces] run ${runId}: ${outcome.message}`);
+        }
+      } else if (choice === ABANDON_TRACES) {
+        guide.phase = 'reason';
+        const reason = await vscode.window.showInputBox({
+          prompt: `Why are the traces of run ${runId} abandoned? The run then has incomplete trace evidence.`,
+          validateInput: (value) => validateAbandonReason(value),
+        });
+        if (!open) return;
+        if (reason === undefined || validateAbandonReason(reason)) continue;
+        try {
+          traceStore(context, output).abandon(runId, runFolder, reason);
+        } catch (error) {
+          void vscode.window.showWarningMessage(error instanceof Error ? error.message : String(error));
+          continue;
+        }
+        output.appendLine(`[Traces] run ${runId}: traces abandoned (${reason.trim()}); the run has incomplete trace evidence and the trace inbox is free`);
+        if (readTraceAttachment(runFolder)?.state !== 'abandoned') {
+          output.appendLine(`[Traces] run ${runId}: its run folder could not take the record, so LBA keeps the abandonment and writes it there once the folder is back on this machine`);
+        }
+        resolved();
+        return;
+      } else {
+        park();
+        return;
+      }
+    }
+  })().catch((error: unknown) => {
+    park();
+    output.appendLine(`[Traces] run ${runId}: the collection guide closed. ${error instanceof Error ? error.message : String(error)}`);
+  });
+}
+
+/**
+ * LBA-REQ-141: no trace check or review launch while a run's traces are pending; an abandoned run opens only after the
+ * operator confirms its incomplete trace evidence. Runs that never used the inbox pass unchanged (ADR-0100).
+ */
+async function traceAttachmentAllows(
+  context: vscode.ExtensionContext, output: vscode.OutputChannel, capture: { dir: string; runId: string }, action: 'check' | 'launch',
+): Promise<boolean> {
+  // The reservation exists only on Windows; while it names the run, a missing record still counts as pending.
+  const record = process.platform === 'win32'
+    ? traceStore(context, output).attachment(capture.runId, capture.dir)
+    : readTraceAttachment(capture.dir);
+  const policy = traceAttachmentPolicy(record);
+  if (action === 'check' ? policy.check : policy.launch === 'open') return true;
+  if (policy.launch === 'confirm') {
+    const choice = await vscode.window.showWarningMessage(
+      `The traces of run ${capture.runId} were abandoned, so its trace evidence is incomplete. Open the capture in DIAdem anyway?`,
+      { modal: true, detail: record?.reason ? `Reason: ${record.reason}` : undefined }, 'Open anyway');
+    if (choice !== 'Open anyway') output.appendLine(`[DIAdem] not started: the abandoned traces of run ${capture.runId} were not accepted`);
+    return choice === 'Open anyway';
+  }
+  const message = `The traces of run ${capture.runId} are pending. Select Traces saved or Abandon traces first; ${action === 'check' ? 'LBA checks them once they are copied' : 'DIAdem opens the capture after that'}.`;
+  output.appendLine(`[Traces] ${message}`);
+  const show = 'Show pending traces';
+  const choice = await vscode.window.showWarningMessage(message, show);
+  if (choice === show) {
+    await presentPendingTraces(context, output, capture.runId, () => ({ runId: capture.runId, runFolder: capture.dir }));
+  }
+  return false;
+}
+
 /** The capture a DIAdem or trace command acts on: an explicit run ID or "latest", the only capture, or the picked one. */
 async function pickCapture(root: string, runId: unknown, placeHolder: string): Promise<{ dir: string; runId: string } | undefined> {
   const captures = listCaptureDirs(root);
@@ -2875,6 +3265,7 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
       if (kind === 'capture') {
         const capture = await pickCapture(root, runId, 'Capture to open in DIAdem Reviewer Station');
         if (!capture) return;
+        if (!await traceAttachmentAllows(context, output, capture, 'launch')) return;
         const traces = traceLaunchGate(context, output, capture);
         if (!await traces.settle()) return;
         const opened = await runDrs(paths, { ...options, kind, runFolder: capture.dir, beforeLaunch: traces.settle });
@@ -2912,6 +3303,7 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     try {
       const capture = await pickCapture(root, runId, 'Capture whose traces to check');
       if (!capture) return;
+      if (!await traceAttachmentAllows(context, output, capture, 'check')) return;
       notifyTraceOutcome(await checkRunTraces(context, output, capture.dir, capture.runId), capture.runId);
     } catch (error) {
       const message = traceCheckFailure(error, { runFolder: root, others: [paths.packageDirectory, paths.storageDirectory] });
@@ -2924,8 +3316,30 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     vscode.commands.registerCommand('labviewBenchmarkActor.openCaptureInDIAdem', (runId?: unknown) => open('capture', runId)),
     vscode.commands.registerCommand('labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem', () => open('requirements')),
     vscode.commands.registerCommand('labviewBenchmarkActor.checkTracesForCapture', (runId?: unknown) => checkTraces(runId)),
-    { dispose: () => { traceGuide?.dispose(); traceStatus?.dispose(); traceStatus = undefined; } },
+    // LBA-REQ-141: internal (the pending-traces status bar item); not contributed to the Command Palette.
+    vscode.commands.registerCommand('labviewBenchmarkActor.showPendingTraces', async () => {
+      // A run this window no longer holds is not resumed, but its waiting or dismissed guide is shown again, as verified
+      // now.
+      const opened = await presentPendingTraces(context, output, undefined, () => tracePending?.run);
+      if (opened !== 'none') return;
+      tracePendingStatus?.dispose();
+      tracePendingStatus = undefined;
+      void vscode.window.showInformationMessage('No traces are pending in this window.');
+    }),
+    {
+      dispose: () => {
+        traceGuide?.dispose();
+        traceStatus?.dispose();
+        traceStatus = undefined;
+        tracePending?.dispose();
+        tracePendingStatus?.dispose();
+        tracePendingStatus = undefined;
+        traceAttachments = undefined;
+      },
+    },
   );
+  // LBA-REQ-141: a reload resumes a pending run (or one whose window has gone); Linux never reads a Windows profile.
+  if (process.platform === 'win32') void presentPendingTraces(context, output);
 }
 
 export function activate(context: vscode.ExtensionContext): void {

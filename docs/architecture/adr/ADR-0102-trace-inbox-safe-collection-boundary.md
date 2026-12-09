@@ -17,6 +17,8 @@ The full [proposal](../../proposals/3.1.0-ni-trace-inbox.md) remains the
 acceptance contract. #206/#207 have not supplied a runner. DRS #103 remains
 under review; the released DRS v0.2.0 pin cannot consume text-only DETT plus
 split XML. Copying is not checking, coverage proof or native acceptance.
+**Update:** LBA 3.1.0 bundles DRS v0.3.0 (#216, PR #231), which accepts
+text-only DETT plus split XML.
 
 ## Decision: partial slice, no unsafe filesystem adapter
 
@@ -100,7 +102,8 @@ points 1–3 with a Windows PowerShell 5.1 `Add-Type` helper (held
 handle-relative component walk refusing reparse points, read-share-only
 sources, held-handle enumeration, `ReplaceIfExists = FALSE` publication
 relative to the held run folder) and synthetic Windows race/fault tests. Point
-4 (durable reservation/ownership across windows and reloads) remains open.
+4 (durable reservation/ownership across windows and reloads) is supplied by
+[ADR-0104](ADR-0104-trace-collection-lifecycle.md).
 
 ## Station-root integration implemented
 
@@ -133,6 +136,13 @@ not the collector's still-missing safe-handle/race-proof transaction.
 
 ## Integration boundary still pending
 
+**Update:** [ADR-0104](ADR-0104-trace-collection-lifecycle.md) implements the
+reservation, `pending` at Stop, **Traces saved**, retry and abandon, the
+pending/abandoned gates and the one run-copy check (with its crash semantics)
+in the Windows capture lifecycle. LBA 3.1.0 bundles the compatible released
+DRS v0.3.0 (#216, PR #231). The #206/#207/#208 runner integration and the
+two-run VMware acceptance remain pending.
+
 - Reserve the capture-account inbox for the exact run/destination before
   writers; persist a generation-bound ownership record across windows and
   reloads. Require an empty candidate set under the reservation. Old traces
@@ -147,17 +157,19 @@ not the collector's still-missing safe-handle/race-proof transaction.
   Recover interrupted publication by verification, never assumption; delete
   only what the current attempt created (an earlier attempt's staging is
   kept and reported, never deleted; ADR-0103). Keep the durable run-local receipt outside NITraces.
-  **Implemented as an exported API only** by
+  **Implemented as an exported API** by
   [ADR-0103](ADR-0103-trace-collection-transaction.md) (`src/traceCollect.ts`);
-  nothing calls it yet. The other items in this section remain pending.
+  [ADR-0104](ADR-0104-trace-collection-lifecycle.md) calls it from the Windows
+  capture lifecycle.
 - Do not invoke `startTraceGuide`'s empty-directory creation or its watcher
   for required inbox mode. Pending/abandoned attachments cannot launch
   review or seal trace-complete reports. Publication schedules one normal
   run-copy check via a durable deduplicated handoff; `copied` is not a DRS pass.
   Define crash recovery of that handoff, rather than claiming exactly-once
   execution across a crash without a transactional/idempotent consumer.
-- Release a compatible immutable DRS artifact before updating the LBA pin;
-  then integrate #206/#207/#208 and perform the two-run VMware acceptance.
+- Release a compatible immutable DRS artifact before updating the LBA pin
+  (done: LBA 3.1.0 pins DRS v0.3.0, #216, PR #231); then integrate
+  #206/#207/#208 and perform the two-run VMware acceptance.
 
 ## Verification
 

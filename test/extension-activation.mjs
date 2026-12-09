@@ -12,6 +12,7 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFil
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, posix, relative as relativePath, resolve as resolvePath, sep, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
+import { silentHelper, unstartableHelper, volumeHelper, VOLUME_REFUSAL } from './helpers/trace-helper-fake.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -22,6 +23,9 @@ const require = createRequire(import.meta.url);
 const gsRoot = join(tmpdir(), 'lba-test-globalstorage-nonexistent-xyz');
 const brokenExtRoot = join(tmpdir(), 'lba-nonexistent-ext-xyz');
 const brokenGsRoot = join(tmpdir(), 'lba-nonexistent-gs2-xyz');
+// LBA-REQ-141: a Windows host's own %USERPROFILE%\NITraces would switch the capture tests to the trace inbox, so they
+// run under a synthetic profile without one (the T-141 test below creates its own).
+if (process.platform === 'win32') process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'lba-test-profile-'));
 
 const compiled = join(here, '..', 'out', 'extension.js');
 if (!existsSync(compiled)) {
@@ -367,6 +371,14 @@ let drsPrepare;
 // LBA-REQ-129: the fake station trace check. By default the fake station cannot check traces, as DRS v0.1.0 could not.
 let drsTraceCheck = async () => ({ status: 'unsupported' });
 const drsTraceChecks = [];
+// LBA-REQ-141: the fake trace collector (the real one runs a Windows PowerShell helper on the trace inbox).
+let traceCollector = async () => ({ status: 'io-error', message: 'no trace collection expected' });
+const traceCollections = [];
+// LBA-REQ-141 (round 15): Start's helper check of the capture folder and the inbox. No trace-enabled Start runs before
+// the T-141 block, which runs the real protocol client against a scripted helper.
+let tracePathCheck = async () => { throw new Error('no trace path check expected'); };
+const tracePathChecks = [];
+let realTraceCollect;
 const originalLoad = Module._load;
 Module._load = function patchedLoad(request, parent, isMain) {
   if (request === 'vscode') {
@@ -377,6 +389,20 @@ Module._load = function patchedLoad(request, parent, isMain) {
   }
   if (request === 'node:worker_threads') {
     return workerThreadsMock;
+  }
+  if (request === './traceCollect' && parent?.filename === compiled) {
+    realTraceCollect = originalLoad.call(this, request, parent, isMain);
+    return {
+      ...realTraceCollect,
+      collectTraces: async (collection) => {
+        traceCollections.push(collection);
+        return traceCollector(collection);
+      },
+      checkTracePaths: async (request) => {
+        tracePathChecks.push(request);
+        return tracePathCheck(request);
+      },
+    };
   }
   if (request === './drsRuntime' && parent?.filename === compiled) {
     return {
@@ -411,6 +437,7 @@ try {
   assert(typeof ext.deactivate === 'function', 'the extension exports deactivate()');
   // LBA-REQ-129: the fake station's trace check result, written as drs-trace-check@1 and read by LBA's own parser.
   const { parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_MESSAGE, TRACE_GUIDE_STEPS, NI_TRACE_SAVE_URL } = require(join(dirname(compiled), 'traceCheck.js'));
+  const { TRACE_INBOX_ARMED_MESSAGE, TRACE_INBOX_ARMED_DETAIL, TRACE_COLLECTION_GUIDE } = require(join(dirname(compiled), 'traceLifecycle.js'));
   const allTraces = { dettDet: true, dettTxt: true, ioTraceCapture: true, ioTraceExport: true };
   const stationCheck = (verdict, findings, inputs = allTraces) => ({
     status: 'checked',
@@ -1608,6 +1635,390 @@ try {
           rmSync(`${realStorage}-alias`, { force: true });
           rmSync(realStorage, { recursive: true, force: true });
         }
+      }
+      // T-141 (LBA-REQ-141): with %USERPROFILE%\NITraces present, Start reserves the inbox and asks for the NI writers
+      // before it records; Stop records pending and shows the stop-order guide instead of the save guide; Traces saved
+      // runs the collector once and queues one check of the run copy. A busy writer keeps the run pending, which blocks
+      // its trace check, until its traces are abandoned with a reason. The inbox needs a drive path: Windows hosts only.
+      if (sep === '\\') {
+        const profile = realpathSync(mkdtempSync(join(tmpdir(), 'lba-trace-profile-')));
+        const storage = realpathSync(mkdtempSync(join(tmpdir(), 'lba-trace-runs-')));
+        const inbox = join(profile, 'NITraces');
+        mkdirSync(inbox);
+        const reservation = join(gsRoot, 'trace-inbox', 'reservation.json');
+        const attachment = (dir) => JSON.parse(readFileSync(join(dir, 'trace-attachment.json'), 'utf8'));
+        const stopCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.stopCapture');
+        const checkTracesCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.checkTracesForCapture').handler;
+        const showPendingCommand = registered.find((command) => command.id === 'labviewBenchmarkActor.showPendingTraces').handler;
+        const savedProfile = process.env.USERPROFILE;
+        const savedRoot = configStore.captureStorageRoot;
+        const savedInfo = mockVscode.window.showInformationMessage;
+        const savedWarn = mockVscode.window.showWarningMessage;
+        const savedInput = mockVscode.window.showInputBox;
+        const shown = [];
+        let pendingAnswer;
+        mockVscode.window.showInformationMessage = (message, ...rest) => {
+          infoMessages.push(message);
+          shown.push({ message, rest });
+          if (message === TRACE_INBOX_ARMED_MESSAGE) return Promise.resolve('Start capture');
+          return Promise.resolve(message.includes(TRACE_COLLECTION_GUIDE) ? 'Traces saved' : undefined);
+        };
+        mockVscode.window.showWarningMessage = (message, ...rest) => {
+          warnMessages.push(message);
+          shown.push({ message, rest });
+          return /traces still pending/.test(message) ? new Promise((resolve) => { pendingAnswer = resolve; }) : Promise.resolve(undefined);
+        };
+        const reason = 'NI I/O Trace stopped responding';
+        mockVscode.window.showInputBox = async (options) => (options.validateInput('') && !options.validateInput(reason) ? reason : undefined);
+        const capture = async () => {
+          const root = join(storage, 'captures');
+          const previous = new Set(existsSync(root) ? readdirSync(root) : []);
+          await desktopCommand.handler();
+          const name = readdirSync(root).find((entry) => !previous.has(entry));
+          writeFileSync(join(root, name, 'frame-00001.png'), image);
+          writeFileSync(join(root, name, 'resources.jsonl'), `${JSON.stringify({ ms: Date.now(), cpuPct: 1, ramMb: 1, diskPct: 0, disks: [] })}\n`);
+          return { name, dir: join(root, name) };
+        };
+        try {
+          process.env.USERPROFILE = profile;
+          configStore.captureStorageRoot = storage;
+          drsTraceCheck = async () => stationCheck('pass', []);
+          traceCollector = async () => ({ status: 'collected', receipt: { members: [{ kind: 'dett' }, { kind: 'iotrace' }, { kind: 'iotrace' }] } });
+          // Round 15: no Start before this block had an inbox, and none asked the collection helper to check its folders.
+          // From here on, Start's check runs the real protocol client against a helper on an NTFS volume.
+          assert(tracePathChecks.length === 0, 'a Start without %USERPROFILE%\\NITraces never runs the collection helper\'s path check');
+          const ntfs = (request) => realTraceCollect.checkTracePaths({ ...request, spawn: volumeHelper('NTFS').spawn });
+          tracePathCheck = ntfs;
+          // Round 10: Start creates the run folder before it arms the inbox (on first use `captures` does not exist yet),
+          // and a Start the operator cancels at its prompt disarms and removes that folder while it is still empty.
+          {
+            const answer = mockVscode.window.showInformationMessage;
+            let folderAtPrompt;
+            mockVscode.window.showInformationMessage = (message, ...rest) => {
+              if (message !== TRACE_INBOX_ARMED_MESSAGE) return answer(message, ...rest);
+              const held = JSON.parse(readFileSync(reservation, 'utf8'));
+              folderAtPrompt = held.state === 'armed' && existsSync(held.runFolder) && readdirSync(held.runFolder).length === 0 ? held.runFolder : null;
+              return Promise.resolve(undefined);
+            };
+            const captures = join(storage, 'captures');
+            assert(!existsSync(captures), 'a fresh capture root has no captures folder before its first Start');
+            try {
+              await desktopCommand.handler();
+            } finally {
+              mockVscode.window.showInformationMessage = answer;
+            }
+            assert(typeof folderAtPrompt === 'string', 'the run folder exists (empty) when Start arms the inbox and asks for the NI writers');
+            assert(!existsSync(reservation) && !existsSync(folderAtPrompt) && readdirSync(captures).length === 0,
+              'a cancelled Start disarms the inbox and removes its empty run folder, so it never becomes the latest run');
+          }
+          // Round 14: a capture storage root reached through a junction (`mklink /J`) is refused before the inbox is armed,
+          // as the collector would refuse every collection of the run, and the run folder Start made is removed.
+          {
+            const alias = `${storage}-junction`;
+            symlinkSync(storage, alias, 'junction');
+            const warningsBefore = warnMessages.length;
+            const spawnsBefore = spawnCalls.length;
+            configStore.captureStorageRoot = alias;
+            try {
+              await desktopCommand.handler();
+            } finally {
+              configStore.captureStorageRoot = storage;
+              rmSync(alias, { force: true });
+            }
+            assert(warnMessages.slice(warningsBefore).some((message) => message.startsWith(`Trace collection cannot use ${alias}: it is a junction or symbolic link.`)
+              && message.includes('no junction, symbolic link, SUBST drive or mapped network drive'))
+              && !existsSync(reservation) && readdirSync(join(storage, 'captures')).length === 0 && spawnCalls.length === spawnsBefore,
+            'Start refuses a capture storage root reached through a junction before it arms the inbox, and removes its run folder');
+          }
+          // Round 15: Start asks the collection helper itself to open both folders, so a capture volume every Retry would
+          // refuse (exFAT or FAT, as many new USB drives are formatted) never starts armed; a helper that cannot answer, or
+          // answers too late, refuses Start too. Each is refused before the NI writers are asked for, and the run folder goes.
+          {
+            const unchecked = 'Trace collection could not check this capture folder and %USERPROFILE%\\NITraces, so the capture did not start. ';
+            const cases = [
+              ['exFAT', volumeHelper('exFAT'), {}, `Trace collection cannot use this capture folder or %USERPROFILE%\\NITraces. ${VOLUME_REFUSAL} `],
+              ['FAT32', volumeHelper('FAT32'), {}, `Trace collection cannot use this capture folder or %USERPROFILE%\\NITraces. ${VOLUME_REFUSAL} `],
+              ['a helper that cannot start', unstartableHelper(), {}, `${unchecked}The trace collection helper (Windows PowerShell) could not be started.`],
+              ['a helper that never answers', silentHelper(), { timeoutMs: 50, exitGraceMs: 50 }, `${unchecked}The trace collection helper timed out.`],
+            ];
+            for (const [label, helper, limits, expected] of cases) {
+              const warningsBefore = warnMessages.length;
+              const spawnsBefore = spawnCalls.length;
+              const checksBefore = tracePathChecks.length;
+              const shownBefore = shown.length;
+              tracePathCheck = (request) => realTraceCollect.checkTracePaths({ ...request, spawn: helper.spawn, ...limits });
+              try {
+                await desktopCommand.handler();
+              } finally {
+                tracePathCheck = ntfs;
+              }
+              const checked = tracePathChecks.slice(checksBefore);
+              const warning = warnMessages.slice(warningsBefore).find((message) => message.startsWith(expected));
+              assert(warning && (label.startsWith('a helper') || /on an NTFS or ReFS volume \(not exFAT or FAT/.test(warning))
+                && checked.length === 1 && checked[0].inbox === inbox && dirname(checked[0].runFolder) === join(storage, 'captures')
+                && helper.calls.length === 1 && !existsSync(reservation) && readdirSync(join(storage, 'captures')).length === 0
+                && spawnCalls.length === spawnsBefore && !shown.slice(shownBefore).some((call) => call.message === TRACE_INBOX_ARMED_MESSAGE),
+              `Start refuses ${label} before it arms the inbox or asks for the NI writers, and removes its run folder`);
+            }
+          }
+          const checksBefore = drsTraceChecks.length;
+          const spawnsAtFirst = spawnCalls.length;
+          const itemsAtFirst = statusBarItems.length;
+          const first = await capture();
+          assert(JSON.stringify(tracePathChecks.at(-1)) === JSON.stringify({ inbox, runFolder: first.dir }),
+            'Start asks the collection helper to check the inbox and the new run folder before it arms the inbox');
+          const armed = shown.find((call) => call.message === TRACE_INBOX_ARMED_MESSAGE);
+          assert(armed?.rest[0]?.modal && armed.rest[0].detail === TRACE_INBOX_ARMED_DETAIL && armed.rest[1] === 'Start capture'
+            && JSON.parse(readFileSync(reservation, 'utf8')).state === 'armed', 'Start reserves the trace inbox and asks for the NI writers before it records');
+          // Round 13: Stop ends the measurement (the resource sampler, then the recorder) while the reservation is still
+          // armed, so a wait for its lock never lengthens the measurement, and the run is pending before the capture's
+          // status bar item goes.
+          const stopOrder = [];
+          {
+            const started = spawnCalls.slice(spawnsAtFirst);
+            const seams = [
+              ['sampler', started.find((call) => call.file === 'powershell')?.proc, 'kill'],
+              ['recorder', started.find((call) => call.args?.includes('gdigrab'))?.proc.stdin, 'write'],
+              ['status', statusBarItems.slice(itemsAtFirst).find((item) => item.text === '$(debug-stop) Stop Desktop Capture'), 'dispose'],
+            ];
+            for (const [name, target, method] of seams) {
+              const call = target[method];
+              target[method] = function (...args) {
+                stopOrder.push(`${name}:${JSON.parse(readFileSync(reservation, 'utf8')).state}`);
+                return call.apply(this, args);
+              };
+            }
+          }
+          await stopCommand.handler();
+          assert(stopOrder.join() === 'sampler:armed,recorder:armed,status:pending',
+            `Stop ends the measurement before it records the traces pending, and records them before its status goes (got ${stopOrder.join()})`);
+          for (let i = 0; i < 200 && drsTraceChecks.length === checksBefore; i += 1) await pause(10);
+          const guide = shown.find((call) => call.message.includes(TRACE_COLLECTION_GUIDE));
+          assert(guide?.rest.join('|') === 'Traces saved|Abandon traces'
+            && guide.message.includes('LBA Stop (already done), then stop NI I/O Trace logging, then stop DETT and finish its File » Export, then select Traces saved'),
+          'Stop shows the stop-order guide with Traces saved');
+          assert(!shown.some((call) => call.message === TRACE_GUIDE_MESSAGE) && !existsSync(join(first.dir, 'NITraces')),
+            'an inbox run gets no save guide, and LBA creates no NITraces folder in it');
+          assert(traceCollections.length === 1 && traceCollections[0].inbox === inbox && traceCollections[0].runFolder === first.dir,
+            'Traces saved collects the inbox into the run once');
+          assert(drsTraceChecks.length === checksBefore + 1 && drsTraceChecks.at(-1).request.runFolder === first.dir, 'one trace check is queued, on the run copy');
+          const copied = attachment(first.dir);
+          assert(copied.state === 'copied' && copied.files.dett === 1 && copied.files.iotrace === 2 && !existsSync(reservation),
+            'a collected run records copied and frees the inbox');
+          traceCollector = async () => ({ status: 'busy', message: 'NI I/O Trace is still writing. Stop NI I/O Trace logging, then retry collection.' });
+          const second = await capture();
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && !pendingAnswer; i += 1) await pause(10);
+          const retry = shown.find((call) => /traces still pending/.test(call.message));
+          assert(pendingAnswer && traceCollections.length === 2 && attachment(second.dir).state === 'pending' && retry.rest.join('|') === 'Retry collection|Abandon traces'
+            && JSON.parse(readFileSync(reservation, 'utf8')).state === 'pending', 'a busy writer keeps the run pending with Retry collection');
+          const checksPending = drsTraceChecks.length;
+          await checkTracesCommand(second.name.replace(/^run-/, ''));
+          assert(drsTraceChecks.length === checksPending && /are pending/.test(warnMessages.at(-1)), 'no trace check runs while the traces are pending');
+          pendingAnswer('Abandon traces');
+          for (let i = 0; i < 200 && existsSync(reservation); i += 1) await pause(10);
+          const abandoned = attachment(second.dir);
+          assert(abandoned.state === 'abandoned' && abandoned.reason === reason && !existsSync(reservation) && traceCollections.length === 2,
+            'Abandon traces records the reason and frees the inbox without collecting');
+          // #227: a click on the status item while the run's collection runs keeps its guide (a second guide would offer
+          // Traces saved for a run being copied), and a guide that ends never hides the status item of a newer guide.
+          let finish;
+          let lostAnswer;
+          const guidePrompts = [];
+          traceCollector = () => new Promise((resolve) => { finish = resolve; });
+          mockVscode.window.showInformationMessage = (message, ...rest) => {
+            infoMessages.push(message);
+            shown.push({ message, rest });
+            if (message === TRACE_INBOX_ARMED_MESSAGE) return Promise.resolve('Start capture');
+            if (!message.includes(TRACE_COLLECTION_GUIDE)) return Promise.resolve(undefined);
+            guidePrompts.push(message);
+            // The first prompt is answered; any later one stays open, as an operator who has not answered yet.
+            return guidePrompts.length === 1 ? Promise.resolve('Traces saved') : new Promise(() => {});
+          };
+          mockVscode.window.showWarningMessage = (message, ...rest) => {
+            warnMessages.push(message);
+            shown.push({ message, rest });
+            if (/are pending\. Select Traces saved or Abandon traces first/.test(message)) return Promise.resolve('Show pending traces');
+            if (/does not hold its trace inbox reservation/.test(message)) return new Promise((resolve) => { lostAnswer = resolve; });
+            return Promise.resolve(undefined);
+          };
+          const third = await capture();
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && !finish; i += 1) await pause(10);
+          const collecting = statusBarItems.filter((item) => item.text === '$(sync~spin) Collecting traces' && !item.disposed);
+          await registered.find((command) => command.id === 'labviewBenchmarkActor.showPendingTraces').handler();
+          await pause(20);
+          assert(finish && collecting.length === 1 && collecting[0].text === '$(sync~spin) Collecting traces' && guidePrompts.length === 1,
+            'a click on the status item while the collection runs keeps its guide and offers nothing again');
+          const firstId = first.name.replace(/^run-/, '');
+          writeFileSync(join(first.dir, 'trace-attachment.json'), JSON.stringify({ ...attachment(first.dir), state: 'pending' }));
+          await checkTracesCommand(firstId);
+          for (let i = 0; i < 200 && !lostAnswer; i += 1) await pause(10);
+          const lostItem = statusBarItems.find((item) => !item.disposed && item.tooltip?.startsWith(`Run ${firstId}:`));
+          finish({ status: 'collected', receipt: { members: [{ kind: 'dett' }, { kind: 'iotrace' }] } });
+          for (let i = 0; i < 200 && existsSync(reservation); i += 1) await pause(10);
+          assert(attachment(third.dir).state === 'copied' && !existsSync(reservation) && traceCollections.length === 3 && guidePrompts.length === 1,
+            'the kept guide copies the run once');
+          assert(lostAnswer && lostItem?.visible && !lostItem.disposed,
+            'a guide that ends leaves the status bar item of a newer guide (a lost run\'s) alone');
+          // WORK 36: a click on the lost run's item while its guide waits on its choice (a hidden notification never
+          // answers) shows that choice again, and the waiting prompt's late answer does nothing.
+          const lostWaiting = lostAnswer;
+          lostAnswer = undefined;
+          await showPendingCommand();
+          for (let i = 0; i < 200 && !lostAnswer; i += 1) await pause(10);
+          const lostAgain = statusBarItems.filter((item) => !item.disposed && item.tooltip?.startsWith(`Run ${firstId}:`));
+          assert(lostAnswer && lostItem.disposed && lostAgain.length === 1 && lostAgain[0].visible,
+            'a click on a lost run\'s waiting guide shows its choice again, with one status bar item');
+          lostWaiting('Abandon traces');
+          await pause(20);
+          assert(attachment(first.dir).state === 'pending', 'the waiting prompt\'s late answer does nothing');
+          lostAnswer(undefined);
+          // Round 13: a dismissed lost run's guide keeps its run with its status bar item, so a click reopens Abandon
+          // traces (verified now), never "No traces are pending".
+          await pause(20);
+          lostAnswer = undefined;
+          const shownBeforeClick = shown.length;
+          const infosBeforeClick = infoMessages.length;
+          await showPendingCommand();
+          for (let i = 0; i < 200 && !lostAnswer; i += 1) await pause(10);
+          const reopened = shown.slice(shownBeforeClick).filter((call) => /does not hold its trace inbox reservation/.test(call.message));
+          const lostItems = statusBarItems.filter((item) => !item.disposed && item.tooltip?.startsWith(`Run ${firstId}:`));
+          assert(lostAnswer && reopened.length === 1 && reopened[0].rest.join('|') === 'Abandon traces' && lostItems.length === 1 && lostItems[0].visible
+            && !infoMessages.slice(infosBeforeClick).includes('No traces are pending in this window.'),
+          'a click on a dismissed lost run\'s status bar item offers Abandon traces again');
+          lostAnswer(undefined);
+          // WORK 36: while the guide only waits on its choices, a click on its status item shows them again and the
+          // waiting prompt's late answer does nothing; while it collects, or asks the abandon reason, a click shows no
+          // second guide.
+          const answers = [];
+          const remedies = [];
+          let reasonAnswer;
+          let finishFourth;
+          traceCollector = () => new Promise((resolve) => { finishFourth = resolve; });
+          mockVscode.window.showInformationMessage = (message, ...rest) => {
+            infoMessages.push(message);
+            shown.push({ message, rest });
+            if (message === TRACE_INBOX_ARMED_MESSAGE) return Promise.resolve('Start capture');
+            if (!message.includes(TRACE_COLLECTION_GUIDE)) return Promise.resolve(undefined);
+            return new Promise((resolve) => { answers.push(resolve); });
+          };
+          mockVscode.window.showWarningMessage = (message, ...rest) => {
+            warnMessages.push(message);
+            shown.push({ message, rest });
+            return /traces still pending/.test(message) ? new Promise((resolve) => { remedies.push(resolve); }) : Promise.resolve(undefined);
+          };
+          mockVscode.window.showInputBox = () => new Promise((resolve) => { reasonAnswer = resolve; });
+          const fourth = await capture();
+          const fourthId = fourth.name.replace(/^run-/, '');
+          const fourthItems = () => statusBarItems.filter((item) => !item.disposed && item.tooltip?.startsWith(`Run ${fourthId}:`));
+          const collectionsBefore = traceCollections.length;
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && answers.length === 0; i += 1) await pause(10);
+          const waitingItem = fourthItems()[0];
+          await showPendingCommand();
+          await pause(20);
+          assert(answers.length === 2 && waitingItem?.disposed && fourthItems().length === 1 && fourthItems()[0].visible,
+            'a click while the guide waits on its choices shows them again, with one status bar item');
+          answers[0]('Traces saved');
+          await pause(20);
+          assert(traceCollections.length === collectionsBefore && answers.length === 2 && attachment(fourth.dir).state === 'pending',
+            'the waiting prompt\'s late answer does nothing');
+          answers[1]('Traces saved');
+          for (let i = 0; i < 200 && !finishFourth; i += 1) await pause(10);
+          await showPendingCommand();
+          await pause(20);
+          assert(finishFourth && traceCollections.length === collectionsBefore + 1 && answers.length === 2 && fourthItems().length === 1
+            && fourthItems()[0].text === '$(sync~spin) Collecting traces', 'a click while the collection runs shows no second guide');
+          finishFourth({ status: 'busy', message: 'DETT is still exporting. Finish its File » Export, then retry collection.' });
+          for (let i = 0; i < 200 && remedies.length === 0; i += 1) await pause(10);
+          remedies[0]('Abandon traces');
+          for (let i = 0; i < 200 && !reasonAnswer; i += 1) await pause(10);
+          await showPendingCommand();
+          await pause(20);
+          assert(reasonAnswer && remedies.length === 1 && answers.length === 2 && fourthItems().length === 1,
+            'a click while the abandon reason is asked shows no second guide');
+          reasonAnswer(reason);
+          for (let i = 0; i < 200 && existsSync(reservation); i += 1) await pause(10);
+          assert(attachment(fourth.dir).state === 'abandoned' && attachment(fourth.dir).reason === reason && fourthItems().length === 0,
+            'the kept guide abandons the run, and its status bar item ends');
+          // WORK 37: a pending read that fails (another window holds the transition lock past the wait) is shown with
+          // Retry, never as a lost run; a later read shows the full choices (no lost label is inherited), and a run whose
+          // record is already copied when its choices would be shown again is offered nothing.
+          const fifthPrompts = [];
+          const readErrors = [];
+          mockVscode.window.showInformationMessage = (message, ...rest) => {
+            infoMessages.push(message);
+            shown.push({ message, rest });
+            if (message === TRACE_INBOX_ARMED_MESSAGE) return Promise.resolve('Start capture');
+            if (!message.includes(TRACE_COLLECTION_GUIDE)) return Promise.resolve(undefined);
+            fifthPrompts.push(rest.join('|'));
+            return new Promise(() => {});
+          };
+          mockVscode.window.showWarningMessage = (message, ...rest) => {
+            warnMessages.push(message);
+            shown.push({ message, rest });
+            if (/are pending\. Select Traces saved or Abandon traces first/.test(message)) return Promise.resolve('Show pending traces');
+            if (/could not be read/.test(message)) return new Promise((resolve) => { readErrors.push({ message, rest, resolve }); });
+            // A lost run's prompt, like any guide prompt, stays open until the operator answers it.
+            return /does not hold its trace inbox reservation/.test(message) ? new Promise(() => {}) : Promise.resolve(undefined);
+          };
+          const fifth = await capture();
+          const fifthId = fifth.name.replace(/^run-/, '');
+          const fifthItems = () => statusBarItems.filter((item) => !item.disposed && item.tooltip?.startsWith(`Run ${fifthId}:`));
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && fifthPrompts.length === 0; i += 1) await pause(10);
+          // A live process that is not this host holds the lock, so every read of the reservation waits it out and fails.
+          const lockFile = join(gsRoot, 'trace-inbox', 'reservation.lock');
+          const holdLock = () => writeFileSync(lockFile, JSON.stringify({ pid: process.ppid, token: 'another-window' }));
+          const warningsBefore = warnMessages.length;
+          holdLock();
+          const checking = checkTracesCommand(fifthId);
+          for (let i = 0; i < 400 && readErrors.length === 0; i += 1) await pause(10);
+          assert(readErrors.length === 1 && readErrors[0].rest.join('|') === 'Retry'
+            && readErrors[0].message.startsWith(`The pending traces of run ${fifthId} could not be read. Another VS Code window is updating`)
+            && !warnMessages.slice(warningsBefore).some((message) => /does not hold its trace inbox reservation/.test(message))
+            && fifthPrompts.length === 1 && fifthItems().length === 1,
+          'a pending read that fails is shown with Retry, never as a lost run');
+          readErrors[0].resolve(undefined);
+          await checking;
+          rmSync(lockFile, { force: true });
+          await showPendingCommand();
+          await pause(20);
+          assert(fifthPrompts.length === 2 && fifthPrompts[1] === 'Traces saved|Abandon traces' && fifthItems().length === 1,
+            'a later click whose read succeeds shows the full choices');
+          holdLock();
+          const clicking = showPendingCommand();
+          for (let i = 0; i < 400 && readErrors.length < 2; i += 1) await pause(10);
+          rmSync(lockFile, { force: true });
+          readErrors[1]?.resolve('Retry');
+          await clicking;
+          await pause(20);
+          assert(readErrors.length === 2 && fifthPrompts.length === 3 && fifthPrompts[2] === 'Traces saved|Abandon traces' && fifthItems().length === 1,
+            'Retry reads the reservation again and shows the full choices');
+          const infosBefore = infoMessages.length;
+          writeFileSync(join(fifth.dir, 'trace-attachment.json'), JSON.stringify({ ...attachment(third.dir), runId: fifthId }));
+          await showPendingCommand();
+          await pause(20);
+          assert(fifthPrompts.length === 3 && fifthItems().length === 0 && !existsSync(reservation)
+            && infoMessages.slice(infosBefore).includes(`The traces of run ${fifthId} are already copied into its NITraces.`),
+          'a run whose record is already copied is offered nothing: that outcome is shown and its guide ends');
+        } finally {
+          mockVscode.window.showInformationMessage = savedInfo;
+          mockVscode.window.showWarningMessage = savedWarn;
+          mockVscode.window.showInputBox = savedInput;
+          drsTraceCheck = async () => ({ status: 'unsupported' });
+          traceCollector = async () => ({ status: 'io-error', message: 'no trace collection expected' });
+          tracePathCheck = async () => { throw new Error('no trace path check expected'); };
+          if (savedProfile === undefined) delete process.env.USERPROFILE;
+          else process.env.USERPROFILE = savedProfile;
+          if (savedRoot === undefined) delete configStore.captureStorageRoot;
+          else configStore.captureStorageRoot = savedRoot;
+          rmSync(profile, { recursive: true, force: true });
+          rmSync(storage, { recursive: true, force: true });
+        }
+      } else {
+        console.log('  skip  the trace inbox lifecycle: %USERPROFILE%\\NITraces needs a Windows drive path');
       }
       // #134 slice 2: no nvidia-smi (execFile is mocked to ENOENT) => the GPU series is unavailable WITH the reason.
       assert(finalized.gpu && finalized.gpu.available === false && /nvidia-smi not found/.test(finalized.gpu.reason) && finalized.gpu.samples.length === 0, 'a capture without nvidia-smi records an unavailable GPU series with the reason, never zeros');
