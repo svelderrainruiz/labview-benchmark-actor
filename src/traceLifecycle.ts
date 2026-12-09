@@ -9,7 +9,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, mkdirSync } from 'node:fs';
+import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync, opendirSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type {
@@ -405,8 +405,8 @@ function readText(file: string): string | undefined {
 const LOCK_NONCE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Link errors while a lock or claim name is taken, or still being deleted: the caller waits and tries again. */
 const LOCK_NAME_TAKEN = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
-/** Bounds one recovery pass; a chain of ended claimants this deep is waited out and tried again. */
-const LOCK_RECOVERY_STEPS = 64;
+/** The deepest chain of recovery claims one pass follows; a longer one is refused with `traceLockChainMessage`. */
+const LOCK_RECOVERY_DEPTH = 64;
 
 /**
  * The holder named by a transition lock or a recovery claim: `{pid, token, nonce}`, or a bare PID (earlier builds of
@@ -454,7 +454,53 @@ function removeQuietly(file: string | undefined): void {
 /** The refusal while a lock or claim names no holder: LBA never removes it, the operator does. */
 export function traceLockUnverifiableMessage(stateDir: string): string {
   return `The trace inbox lock in ${stateDir} names no VS Code window that LBA can verify (an interrupted earlier test build can leave one), `
-    + 'so LBA leaves it in place. Close the other VS Code windows, delete the reservation.lock files in that folder, then try again.';
+    + 'so LBA leaves it in place. Close the other VS Code windows, delete the reservation.lock files in that folder (keep reservation.json), '
+    + 'then try again.';
+}
+
+/** The refusal when the claims left by ended windows are nested deeper than one pass follows: the operator clears them. */
+export function traceLockChainMessage(stateDir: string): string {
+  return `The trace inbox lock in ${stateDir} is held through more than ${LOCK_RECOVERY_DEPTH} recovery claims left by VS Code windows `
+    + 'that have ended, so LBA stops following them. Close the other VS Code windows, delete the reservation.lock files in that folder '
+    + '(keep reservation.json), then try again.';
+}
+
+/** The refusal when the file system keeps refusing the lock's link while no lock exists: storage, not another window. */
+export function traceLockStorageMessage(stateDir: string, code: string): string {
+  return `LBA could not create the trace inbox lock in ${stateDir}: the file system refused it (${code}) while no other window held it. `
+    + 'Check that this account can write to that folder and that its drive supports hard links (NTFS), then try again.';
+}
+
+/**
+ * Whether a run folder exists: 'present'; 'absent' only when that is verified (the folder is ENOENT or ENOTDIR while
+ * its parent, the capture root, is a readable folder); otherwise 'unknown' (an unplugged or unreadable capture drive,
+ * any other error), which never counts as absent.
+ */
+function runFolderState(runFolder: string): 'present' | 'absent' | 'unknown' {
+  try {
+    return statSync(runFolder).isDirectory() ? 'present' : 'unknown';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return 'unknown';
+  }
+  try {
+    const root = path.dirname(runFolder);
+    if (!statSync(root).isDirectory()) return 'unknown';
+    opendirSync(root).closeSync();
+    return 'absent';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Whether nothing exists at `file` (ENOENT); any other answer, including an error, is not verified absence. */
+function absent(file: string): boolean {
+  try {
+    lstatSync(file);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
 }
 
 /** One store per extension host. Every transition re-reads the reservation and never downgrades copied or abandoned. */
@@ -476,6 +522,8 @@ export class TraceAttachments {
    */
   private readonly stopped = new Set<string>();
   private readonly verdicts = new Map<string, { state: TraceOwnerState; at: number }>();
+  /** The error code of the last link `take` found refused (EEXIST: the name is taken). */
+  private refusal: string | undefined;
 
   constructor(private readonly deps: TraceLifecycleDeps) {
     this.pid = deps.pid ?? process.pid;
@@ -588,6 +636,16 @@ export class TraceAttachments {
     return parseReservation(parseJson(this.file));
   }
 
+  /**
+   * The reservation as read now: 'free' only when its file verifiably does not exist; 'unreadable' when it exists but
+   * cannot be read or is not a reservation, or cannot be checked. Lets a window tell a lost run from a read error.
+   */
+  holder(): TraceReservation | 'free' | 'unreadable' {
+    const current = this.reservation();
+    if (current) return current;
+    return absent(this.file) ? 'free' : 'unreadable';
+  }
+
   private exists(): boolean {
     try {
       statSync(this.file);
@@ -601,18 +659,25 @@ export class TraceAttachments {
    * Serializes takeovers and transitions across windows; the holder only reads and writes a small file. The lock holds
    * its holder's PID, host token and a fresh nonce, so no two holds have the same content, and it is published complete
    * (`take`). A lock whose holder has ended is removed only by `recover`, and only while it still holds the content seen;
-   * a hold is released only while the lock is still its own. A lock that names no holder is never removed: past the
-   * wait, the refusal tells the operator how to clear it.
+   * a hold is released only while the lock is still its own. A lock that names no holder, or a chain of claims deeper
+   * than one pass follows, is never removed: the refusal tells the operator how to clear it. When the file system keeps
+   * refusing the link while no lock exists, the refusal names that error instead of another window.
    */
   private locked<T>(action: () => T): T {
     mkdirSync(this.deps.stateDir, { recursive: true });
     const lock = path.join(this.deps.stateDir, LOCK_FILE);
     let mine: string | undefined;
     let blocked: 'wait' | 'unverifiable' = 'wait';
+    // The lock's link refusals: whether any found the name taken, and the last other error (a pending delete, or storage).
+    let taken = false;
+    let refusal: string | undefined;
     for (let attempt = 0; ; attempt += 1) {
       mine = this.take(lock);
       if (mine !== undefined) break;
+      if (this.refusal === 'EEXIST') taken = true;
+      else refusal = this.refusal;
       if (attempt >= 40) {
+        if (!taken && refusal !== undefined && absent(lock)) throw new Error(traceLockStorageMessage(this.deps.stateDir, refusal));
         throw new Error(blocked === 'unverifiable'
           ? traceLockUnverifiableMessage(this.deps.stateDir)
           : 'Another VS Code window is updating the trace inbox reservation. Try again.');
@@ -620,6 +685,7 @@ export class TraceAttachments {
       const seen = readText(lock);
       const outcome = seen === undefined ? 'wait' : this.recover(lock, seen);
       if (outcome === 'recovered') continue;
+      if (outcome === 'too-deep') throw new Error(traceLockChainMessage(this.deps.stateDir));
       blocked = outcome;
       sleep(25);
     }
@@ -635,7 +701,8 @@ export class TraceAttachments {
    * the name is taken (or still being deleted). The content is written in full to a unique temporary name, which is
    * then linked to `file` (a link never replaces an existing name), so no reader ever sees a partial lock or claim. The
    * temporary name stays until the hold ends (`drop`, or `recover` once its holder has ended), so the file never loses a
-   * link while its name is in use. An interrupted publish leaves at most that temporary name, which nothing reads.
+   * link while its name is in use. An interrupted publish leaves at most that temporary name, which nothing reads. The
+   * refused link's error code is kept in `refusal`, so a wait that times out can say what the file system answered.
    */
   private take(file: string): string | undefined {
     const nonce = randomUUID();
@@ -652,7 +719,11 @@ export class TraceAttachments {
       return content;
     } catch (error) {
       removeQuietly(temp);
-      if (LOCK_NAME_TAKEN.has((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (LOCK_NAME_TAKEN.has(code)) {
+        this.refusal = code;
+        return undefined;
+      }
       throw error;
     }
   }
@@ -679,12 +750,14 @@ export class TraceAttachments {
    * Removes the lock only while it still holds `observed`, which named a holder that has ended. Every observed content
    * has one claim (`traceLockClaim`), published like a lock, so of the windows that saw the same ended holder only one at
    * a time re-reads and removes it; a lock taken meanwhile holds another nonce and is left alone. A claim whose claimant
-   * has ended is recovered the same way before its target is tried again, at any depth. A running claimant is waited
-   * for, and content that names no holder is never removed. 'recovered': `observed` is gone, so the caller retries.
+   * has ended is recovered the same way before its target is tried again, up to LOCK_RECOVERY_DEPTH claims deep; a
+   * deeper chain is 'too-deep' and nothing is removed. A running claimant is waited for, and content that names no
+   * holder is never removed. 'recovered': `observed` is gone, so the caller retries.
    */
-  private recover(lock: string, observed: string): 'recovered' | 'wait' | 'unverifiable' {
+  private recover(lock: string, observed: string): 'recovered' | 'wait' | 'unverifiable' | 'too-deep' {
     const chain = [{ target: lock, observed }];
-    for (let step = 0; step < LOCK_RECOVERY_STEPS; step += 1) {
+    // Each step pushes or pops one level, so a chain within the bound ends well inside this; contention waits instead.
+    for (let step = 0; step < 4 * LOCK_RECOVERY_DEPTH; step += 1) {
       const top = chain[chain.length - 1];
       const state = this.holderState(top.observed);
       if (state !== 'ended') return state === 'running' ? 'wait' : 'unverifiable';
@@ -693,6 +766,7 @@ export class TraceAttachments {
       if (mine === undefined) {
         const claimant = readText(claim);
         if (claimant === undefined) return 'wait';
+        if (chain.length > LOCK_RECOVERY_DEPTH) return 'too-deep';
         chain.push({ target: claim, observed: claimant });
         continue;
       }
@@ -814,11 +888,12 @@ export class TraceAttachments {
   /**
    * After a reload or in another window: the pending run this window owns, or takes over because its owner has gone
    * (its process ended, its PID now names a process created at another time, or it is this PID's earlier host). An
-   * armed run whose owner has gone stopped without Stop, so it becomes pending (or is released when its folder was never
-   * created); so does this window's armed run whose Stop could not mark it pending. A pending run's missing record is
-   * written again first, so its traces stay required. A run whose record is already copied or abandoned is settled
-   * instead (released, and a copied run checked once). A live or unverified owner's run, including this window's capture
-   * in progress, is left alone.
+   * armed run whose owner has gone stopped without Stop, so it becomes pending (or is released when its folder verifiably
+   * was never created: the folder is missing while its capture root is a readable folder; an unplugged or unreadable
+   * capture drive keeps it pending); so does this window's armed run whose Stop could not mark it pending. A pending
+   * run's missing record is written again first, once its folder is there, so its traces stay required. A run whose
+   * record is already copied or abandoned is settled instead (released, and a copied run checked once). A live or
+   * unverified owner's run, including this window's capture in progress, is left alone.
    */
   resume(): TraceReservation | undefined {
     if (!this.exists()) return undefined;
@@ -834,19 +909,13 @@ export class TraceAttachments {
       const record = this.settle(current);
       if (record) return { settled: [current, record] };
       if (owner === 'mine' && current.state === 'armed' && !this.stopped.has(current.runId)) return {};
-      if (owner === 'gone' && current.state === 'armed') {
-        let folder = false;
-        try {
-          folder = statSync(current.runFolder).isDirectory();
-        } catch {
-          folder = false;
-        }
-        if (!folder) {
-          rmSync(this.file, { force: true });
-          return {};
-        }
+      // Only a verified absent folder releases a gone owner's armed run; an unavailable capture root keeps it (pending).
+      const folder = runFolderState(current.runFolder);
+      if (owner === 'gone' && current.state === 'armed' && folder === 'absent') {
+        rmSync(this.file, { force: true });
+        return {};
       }
-      if (readTraceAttachment(current.runFolder) === undefined) {
+      if (folder === 'present' && readTraceAttachment(current.runFolder) === undefined) {
         try {
           this.writeRecord(current.runFolder, {
             runId: current.runId, state: 'pending', attempts: current.attempts, ...(current.remedy ? { remedy: current.remedy } : {}),
@@ -1001,7 +1070,8 @@ export class TraceAttachments {
   /**
    * An explicit abandon with a reason: the run's attachment is incomplete evidence, and the inbox is released. While a
    * live or unverified owner holds the run's reservation, or its recorded collection helper may still run, nothing is
-   * written or released.
+   * written or released. A run whose folder verifiably was never created has nowhere to record it; its reservation is
+   * released (an unavailable capture root is not that: the record write fails and the run stays pending).
    */
   abandon(runId: string, runFolder: string, reason: string): TraceAttachmentRecord {
     const problem = validateAbandonReason(reason);
@@ -1025,6 +1095,11 @@ export class TraceAttachments {
       const helper = held ? this.helperOf(held) : 'gone';
       if (held && helper !== 'gone') throw new Error(this.helperRefusal(held, helper, 'abandon the traces'));
       const attempts = held ? held.attempts : existing?.attempts ?? 0;
+      if (held && runFolderState(runFolder) === 'absent') {
+        // Its capture never created the run folder (verified: the capture root is readable), so no record can be written.
+        rmSync(this.file, { force: true });
+        return { schema: TRACE_ATTACHMENT_SCHEMA, runId, state: 'abandoned', attempts, reason: reason.trim(), updatedUtc: this.now().toISOString() };
+      }
       const record = this.writeRecord(runFolder, { runId, state: 'abandoned', attempts, reason: reason.trim() });
       if (held) rmSync(this.file, { force: true });
       return record;

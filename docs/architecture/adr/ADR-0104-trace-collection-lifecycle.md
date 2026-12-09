@@ -99,19 +99,30 @@ and `src/extension.ts` wires it into the Windows capture commands.
      cannot change between that read and the removal.
   3. A window that took the lock meanwhile wrote another nonce, so its lock
      is never removed. The claim is then released.
-- A claim whose claimant has ended is recovered the same way, at any depth:
-  the window follows the chain of claims, recovers the deepest ended claim
-  first, then each level above it, then the lock (up to 64 levels in one
-  pass). A live holder or claimant is waited for (about 1 s). After that, the
+- A claim whose claimant has ended is recovered the same way, up to 64 levels
+  deep: the window follows the chain of claims, recovers the deepest ended
+  claim first, then each level above it, then the lock, in one pass. A chain
+  deeper than 64 levels (only repeated crashes during recovery leave one) is
+  never removed: the transition is refused at once with its own remedy, which
+  names the state folder: close the other VS Code windows, delete the
+  `reservation.lock` files in that folder (keep `reservation.json`), then try
+  again. A live holder or claimant is waited for (about 1 s). After that, the
   transition is refused with *Another VS Code window is updating the trace
   inbox reservation. Try again.*
+- A link that the file system refuses with `EPERM`, `EACCES` or `EBUSY` is
+  waited out like a taken name, because Windows gives those while a name is
+  still being deleted. When the wait ends with no lock at the name and no
+  refusal that found it taken, the refusal names the storage problem instead
+  of another window: the state folder and the error code, and that the account
+  must be able to write there on a drive with hard links (NTFS). There is no
+  fallback to a lock written in place.
 - A lock or claim whose content names no holder (empty or unreadable) is
   never removed: its holder cannot be verified and may be live. Only an
   interrupted pre-release test build, which wrote its lock in place, can
   leave one. After the wait, the refusal says so and gives the remedy: close
   the other VS Code windows, delete the `reservation.lock` files in that
-  folder, then try again. The `.recover` claims of those builds are not
-  read.
+  folder (keep `reservation.json`), then try again. The `.recover` claims of
+  those builds are not read.
 - Arming happens inside the capture command, before the recorder starts:
   1. An unresolved earlier run refuses the Start and shows that run's guide.
      This window's pending run, or one whose window has gone, counts.
@@ -157,8 +168,9 @@ and `src/extension.ts` wires it into the Windows capture commands.
   armed reservation stays and keeps the run's gates closed, and the next
   Start's `resume` makes the run pending instead of releasing it. The mark
   is kept in memory only: after a reload the armed reservation remains, its
-  owner (the earlier host) has gone, and `resume` in any window makes an
-  armed run whose folder exists pending.
+  owner (the earlier host) has gone, and `resume` in any window makes that
+  armed run pending (see *Ownership, reload and windows* for when its folder
+  cannot be seen).
 - A failure to record is reported (*its traces stay required*) and never
   holds up Stop.
 - The ADR-0100 guide (an empty `NITraces` and its watcher) is not started for
@@ -184,9 +196,23 @@ and `src/extension.ts` wires it into the Windows capture commands.
     being copied, and none interrupts the reason;
   - while it only waits on its choices, they are shown again, because a
     notification that VS Code has hidden never answers. The waiting guide is
-    retired, so its late answer is ignored, and the new guide keeps what the
-    old one learned (its remedy, a lost reservation). A lost run's guide is
-    shown again the same way.
+    retired, so its late answer is ignored. The new guide shows only what
+    was verified for this request: a run that `resume` returns to this
+    window gets its full choices and its reservation's remedy, and no lost
+    label or remedy is inherited from the retired guide. A lost run's guide
+    is shown again the same way, after its loss is verified again;
+  - before the choices are shown again, the run's record is read: a run
+    already `copied` or `abandoned` is offered nothing. That outcome is
+    shown and the guide and its status bar item end.
+- A run is labelled lost (it may only be abandoned) only when that is
+  verified: the reservation file does not exist, or it names another run.
+  While it names the run, the window that holds it is named instead (another
+  window, or this one that is still capturing it). When the reservation
+  cannot be read, because the transition lock stays held past the wait, the
+  file is unreadable, or any other error, the guide is not shown as lost: a
+  warning says *The pending traces of run … could not be read* with the
+  error, and **Retry** reads it again. This applies after Stop, at
+  activation, from the status bar item and from *Show pending traces*.
 - Each guide has its own status bar item, so a guide that ends removes only
   its own item, never the item of a newer guide.
 - Activation on Windows resumes this window's pending run and shows its guide.
@@ -295,8 +321,16 @@ and `src/extension.ts` wires it into the Windows capture commands.
 - When the owner has gone, `resume` takes the run over (a reload starts a new
   host, so this is the usual case):
   - a pending run stays pending, and keeps its recorded helper;
-  - an armed run whose host died had no Stop, so it becomes pending when its
-    run folder exists, and is released when the folder was never created;
+  - an armed run whose host died had no Stop, so it becomes pending. It is
+    released only when its run folder verifiably was never created: the
+    folder is missing (`ENOENT` or `ENOTDIR`) while its parent, the capture
+    root, is an existing folder that can be read. Any other answer (an
+    unplugged or unreadable capture drive, a missing root, any other error)
+    keeps the reservation, which becomes pending and keeps the run's gates
+    closed. No record is written into a folder that cannot be seen; a later
+    `resume` writes it once the folder is back. A pending run whose folder
+    verifiably was never created can be abandoned with a reason: there is no
+    folder to record it in, so only the reservation is released;
   - a run whose record is already terminal is settled instead.
 - A live or unknown owner's reservation is left alone: no takeover, no
   release, and no abandon. An unknown owner's refusal says that the window
@@ -354,8 +388,13 @@ and `src/extension.ts` wires it into the Windows capture commands.
   without a creation time, so a dead holder's PID reused by another process
   makes transitions wait and then ask to try again until that process ends;
   this fails closed. A lock or claim that names no holder (only an
-  interrupted pre-release test build leaves one) also fails closed: it stays
-  until the operator deletes it, as the refusal says. A host that ends while
+  interrupted pre-release test build leaves one), or a chain of more than 64
+  recovery claims, also fails closed: it stays until the operator deletes it,
+  as the refusal says. A capture drive that is unplugged or unreadable at a
+  reload keeps an armed run's reservation (pending), so the next Start stays
+  refused until the drive is back and the run's traces are collected or
+  abandoned. A
+  host that ends while
   it publishes a lock or claim leaves a stray `.tmp` name in the storage
   folder; nothing reads or removes it. Activation can still query a foreign owner synchronously
   (#228). A
@@ -379,7 +418,13 @@ inbox folders, and covers:
 - a second run unable to claim an unresolved inbox, from this window or
   another;
 - `pending` surviving a reload, and an armed run whose window has gone
-  becoming pending, or being released when its folder was never created;
+  becoming pending, or being released when its folder verifiably was never
+  created (missing under a readable capture root); a capture root that is
+  missing, or a run folder or root whose stat fails (`EIO`, `EACCES`), keeping
+  the reservation pending with its gates closed and no record written, and
+  the record written by `resume` once the root is back; a pending run whose
+  folder verifiably was never created abandoned with a reason, creating no
+  folder;
 - **Traces saved** calling the collector exactly once;
 - `busy` staying pending with a retry, and a `gap` remedy kept with its
   leftovers;
@@ -441,9 +486,14 @@ inbox folders, and covers:
 - a lock or claim written only under a temporary name and then linked, never
   written in place; a host that ends while publishing leaves no partial lock,
   so the next window takes it at once; chains of claims left by ended
-  windows, three and two deep, recovered with nothing left behind; and a
-  running or unverifiable claimant two deep waited for, with every level
-  left in place and nothing written;
+  windows, three, two and 64 deep, recovered with nothing left behind; a
+  65-deep chain refused at once with its own remedy, every level left in
+  place; and a running or unverifiable claimant two deep waited for, with
+  every level left in place and nothing written;
+- a lock link refused with `EPERM` on every attempt while no lock exists
+  reported as a storage error naming the state folder and the code, with
+  nothing changed or left behind, while a lock held by a live window still
+  gets the *another window* refusal;
 - the guide's exact stop order;
 - the Windows-only inbox path and the run folder layout rule.
 
@@ -460,7 +510,13 @@ synthetic profile and a fake collector:
   abandon reason, keeps that guide and offers nothing again; reopening it
   while it waits on its choices shows them again, with one status bar item,
   and the old prompt's late answer does nothing (also for a lost run); a
-  guide that ends leaves a newer guide's status bar item shown.
+  guide that ends leaves a newer guide's status bar item shown;
+- a pending read that fails (another window holds the transition lock past
+  the wait) shown with **Retry**, never as a lost run, from *Show pending
+  traces* and from the status bar item; a later click, or **Retry**, whose
+  read succeeds showing the full choices; and a run whose record is already
+  `copied` when its choices would be shown again offered nothing, with that
+  outcome shown and its guide ended.
 
 The harness runs under a synthetic `USERPROFILE`, so a host's own inbox
 cannot change other tests. Native acceptance on the VMware guest remains

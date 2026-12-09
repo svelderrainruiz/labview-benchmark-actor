@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ const fsModule = require('node:fs');
 const {
   ABANDON_TRACES, RETRY_COLLECTION, TRACE_ATTACHMENT_FILE, TRACE_COLLECTION_GUIDE, TRACE_COLLECTION_STEPS, TRACE_INBOX_STALE_MESSAGE,
   TRACES_SAVED, TraceAttachments, readTraceAttachment, traceAttachmentPolicy, traceInboxPath, traceInboxPathsProblem, traceLockClaim,
-  traceLockUnverifiableMessage, traceOwnerState, validateAbandonReason, windowsProcessCreated,
+  traceLockChainMessage, traceLockStorageMessage, traceLockUnverifiableMessage, traceOwnerState, validateAbandonReason, windowsProcessCreated,
 } = require('../out/traceLifecycle.js');
 
 /** The synthetic extension hosts' Windows creation times; LATER is a host created a minute after. */
@@ -1215,7 +1215,7 @@ test('a host that ends while it publishes the lock leaves no partial lock: a lat
   assert.equal(existsSync(lock), false, 'no lock is left');
 });
 
-test('a chain of recovery claims left by ended windows is recovered at any depth; a running or unverifiable claimant is waited for', (t) => {
+test('a chain of recovery claims left by ended windows is recovered up to 64 levels deep; a running or unverifiable claimant is waited for', (t) => {
   const s = station(t);
   s.live.add(100).add(300);
   const lock = join(s.stateDir, 'reservation.lock');
@@ -1255,6 +1255,98 @@ test('a chain of recovery claims left by ended windows is recovered at any depth
     for (const [file] of files) rmSync(file);
   }
   assert.equal(readTraceAttachment(s.run('20261209-120000-cccc').runFolder), undefined, 'and nothing is written');
+
+  // WORK 37 (b): 64 levels of claims are still recovered in one pass; a 65th level is refused at once with its own
+  // remedy, and every level is left as it was.
+  const levels = (count) => Array.from({ length: count }, (_, i) => holder(900 - i));
+  plant(levels(64));
+  assert.equal(transition('20261209-130000-dddd').state, 'abandoned', 'claims ended 64 deep do not block the lock');
+  assert.deepEqual(readdirSync(s.stateDir), [], 'no lock or claim is left');
+  const deep = plant(levels(65));
+  assert.throws(() => transition('20261209-140000-eeee'), { message: traceLockChainMessage(s.stateDir) });
+  assert.match(traceLockChainMessage(s.stateDir), /more than 64 recovery claims.*delete the reservation\.lock files in that folder \(keep reservation\.json\)/);
+  for (const [file, content] of deep) assert.equal(readFileSync(file, 'utf8'), content, 'a chain too deep keeps every level');
+  assert.equal(readTraceAttachment(s.run('20261209-140000-eeee').runFolder), undefined, 'and nothing is written');
+});
+
+test('WORK 37 (a): a lock link the file system keeps refusing while no lock exists is reported as a storage error', (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  const link = fsModule.linkSync;
+  t.after(() => { fsModule.linkSync = link; });
+  fsModule.linkSync = function refusedLink(existing, target, ...rest) {
+    if (typeof target === 'string' && target.endsWith('reservation.lock')) throw Object.assign(new Error('synthetic refusal'), { code: 'EPERM' });
+    return link.call(this, existing, target, ...rest);
+  };
+  assert.throws(() => window.markPending(one.runId), { message: traceLockStorageMessage(s.stateDir, 'EPERM') });
+  assert.match(traceLockStorageMessage(s.stateDir, 'EPERM'), /could not create the trace inbox lock in .*\(EPERM\) while no other window held it/);
+  assert.equal(window.reservation().state, 'armed', 'nothing is changed');
+  assert.deepEqual(readdirSync(s.stateDir), ['reservation.json'], 'and nothing is left behind');
+  fsModule.linkSync = link;
+  // While another window holds the lock, the same wait still names that window, not storage.
+  s.live.add(300);
+  writeFileSync(join(s.stateDir, 'reservation.lock'), JSON.stringify({ pid: 300, token: 'host-300', nonce: randomUUID() }));
+  assert.throws(() => window.markPending(one.runId), /Another VS Code window is updating the trace inbox reservation/);
+});
+
+test('WORK 37: a reload keeps an armed run whose capture root is unavailable, and writes its record once the root returns', (t) => {
+  const stat = fsModule.statSync;
+  t.after(() => { fsModule.statSync = stat; });
+  /** Makes `statSync` fail for the given folders with the given codes, as an unreadable or unplugged capture drive does. */
+  const failing = (codes) => {
+    fsModule.statSync = function unavailable(file, ...rest) {
+      const code = typeof file === 'string' ? codes.get(file) : undefined;
+      if (code) throw Object.assign(new Error(`synthetic ${code}`), { code });
+      return stat.call(this, file, ...rest);
+    };
+    return () => { fsModule.statSync = stat; };
+  };
+  const variants = [
+    ['the capture root is missing', (s) => {
+      renameSync(s.captures, `${s.captures}-away`);
+      return () => renameSync(`${s.captures}-away`, s.captures);
+    }],
+    ['the run folder cannot be read (EIO)', (s, one) => failing(new Map([[one.runFolder, 'EIO']]))],
+    ['the capture root cannot be read (EACCES)', (s, one) => failing(new Map([[one.runFolder, 'ENOENT'], [s.captures, 'EACCES']]))],
+  ];
+  for (const [name, unavailable] of variants) {
+    const s = station(t);
+    s.live.add(100).add(300);
+    const stopped = s.store(100);
+    const one = s.run('20261209-100000-aaaa');
+    stopped.arm(one);
+    // Stop never got the lock, then the window reloaded: the armed reservation is the only evidence of required traces.
+    const lock = join(s.stateDir, 'reservation.lock');
+    writeFileSync(lock, JSON.stringify({ pid: 300, token: 'host-300', nonce: randomUUID() }));
+    assert.throws(() => stopped.markPending(one.runId), /Another VS Code window is updating/);
+    rmSync(lock);
+    s.live.delete(100);
+    const restore = unavailable(s, one);
+    const reloaded = s.store(200, LATER);
+    assert.equal(nextStart(reloaded).refused?.runId, one.runId, `${name}: the next Start is refused with the run`);
+    assert.deepEqual([reloaded.reservation()?.runId, reloaded.reservation()?.state], [one.runId, 'pending'], `${name}: the reservation is kept`);
+    assert.deepEqual(traceAttachmentPolicy(reloaded.attachment(one.runId, one.runFolder)), BLOCKED, `${name}: no trace check or launch`);
+    restore();
+    assert.equal(readTraceAttachment(one.runFolder), undefined, `${name}: no record was written into the unavailable folder`);
+    assert.equal(reloaded.resume()?.runId, one.runId, `${name}: once the root returns, resume returns the run`);
+    assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending', `${name}: and writes its pending record`);
+    assert.deepEqual(traceAttachmentPolicy(reloaded.attachment(one.runId, one.runFolder)), BLOCKED);
+  }
+
+  // A run folder that was never created, while its root is unavailable, is kept too; once the root is readable again
+  // the folder is verifiably absent, so an abandon with a reason releases it (there is no folder to record it in).
+  const s = station(t);
+  s.store(100).arm({ runId: '20261209-120000-cccc', runFolder: join(s.captures, 'run-never-created'), inbox: s.inbox });
+  renameSync(s.captures, `${s.captures}-away`);
+  const reloaded = s.store(200, LATER);
+  assert.equal(reloaded.resume()?.runId, '20261209-120000-cccc');
+  renameSync(`${s.captures}-away`, s.captures);
+  assert.equal(reloaded.resume()?.runId, '20261209-120000-cccc', 'a pending run is never released by a missing folder alone');
+  assert.equal(reloaded.abandon('20261209-120000-cccc', join(s.captures, 'run-never-created'), 'the capture never started').state, 'abandoned');
+  assert.equal(reloaded.reservation(), undefined);
+  assert.equal(existsSync(join(s.captures, 'run-never-created')), false, 'and no folder is created for it');
 });
 
 test('the post-Stop guide gives the operator\'s stop order exactly', () => {

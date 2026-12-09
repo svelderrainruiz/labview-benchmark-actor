@@ -1815,6 +1815,67 @@ try {
           for (let i = 0; i < 200 && existsSync(reservation); i += 1) await pause(10);
           assert(attachment(fourth.dir).state === 'abandoned' && attachment(fourth.dir).reason === reason && fourthItems().length === 0,
             'the kept guide abandons the run, and its status bar item ends');
+          // WORK 37: a pending read that fails (another window holds the transition lock past the wait) is shown with
+          // Retry, never as a lost run; a later read shows the full choices (no lost label is inherited), and a run whose
+          // record is already copied when its choices would be shown again is offered nothing.
+          const fifthPrompts = [];
+          const readErrors = [];
+          mockVscode.window.showInformationMessage = (message, ...rest) => {
+            infoMessages.push(message);
+            shown.push({ message, rest });
+            if (message === TRACE_INBOX_ARMED_MESSAGE) return Promise.resolve('Start capture');
+            if (!message.includes(TRACE_COLLECTION_GUIDE)) return Promise.resolve(undefined);
+            fifthPrompts.push(rest.join('|'));
+            return new Promise(() => {});
+          };
+          mockVscode.window.showWarningMessage = (message, ...rest) => {
+            warnMessages.push(message);
+            shown.push({ message, rest });
+            if (/are pending\. Select Traces saved or Abandon traces first/.test(message)) return Promise.resolve('Show pending traces');
+            if (/could not be read/.test(message)) return new Promise((resolve) => { readErrors.push({ message, rest, resolve }); });
+            // A lost run's prompt, like any guide prompt, stays open until the operator answers it.
+            return /does not hold its trace inbox reservation/.test(message) ? new Promise(() => {}) : Promise.resolve(undefined);
+          };
+          const fifth = await capture();
+          const fifthId = fifth.name.replace(/^run-/, '');
+          const fifthItems = () => statusBarItems.filter((item) => !item.disposed && item.tooltip?.startsWith(`Run ${fifthId}:`));
+          await stopCommand.handler();
+          for (let i = 0; i < 200 && fifthPrompts.length === 0; i += 1) await pause(10);
+          // A live process that is not this host holds the lock, so every read of the reservation waits it out and fails.
+          const lockFile = join(gsRoot, 'trace-inbox', 'reservation.lock');
+          const holdLock = () => writeFileSync(lockFile, JSON.stringify({ pid: process.ppid, token: 'another-window' }));
+          const warningsBefore = warnMessages.length;
+          holdLock();
+          const checking = checkTracesCommand(fifthId);
+          for (let i = 0; i < 400 && readErrors.length === 0; i += 1) await pause(10);
+          assert(readErrors.length === 1 && readErrors[0].rest.join('|') === 'Retry'
+            && readErrors[0].message.startsWith(`The pending traces of run ${fifthId} could not be read. Another VS Code window is updating`)
+            && !warnMessages.slice(warningsBefore).some((message) => /does not hold its trace inbox reservation/.test(message))
+            && fifthPrompts.length === 1 && fifthItems().length === 1,
+          'a pending read that fails is shown with Retry, never as a lost run');
+          readErrors[0].resolve(undefined);
+          await checking;
+          rmSync(lockFile, { force: true });
+          await showPendingCommand();
+          await pause(20);
+          assert(fifthPrompts.length === 2 && fifthPrompts[1] === 'Traces saved|Abandon traces' && fifthItems().length === 1,
+            'a later click whose read succeeds shows the full choices');
+          holdLock();
+          const clicking = showPendingCommand();
+          for (let i = 0; i < 400 && readErrors.length < 2; i += 1) await pause(10);
+          rmSync(lockFile, { force: true });
+          readErrors[1]?.resolve('Retry');
+          await clicking;
+          await pause(20);
+          assert(readErrors.length === 2 && fifthPrompts.length === 3 && fifthPrompts[2] === 'Traces saved|Abandon traces' && fifthItems().length === 1,
+            'Retry reads the reservation again and shows the full choices');
+          const infosBefore = infoMessages.length;
+          writeFileSync(join(fifth.dir, 'trace-attachment.json'), JSON.stringify({ ...attachment(third.dir), runId: fifthId }));
+          await showPendingCommand();
+          await pause(20);
+          assert(fifthPrompts.length === 3 && fifthItems().length === 0 && !existsSync(reservation)
+            && infoMessages.slice(infosBefore).includes(`The traces of run ${fifthId} are already copied into its NITraces.`),
+          'a run whose record is already copied is offered nothing: that outcome is shown and its guide ends');
         } finally {
           mockVscode.window.showInformationMessage = savedInfo;
           mockVscode.window.showWarningMessage = savedWarn;

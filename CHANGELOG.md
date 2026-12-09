@@ -21,11 +21,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   is recorded the same way as soon as it starts, so no window retries, abandons or releases the inbox while it may still
   run, and a run already copied or abandoned is never collected again. An interrupted Stop never makes a run's traces
   optional: while the reservation names the run, a missing record counts as pending and is written again, and a Stop
-  that cannot update the reservation keeps the run's traces required. Windows that update the reservation at the same
-  time never remove each other's lock. The lock is published complete, so a window that ends never leaves a partial one,
-  and a lock that names no window LBA can verify is left in place with a refusal that says how to clear it. Reopening
-  the guide while it collects or asks for the abandon reason keeps it; while it waits on its choices, its status bar
-  item shows them again. Without the inbox, the manual-save guide is unchanged.
+  that cannot update the reservation keeps the run's traces required. A reload while the capture drive is unplugged or
+  unreadable keeps an armed run's reservation, so its traces stay required; it is released only when its run folder
+  verifiably was never created. Windows that update the reservation at the same time never remove each other's lock. The
+  lock is published complete, so a window that ends never leaves a partial one, and a lock that names no window LBA can
+  verify, or a chain of more than 64 recovery claims, is left in place with a refusal that says how to clear it. A file
+  system that keeps refusing the lock is reported as a storage problem in the state folder, not as another window.
+  Reopening the guide while it collects or asks for the abandon reason keeps it; while it waits on its choices, its
+  status bar item shows them again. A pending run that cannot be read offers **Retry** and is never shown as lost, and a
+  run already copied or abandoned is offered nothing. Without the inbox, the manual-save guide is unchanged.
 
 ### Changed
 

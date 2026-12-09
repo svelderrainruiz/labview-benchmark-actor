@@ -1996,14 +1996,14 @@ async function finalizeCapture(context: vscode.ExtensionContext, output: vscode.
     const achieved = achievedFramesPerSecond(record.frames.map((frame) => Number(frame.tMs)));
     const rate = `${achieved === null ? 'rate unknown' : `${achieved.toFixed(2)} fps achieved`}${cap.maxFps === undefined ? '' : ` (maximum ${cap.maxFps} fps)`}`;
     output.appendLine(`capture stopped: ${record.frameCount} frames, ${rate} -> correlator @ frame ${peakIndex + 1} (peak write; beacon written)`);
-    if (cap.traceInbox) openPendingTraces(context, output, cap.runId);
+    if (cap.traceInbox) void presentPendingTraces(context, output, cap.runId);
     else startTraceGuide(context, output, cap.dir, cap.runId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     writeCaptureSessionState(cap, 'failed', stoppedAt, output);
     await writeCaptureStatusBeacon(context.extensionUri, cap.dir, (b) => b.buildFailedStatus({ runDir: cap.dir, startedAt: cap.startedAt, stoppedAt, error: message, frameSource: cap.frameSource.watch.status(), tdms: cap.frameSource.tdmsStatus() }), output);
     reportUiError(output, 'Assemble LabVIEW capture', err);
-    if (cap.traceInbox) openPendingTraces(context, output, cap.runId);
+    if (cap.traceInbox) void presentPendingTraces(context, output, cap.runId);
   }
 }
 
@@ -2667,7 +2667,7 @@ let traceStatus: vscode.StatusBarItem | undefined;
 let traceAttachments: TraceAttachments | undefined;
 let traceArmedRunId: string | undefined;
 type PendingTraceRun = { runId: string; runFolder: string; remedy?: string; lost?: boolean };
-let tracePending: { run: PendingTraceRun; phase: 'choices' | 'collecting' | 'reason'; dispose(): void } | undefined;
+let tracePending: { run: PendingTraceRun; phase: 'choices' | 'collecting' | 'reason'; dispose(): void; retire(): void } | undefined;
 let tracePendingStatus: vscode.StatusBarItem | undefined;
 let traceRecheckRequested = false;
 
@@ -2888,18 +2888,68 @@ function markTracesPending(context: vscode.ExtensionContext, output: vscode.Outp
   }
 }
 
-/** LBA-REQ-141: shows the collection guide of this window's pending run (after Stop, a reload, or from the status bar). */
-function openPendingTraces(context: vscode.ExtensionContext, output: vscode.OutputChannel, runId?: string): boolean {
+const TRACE_LOST_REMEDY = 'this window does not hold its trace inbox reservation, so LBA does not collect into it. Abandon its traces with a reason.';
+
+/**
+ * LBA-REQ-141: shows the collection guide of this window's pending run (after Stop, a reload, or from the status bar):
+ * 'shown', 'none' (no pending run of this window, or not `runId`), or 'error' when the reservation could not be read.
+ */
+function openPendingTraces(
+  context: vscode.ExtensionContext, output: vscode.OutputChannel, runId?: string,
+): { status: 'shown' | 'none' } | { status: 'error'; message: string } {
   let pending;
   try {
     pending = traceStore(context, output).resume();
   } catch (error) {
-    output.appendLine(`[Traces] the pending traces could not be read. ${error instanceof Error ? error.message : String(error)}`);
-    return false;
+    const message = error instanceof Error ? error.message : String(error);
+    output.appendLine(`[Traces] the pending traces could not be read. ${message}`);
+    return { status: 'error', message };
   }
-  if (!pending || (runId !== undefined && pending.runId !== runId)) return false;
+  if (!pending || (runId !== undefined && pending.runId !== runId)) return { status: 'none' };
   showPendingTraces(context, output, { runId: pending.runId, runFolder: pending.runFolder, remedy: pending.remedy });
-  return true;
+  return { status: 'shown' };
+}
+
+/**
+ * LBA-REQ-141: `openPendingTraces`, with a read error shown with Retry (never as a lost run). When no pending run of this
+ * window is returned and `unresumed` names a run, that run is labelled lost (it can only be abandoned) only when that is
+ * verified: the reservation is gone or names another run. While the reservation names the run, the window holding it
+ * is named instead, and an unreadable reservation is a read error. A lost label is never inherited: it is verified now.
+ */
+async function presentPendingTraces(
+  context: vscode.ExtensionContext, output: vscode.OutputChannel, runId?: string, unresumed?: () => PendingTraceRun | undefined,
+): Promise<'shown' | 'none' | 'dismissed'> {
+  for (;;) {
+    const opened = openPendingTraces(context, output, runId);
+    if (opened.status === 'shown') return 'shown';
+    let problem = opened.status === 'error' ? opened.message : undefined;
+    const run = opened.status === 'none' ? unresumed?.() : undefined;
+    if (opened.status === 'none' && !run) return 'none';
+    if (run) {
+      const store = traceStore(context, output);
+      const held = store.holder();
+      if (held === 'free' || (held !== 'unreadable' && held.runId !== run.runId)) {
+        showPendingTraces(context, output, { runId: run.runId, runFolder: run.runFolder, lost: true, remedy: TRACE_LOST_REMEDY });
+        return 'shown';
+      }
+      if (held !== 'unreadable') {
+        // A live or unverified other window keeps the run, or this window is still capturing it: say so, offer nothing.
+        const message = store.isMine(held)
+          ? `Run ${run.runId} is still being captured in this window. Stop it, then select Traces saved or Abandon traces.`
+          : store.reservedMessage(held);
+        output.appendLine(`[Traces] ${message}`);
+        void vscode.window.showWarningMessage(message);
+        return 'shown';
+      }
+      problem = 'The trace inbox reservation exists but could not be read.';
+      output.appendLine(`[Traces] run ${run.runId}: ${problem}`);
+    }
+    const retry = 'Retry';
+    const subject = runId ?? run?.runId;
+    const choice = await vscode.window.showWarningMessage(
+      `The pending traces${subject ? ` of run ${subject}` : ''} could not be read. ${problem ?? ''}`.trimEnd(), retry);
+    if (choice !== retry) return 'dismissed';
+  }
 }
 
 /**
@@ -2908,9 +2958,10 @@ function openPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
  * reason. A run whose reservation is lost can only be abandoned. Dismissing it leaves the status bar item to reopen it.
  * While the run's collection runs or its abandon reason is asked, its guide is kept, never replaced by a second guide
  * that would offer the run again. While the guide only waits on its choices (a hidden notification never answers), a
- * new request shows them again: the waiting guide is retired, so its late answer does nothing, and a new guide keeps
- * what the old one learned (its remedy, a lost reservation). Each guide has its own status bar item, so a guide that
- * ends never hides the item of a newer one.
+ * new request shows them again: the waiting guide is retired, so its late answer does nothing, and the new guide shows
+ * only what the request verified now (never an inherited lost label or remedy). A run whose record is already copied or
+ * abandoned is offered nothing: that outcome is shown and its guide retired. Each guide has its own status bar item, so
+ * a guide that ends never hides the item of a newer one.
  */
 function showPendingTraces(context: vscode.ExtensionContext, output: vscode.OutputChannel, request: PendingTraceRun): void {
   const active = tracePending?.run.runId === request.runId ? tracePending : undefined;
@@ -2918,9 +2969,17 @@ function showPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
     output.appendLine(`[Traces] run ${request.runId}: its collection guide is already open (${active.phase === 'collecting' ? 'its traces are being collected' : 'it asks why its traces are abandoned'})`);
     return;
   }
-  const run: PendingTraceRun = active
-    ? { ...request, remedy: request.remedy ?? active.run.remedy, lost: request.lost === true || active.run.lost === true }
-    : { ...request };
+  const record = readTraceAttachment(request.runFolder);
+  if (record?.runId === request.runId && (record.state === 'copied' || record.state === 'abandoned')) {
+    active?.retire();
+    const message = record.state === 'copied'
+      ? `The traces of run ${request.runId} are already copied into its NITraces.`
+      : `The traces of run ${request.runId} are already abandoned (${record.reason ?? 'no reason recorded'}).`;
+    output.appendLine(`[Traces] ${message}`);
+    void vscode.window.showInformationMessage(message);
+    return;
+  }
+  const run: PendingTraceRun = { ...request };
   if (active) output.appendLine(`[Traces] run ${run.runId}: showing its collection choices again`);
   const { runId, runFolder } = run;
   tracePending?.dispose();
@@ -2942,13 +3001,14 @@ function showPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
       open = false;
       if (tracePending === guide) tracePending = undefined;
     },
+    retire(): void {
+      guide.dispose();
+      if (tracePendingStatus === status) tracePendingStatus = undefined;
+      status.dispose();
+    },
   };
   tracePending = guide;
-  const resolved = (): void => {
-    guide.dispose();
-    if (tracePendingStatus === status) tracePendingStatus = undefined;
-    status.dispose();
-  };
+  const resolved = (): void => guide.retire();
   output.appendLine(`[Traces] run ${runId}: ${TRACE_COLLECTION_GUIDE}`);
   void (async () => {
     while (open) {
@@ -3042,21 +3102,7 @@ async function traceAttachmentAllows(
   const show = 'Show pending traces';
   const choice = await vscode.window.showWarningMessage(message, show);
   if (choice === show) {
-    const store = traceStore(context, output);
-    if (!openPendingTraces(context, output, capture.runId)) {
-      // A live or unverified other window keeps the run; this window says why instead of offering a lost guide.
-      const held = store.reservation();
-      if (held?.runId === capture.runId && !store.isMine(held)) {
-        const reserved = store.reservedMessage(held);
-        output.appendLine(`[Traces] ${reserved}`);
-        void vscode.window.showWarningMessage(reserved);
-      } else {
-        showPendingTraces(context, output, {
-          runId: capture.runId, runFolder: capture.dir, lost: true,
-          remedy: 'this window does not hold its trace inbox reservation, so LBA does not collect into it. Abandon its traces with a reason.',
-        });
-      }
-    }
+    await presentPendingTraces(context, output, capture.runId, () => ({ runId: capture.runId, runFolder: capture.dir }));
   }
   return false;
 }
@@ -3233,13 +3279,10 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     vscode.commands.registerCommand('labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem', () => open('requirements')),
     vscode.commands.registerCommand('labviewBenchmarkActor.checkTracesForCapture', (runId?: unknown) => checkTraces(runId)),
     // LBA-REQ-141: internal (the pending-traces status bar item); not contributed to the Command Palette.
-    vscode.commands.registerCommand('labviewBenchmarkActor.showPendingTraces', () => {
-      if (openPendingTraces(context, output)) return;
-      // A run this window no longer holds is not resumed, but its waiting guide (it can only abandon) is shown again.
-      if (tracePending) {
-        showPendingTraces(context, output, tracePending.run);
-        return;
-      }
+    vscode.commands.registerCommand('labviewBenchmarkActor.showPendingTraces', async () => {
+      // A run this window no longer holds is not resumed, but its waiting guide is shown again as verified now.
+      const opened = await presentPendingTraces(context, output, undefined, () => tracePending?.run);
+      if (opened !== 'none') return;
       tracePendingStatus?.dispose();
       tracePendingStatus = undefined;
       void vscode.window.showInformationMessage('No traces are pending in this window.');
@@ -3257,7 +3300,7 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     },
   );
   // LBA-REQ-141: a reload resumes a pending run (or one whose window has gone); Linux never reads a Windows profile.
-  if (process.platform === 'win32') openPendingTraces(context, output);
+  if (process.platform === 'win32') void presentPendingTraces(context, output);
 }
 
 export function activate(context: vscode.ExtensionContext): void {
