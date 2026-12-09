@@ -176,12 +176,17 @@ test('pending survives a reload, and an armed run whose window has gone becomes 
   assert.equal(s2.store(500).resume(), undefined, 'a third window leaves the live reloaded window\'s run alone');
 });
 
-test('an armed run whose folder was never created is released on reload', (t) => {
+test('round 10: a gone owner\'s armed run whose folder was moved away stays pending; folder absence never releases it', (t) => {
   const s = station(t);
-  const crashed = s.store(100);
-  crashed.arm({ runId: '20261209-100000-aaaa', runFolder: join(s.captures, 'run-never-created'), inbox: s.inbox });
-  assert.equal(s.store(200).resume(), undefined);
-  assert.equal(crashed.reservation(), undefined);
+  const one = s.run('20261209-100000-aaaa');
+  s.store(100).arm(one);
+  renameSync(one.runFolder, `${one.runFolder}-moved`);
+  const reloaded = s.store(200, LATER);
+  assert.equal(nextStart(reloaded).refused?.runId, one.runId, 'the next Start is refused with the run');
+  assert.deepEqual([reloaded.reservation()?.runId, reloaded.reservation()?.state], [one.runId, 'pending'], 'its reservation is kept');
+  assert.deepEqual(traceAttachmentPolicy(reloaded.attachment(one.runId, one.runFolder)), { check: false, launch: 'refuse', report: 'blocked' },
+    'its traces stay required');
+  assert.equal(existsSync(one.runFolder), false, 'no folder is created for it');
 });
 
 test('Traces saved calls the collector exactly once; busy stays pending with a retry; a retry reaches copied', async (t) => {
@@ -437,9 +442,11 @@ test('a reservation with this PID but another host belongs to a dead earlier hos
   assert.equal(now.arm(s.run('20261209-110000-bbbb')).status, 'armed');
 
   const s2 = station(t);
-  s2.store(100).arm({ runId: '20261209-120000-cccc', runFolder: join(s2.captures, 'run-never-created'), inbox: s2.inbox });
-  assert.equal(s2.store(100, LATER).resume(), undefined);
-  assert.equal(s2.store(100, LATER).reservation(), undefined, 'an earlier host\'s armed run without a folder is released');
+  const two = s2.run('20261209-120000-cccc');
+  s2.store(100).arm(two);
+  renameSync(two.runFolder, `${two.runFolder}-moved`);
+  assert.equal(s2.store(100, LATER).resume()?.state, 'pending', 'an earlier host\'s armed run whose folder is not there stays pending');
+  assert.equal(s2.store(100, LATER).reservation()?.runId, two.runId);
 });
 
 test('a dead owner PID is taken over as before, without a process query', (t) => {
@@ -1292,24 +1299,25 @@ test('WORK 37 (a): a lock link the file system keeps refusing while no lock exis
 });
 
 test('WORK 37: a reload keeps an armed run whose capture root is unavailable, and writes its record once the root returns', (t) => {
-  const stat = fsModule.statSync;
-  t.after(() => { fsModule.statSync = stat; });
-  /** Makes `statSync` fail for the given folders with the given codes, as an unreadable or unplugged capture drive does. */
-  const failing = (codes) => {
-    fsModule.statSync = function unavailable(file, ...rest) {
-      const code = typeof file === 'string' ? codes.get(file) : undefined;
-      if (code) throw Object.assign(new Error(`synthetic ${code}`), { code });
-      return stat.call(this, file, ...rest);
-    };
-    return () => { fsModule.statSync = stat; };
+  const fileOps = { readFileSync: fsModule.readFileSync, writeFileSync: fsModule.writeFileSync };
+  t.after(() => Object.assign(fsModule, fileOps));
+  /** Makes reads and writes under `folder` fail with `code`, as an unreadable or unplugged capture drive does. */
+  const failing = (folder, code) => {
+    for (const [name, original] of Object.entries(fileOps)) {
+      fsModule[name] = function unavailable(file, ...rest) {
+        if (typeof file === 'string' && file.startsWith(folder)) throw Object.assign(new Error(`synthetic ${code}`), { code });
+        return original.call(this, file, ...rest);
+      };
+    }
+    return () => Object.assign(fsModule, fileOps);
   };
   const variants = [
     ['the capture root is missing', (s) => {
       renameSync(s.captures, `${s.captures}-away`);
       return () => renameSync(`${s.captures}-away`, s.captures);
     }],
-    ['the run folder cannot be read (EIO)', (s, one) => failing(new Map([[one.runFolder, 'EIO']]))],
-    ['the capture root cannot be read (EACCES)', (s, one) => failing(new Map([[one.runFolder, 'ENOENT'], [s.captures, 'EACCES']]))],
+    ['the run folder cannot be read (EIO)', (s, one) => failing(one.runFolder, 'EIO')],
+    ['the capture root cannot be read (EACCES)', (s) => failing(s.captures, 'EACCES')],
   ];
   for (const [name, unavailable] of variants) {
     const s = station(t);
@@ -1334,19 +1342,125 @@ test('WORK 37: a reload keeps an armed run whose capture root is unavailable, an
     assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending', `${name}: and writes its pending record`);
     assert.deepEqual(traceAttachmentPolicy(reloaded.attachment(one.runId, one.runFolder)), BLOCKED);
   }
+});
 
-  // A run folder that was never created, while its root is unavailable, is kept too; once the root is readable again
-  // the folder is verifiably absent, so an abandon with a reason releases it (there is no folder to record it in).
+test('round 10: a first Start on a fresh root arms after its run folder exists; a host gone at the Start prompt leaves a pending run', (t) => {
   const s = station(t);
-  s.store(100).arm({ runId: '20261209-120000-cccc', runFolder: join(s.captures, 'run-never-created'), inbox: s.inbox });
-  renameSync(s.captures, `${s.captures}-away`);
+  // The production layout on first use: `<root>/captures/run-<id>`, with `captures` not created yet.
+  rmSync(s.captures, { recursive: true });
+  const one = { runId: '20261209-100000-aaaa', runFolder: join(s.captures, 'run-20261209-100000-aaaa'), inbox: s.inbox };
+  assert.equal(s.store(100).arm(one).status, 'armed');
+  assert.deepEqual(readdirSync(one.runFolder), [], 'the reservation names a run folder that exists (empty) once it is armed');
+  // The host ended at the Start prompt; the operator may already have started NI I/O Trace and DETT.
   const reloaded = s.store(200, LATER);
-  assert.equal(reloaded.resume()?.runId, '20261209-120000-cccc');
-  renameSync(`${s.captures}-away`, s.captures);
-  assert.equal(reloaded.resume()?.runId, '20261209-120000-cccc', 'a pending run is never released by a missing folder alone');
-  assert.equal(reloaded.abandon('20261209-120000-cccc', join(s.captures, 'run-never-created'), 'the capture never started').state, 'abandoned');
-  assert.equal(reloaded.reservation(), undefined);
-  assert.equal(existsSync(join(s.captures, 'run-never-created')), false, 'and no folder is created for it');
+  const resumed = reloaded.resume();
+  assert.deepEqual([resumed?.runId, resumed?.state], [one.runId, 'pending'], 'after the reload the run is pending');
+  assert.equal(readTraceAttachment(one.runFolder)?.state, 'pending', 'with its record in the run folder');
+  assert.deepEqual(traceAttachmentPolicy(reloaded.attachment(one.runId, one.runFolder)), BLOCKED);
+  reloaded.abandon(one.runId, one.runFolder, 'the host ended at the Start prompt');
+  const record = readTraceAttachment(one.runFolder);
+  assert.deepEqual([record?.state, record?.reason], ['abandoned', 'the host ended at the Start prompt'], 'abandon writes the record in the folder');
+  assert.equal(reloaded.reservation(), undefined, 'and releases the inbox');
+  assert.equal(existsSync(join(s.stateDir, 'outcomes')), false, 'nothing is stored outside the run folder');
+});
+
+test('round 10: abandoning a run whose folder is not there stores the outcome; resume writes it into the folder once it is back', async (t) => {
+  const s = station(t);
+  const one = s.run('20261209-100000-aaaa');
+  const owner = s.store(100);
+  owner.arm(one);
+  owner.markPending(one.runId);
+  const moved = `${one.runFolder}-moved`;
+  renameSync(one.runFolder, moved);
+  const window = s.store(200, LATER);
+  assert.equal(window.resume()?.runId, one.runId, 'the run is pending while its folder is away');
+  const reason = 'the run folder was moved to another disk';
+  const abandoned = window.abandon(one.runId, one.runFolder, reason);
+  assert.deepEqual([abandoned.state, abandoned.reason], ['abandoned', reason]);
+  assert.equal(window.reservation(), undefined, 'the inbox is released once the outcome is stored');
+  const stored = join(s.stateDir, 'outcomes', `run-${one.runId}.json`);
+  const kept = JSON.parse(readFileSync(stored, 'utf8'));
+  assert.deepEqual([kept.schema, kept.runId, kept.runFolder, kept.state, kept.reason, kept.attempts],
+    ['lba-trace-outcome@1', one.runId, one.runFolder, 'abandoned', reason, 0]);
+  assert.equal(existsSync(one.runFolder), false, 'no folder is created for it');
+  for (const reader of [window, s.store(300)]) {
+    const record = reader.attachment(one.runId, one.runFolder);
+    assert.deepEqual([record?.state, record?.reason], ['abandoned', reason], 'the run reads as abandoned, never as trace-optional');
+    assert.deepEqual(traceAttachmentPolicy(record), { check: true, launch: 'confirm', report: 'incomplete' });
+  }
+  assert.equal(window.resume(), undefined);
+  assert.equal(existsSync(stored), true, 'while the folder is away the outcome stays stored');
+  renameSync(moved, one.runFolder);
+  assert.equal(window.attachment(one.runId, one.runFolder)?.state, 'abandoned', 'its old pending record does not reopen the run');
+  assert.equal(window.resume(), undefined);
+  const record = readTraceAttachment(one.runFolder);
+  assert.deepEqual([record?.state, record?.reason], ['abandoned', reason], 'resume writes the abandoned record with its reason');
+  assert.equal(existsSync(stored), false, 'and only then removes the stored outcome');
+  assert.equal(window.arm(s.run('20261209-110000-bbbb')).status, 'armed', 'the inbox is free for the next run');
+
+  // Collection respects a stored outcome: a reservation whose release failed afterwards is settled, never copied.
+  const s2 = station(t);
+  const two = s2.run('20261209-120000-cccc');
+  const holder = s2.store(100);
+  holder.arm(two);
+  holder.markPending(two.runId);
+  renameSync(two.runFolder, `${two.runFolder}-moved`);
+  const remove = fsModule.rmSync;
+  t.after(() => { fsModule.rmSync = remove; });
+  fsModule.rmSync = function failing(file, ...rest) {
+    if (typeof file === 'string' && file.endsWith('reservation.json')) throw Object.assign(new Error('synthetic EBUSY'), { code: 'EBUSY' });
+    return remove.call(this, file, ...rest);
+  };
+  assert.throws(() => holder.abandon(two.runId, two.runFolder, 'moved away'), /synthetic EBUSY/);
+  fsModule.rmSync = remove;
+  assert.equal(holder.reservation()?.runId, two.runId, 'the release failed after the outcome was stored');
+  const collected = await holder.collect(two.runId);
+  assert.deepEqual([collected.status, collected.record?.state, collected.record?.reason], ['settled', 'abandoned', 'moved away']);
+  assert.equal(s2.calls.length, 0, 'the collector is never called');
+  assert.equal(holder.reservation(), undefined, 'the reservation is settled');
+});
+
+test('round 10: an abandonment that cannot be stored releases nothing, and the error reaches the caller', (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  renameSync(one.runFolder, `${one.runFolder}-moved`);
+  writeFileSync(join(s.stateDir, 'outcomes'), 'synthetic file where the outcomes folder goes');
+  assert.throws(() => window.abandon(one.runId, one.runFolder, 'moved away'),
+    /could not be recorded in its run folder \(.+\) or in .*outcomes \(.+\); nothing was released/);
+  assert.deepEqual([window.reservation()?.runId, window.reservation()?.state], [one.runId, 'pending'], 'nothing is released');
+  assert.deepEqual(traceAttachmentPolicy(window.attachment(one.runId, one.runFolder)), BLOCKED);
+  assert.equal(nextStart(window).refused?.runId, one.runId, 'the next Start is refused with the run');
+});
+
+test('round 10: the first terminal outcome wins: a second abandon keeps the first reason, and a copied run is never abandoned', async (t) => {
+  const s = station(t);
+  const window = s.store(100);
+  const one = s.run('20261209-100000-aaaa');
+  window.arm(one);
+  window.markPending(one.runId);
+  window.abandon(one.runId, one.runFolder, 'the first reason');
+  assert.throws(() => window.abandon(one.runId, one.runFolder, 'a second reason'),
+    /already abandoned \(the first reason\); that first reason is kept/);
+  assert.equal(readTraceAttachment(one.runFolder).reason, 'the first reason');
+
+  const two = s.run('20261209-110000-bbbb');
+  window.arm(two);
+  window.markPending(two.runId);
+  renameSync(two.runFolder, `${two.runFolder}-moved`);
+  window.abandon(two.runId, two.runFolder, 'stored first');
+  assert.throws(() => window.abandon(two.runId, two.runFolder, 'stored second'), /already abandoned \(stored first\); that first reason is kept/);
+  assert.equal(window.attachment(two.runId, two.runFolder)?.reason, 'stored first');
+
+  const three = s.run('20261209-120000-cccc');
+  window.arm(three);
+  window.markPending(three.runId);
+  s.replies.push({ status: 'collected', receipt });
+  assert.equal((await window.collect(three.runId)).status, 'copied');
+  assert.throws(() => window.abandon(three.runId, three.runFolder, 'too late'), /already copied/);
+  assert.equal(readTraceAttachment(three.runFolder).state, 'copied');
 });
 
 test('the post-Stop guide gives the operator\'s stop order exactly', () => {

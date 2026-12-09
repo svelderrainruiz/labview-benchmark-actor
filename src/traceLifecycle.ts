@@ -9,7 +9,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync, opendirSync } from 'node:fs';
+import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, linkSync, lstatSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type {
@@ -22,8 +22,13 @@ export const TRACE_INBOX_FOLDER = 'NITraces';
 export const TRACE_ATTACHMENT_FILE = 'trace-attachment.json';
 export const TRACE_ATTACHMENT_SCHEMA = 'lba-trace-attachment@1';
 export const TRACE_RESERVATION_SCHEMA = 'lba-trace-inbox-reservation@4';
+export const TRACE_OUTCOME_SCHEMA = 'lba-trace-outcome@1';
 const RESERVATION_FILE = 'reservation.json';
 const LOCK_FILE = 'reservation.lock';
+/** Abandonments whose run folder could not take the record, kept in the state folder until resume writes them there. */
+const OUTCOMES_FOLDER = 'outcomes';
+/** The most stored outcomes one resume reads; the rest wait for a later resume. */
+const OUTCOME_RECONCILE_LIMIT = 64;
 /**
  * The owner's recorded creation time and the one Windows reports for its PID now come from the same query, so they
  * agree exactly for the same process; this only absorbs rounding. Any larger difference is another process.
@@ -472,25 +477,37 @@ export function traceLockStorageMessage(stateDir: string, code: string): string 
 }
 
 /**
- * Whether a run folder exists: 'present'; 'absent' only when that is verified (the folder is ENOENT or ENOTDIR while
- * its parent, the capture root, is a readable folder); otherwise 'unknown' (an unplugged or unreadable capture drive,
- * any other error), which never counts as absent.
+ * An abandonment kept in the store's state folder because its run folder could not take the record (the folder was
+ * moved, another disk is mounted at its drive letter, or its drive is unplugged). It holds the run folder, so resume can
+ * write it there once the folder is back.
  */
-function runFolderState(runFolder: string): 'present' | 'absent' | 'unknown' {
-  try {
-    return statSync(runFolder).isDirectory() ? 'present' : 'unknown';
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') return 'unknown';
-  }
-  try {
-    const root = path.dirname(runFolder);
-    if (!statSync(root).isDirectory()) return 'unknown';
-    opendirSync(root).closeSync();
-    return 'absent';
-  } catch {
-    return 'unknown';
-  }
+interface TraceStoredOutcome {
+  schema: typeof TRACE_OUTCOME_SCHEMA;
+  runId: string;
+  runFolder: string;
+  state: 'abandoned';
+  reason: string;
+  attempts: number;
+  updatedUtc: string;
+}
+
+/** A stored outcome's file name: the run ID when it is a plain name (LBA's are UUIDs), else its digest. */
+function outcomeName(runId: string): string {
+  return /^[A-Za-z0-9_-]{1,100}$/.test(runId) ? `run-${runId}.json` : `run-${createHash('sha256').update(runId).digest('hex').slice(0, 32)}.json`;
+}
+
+function parseOutcome(value: Record<string, unknown> | undefined): TraceStoredOutcome | undefined {
+  if (!value || value.schema !== TRACE_OUTCOME_SCHEMA || typeof value.runId !== 'string' || typeof value.runFolder !== 'string'
+    || value.state !== 'abandoned' || typeof value.reason !== 'string' || !Number.isInteger(value.attempts)
+    || typeof value.updatedUtc !== 'string') return undefined;
+  return value as unknown as TraceStoredOutcome;
+}
+
+function outcomeRecord(outcome: TraceStoredOutcome): TraceAttachmentRecord {
+  return {
+    schema: TRACE_ATTACHMENT_SCHEMA, runId: outcome.runId, state: 'abandoned', updatedUtc: outcome.updatedUtc, attempts: outcome.attempts,
+    reason: outcome.reason,
+  };
 }
 
 /** Whether nothing exists at `file` (ENOENT); any other answer, including an error, is not verified absence. */
@@ -595,16 +612,22 @@ export class TraceAttachments {
   }
 
   /**
-   * A reservation whose run's own record is already `copied` or `abandoned`: the transition that wrote the record ended
-   * before it released the reservation (the host ended, or deleting the file failed). Under the lock, and only for this
-   * window's reservation or a gone owner's, it is released instead of offering the run again, so no retry can overwrite
-   * that record. The interrupted collection never queued its check (that follows the release), so the caller does.
+   * A reservation whose run's own record is already `copied` or `abandoned`, or whose abandonment is stored here: the
+   * transition that wrote it ended before it released the reservation (the host ended, or deleting the file failed).
+   * Under the lock, and only for this window's reservation or a gone owner's, it is released instead of offering the run
+   * again, so no retry can overwrite that outcome. The interrupted collection never queued its check (that follows the
+   * release), so the caller does.
    */
   private settle(current: TraceReservation): TraceAttachmentRecord | undefined {
     const record = readTraceAttachment(current.runFolder);
-    if (record?.runId !== current.runId || (record.state !== 'copied' && record.state !== 'abandoned')) return undefined;
+    let terminal = record?.runId === current.runId && (record.state === 'copied' || record.state === 'abandoned') ? record : undefined;
+    if (!terminal) {
+      const stored = this.storedOutcome(current.runId);
+      if (stored !== 'unreadable') terminal = stored;
+    }
+    if (!terminal) return undefined;
     rmSync(this.file, { force: true });
-    return record;
+    return terminal;
   }
 
   private settled(reservation: TraceReservation, record: TraceAttachmentRecord): void {
@@ -790,13 +813,93 @@ export class TraceAttachments {
     return value;
   }
 
+  private get outcomes(): string {
+    return path.join(this.deps.stateDir, OUTCOMES_FOLDER);
+  }
+
+  /**
+   * The abandonment stored for a run whose folder could not take its record, as the run's record; 'unreadable' when its
+   * file exists but cannot be read (the run's gates then stay closed); undefined when none is stored.
+   */
+  private storedOutcome(runId: string): TraceAttachmentRecord | 'unreadable' | undefined {
+    const file = path.join(this.outcomes, outcomeName(runId));
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : 'unreadable';
+    }
+    let outcome: TraceStoredOutcome | undefined;
+    try {
+      const value: unknown = JSON.parse(text);
+      outcome = value && typeof value === 'object' && !Array.isArray(value) ? parseOutcome(value as Record<string, unknown>) : undefined;
+    } catch {
+      outcome = undefined;
+    }
+    return outcome?.runId === runId ? outcomeRecord(outcome) : 'unreadable';
+  }
+
+  /** Stores an abandonment in the state folder, written complete (temporary name, then rename); throws when it cannot. */
+  private writeOutcome(runFolder: string, value: { runId: string; attempts: number; reason: string }): TraceAttachmentRecord {
+    const outcome: TraceStoredOutcome = {
+      schema: TRACE_OUTCOME_SCHEMA, runId: value.runId, runFolder, state: 'abandoned', reason: value.reason, attempts: value.attempts,
+      updatedUtc: this.now().toISOString(),
+    };
+    mkdirSync(this.outcomes, { recursive: true });
+    atomicWrite(path.join(this.outcomes, outcomeName(value.runId)), outcome);
+    return outcomeRecord(outcome);
+  }
+
+  /**
+   * Writes each stored abandonment into its run folder once the folder takes it, while its record there is missing or
+   * pending, and only then deletes the stored copy. A record already copied or abandoned for the run is its first outcome
+   * and is kept; the stored copy is then deleted. Another run's record, or one that cannot be read, is never overwritten,
+   * and its stored copy stays. At most OUTCOME_RECONCILE_LIMIT per call; nothing here is fatal: an outcome not written
+   * yet stays and is tried again.
+   */
+  private reconcile(): void {
+    let names: string[];
+    try {
+      names = readdirSync(this.outcomes).filter((name) => /^run-[A-Za-z0-9_-]+\.json$/.test(name)).sort().slice(0, OUTCOME_RECONCILE_LIMIT);
+    } catch {
+      return;
+    }
+    if (names.length === 0) return;
+    try {
+      this.locked(() => {
+        for (const name of names) {
+          try {
+            const file = path.join(this.outcomes, name);
+            const outcome = parseOutcome(parseJson(file));
+            if (!outcome || outcomeName(outcome.runId) !== name) continue;
+            const record = readTraceAttachment(outcome.runFolder);
+            if (record?.runId === outcome.runId && record.state !== 'pending') {
+              rmSync(file, { force: true });
+              continue;
+            }
+            // Another run's record, or one that cannot be read, is never overwritten; the stored outcome keeps the gates.
+            if (record && record.runId !== outcome.runId) continue;
+            atomicWrite(path.join(outcome.runFolder, TRACE_ATTACHMENT_FILE), outcomeRecord(outcome));
+            rmSync(file, { force: true });
+          } catch {
+            /* the run folder is not back yet, or refused the record: the stored outcome stays */
+          }
+        }
+      });
+    } catch {
+      /* the lock could not be taken: the next resume tries again */
+    }
+  }
+
   private release(runId: string): void {
     const current = this.reservation();
     if (current?.runId === runId) rmSync(this.file, { force: true });
   }
 
   /**
-   * Arms the inbox for a run before the NI writers start: claims the reservation exclusively, then refuses (and
+   * Arms the inbox for a run before the NI writers start: makes sure the run folder exists (Start has created it, so a
+   * reservation never names a folder its capture had not made), claims the reservation exclusively, then refuses (and
    * releases) while any earlier trace set remains. Nothing in the inbox is deleted, truncated or moved.
    */
   arm(request: { runId: string; runFolder: string; inbox: string }): TraceArmResult {
@@ -808,6 +911,7 @@ export class TraceAttachments {
       armedUtc: at, updatedUtc: at, attempts: 0,
     };
     try {
+      mkdirSync(runFolder, { recursive: true });
       mkdirSync(this.deps.stateDir, { recursive: true });
       if (!createExclusive(this.file, reservation)) {
         const holder = this.reservation();
@@ -870,12 +974,23 @@ export class TraceAttachments {
   }
 
   /**
-   * A run's attachment state for its gates (trace check, review launch, report): its record, or `pending` while the
-   * inbox reservation names the run but its record is missing (Stop was interrupted, or could not write it), so its
-   * required traces never become optional. A run the reservation does not name and with no record never used the inbox.
+   * A run's attachment state for its gates (trace check, review launch, report): its record when that is copied or
+   * abandoned; else the abandonment stored here while its folder could not take it (an unreadable stored one counts as
+   * pending); else its record; else `pending` while the inbox reservation names the run but its record is missing (Stop
+   * was interrupted, or could not write it), so its required traces never become optional. A run the reservation does
+   * not name, with no record and no stored outcome, never used the inbox.
    */
   attachment(runId: string, runFolder: string): TraceAttachmentRecord | undefined {
     const record = readTraceAttachment(runFolder);
+    if (record && record.state !== 'pending') return record;
+    const stored = this.storedOutcome(runId);
+    if (stored === 'unreadable') {
+      return {
+        schema: TRACE_ATTACHMENT_SCHEMA, runId, state: 'pending', updatedUtc: '', attempts: 0,
+        remedy: `The stored trace outcome of this run in ${this.outcomes} could not be read.`,
+      };
+    }
+    if (stored) return stored;
     if (record) return record;
     const held = this.reservation();
     if (held?.runId !== runId) return undefined;
@@ -887,15 +1002,17 @@ export class TraceAttachments {
 
   /**
    * After a reload or in another window: the pending run this window owns, or takes over because its owner has gone
-   * (its process ended, its PID now names a process created at another time, or it is this PID's earlier host). An
-   * armed run whose owner has gone stopped without Stop, so it becomes pending (or is released when its folder verifiably
-   * was never created: the folder is missing while its capture root is a readable folder; an unplugged or unreadable
-   * capture drive keeps it pending); so does this window's armed run whose Stop could not mark it pending. A pending
-   * run's missing record is written again first, once its folder is there, so its traces stay required. A run whose
-   * record is already copied or abandoned is settled instead (released, and a copied run checked once). A live or
+   * (its process ended, its PID now names a process created at another time, or it is this PID's earlier host). First,
+   * abandonments stored while their run folders could not take them are written into the folders that are back. An
+   * armed run whose owner has gone stopped without Stop, so it becomes pending; so does this window's armed run whose
+   * Stop could not mark it pending. Its run folder existed when it was armed, so a folder that is not there now (moved,
+   * another disk at its drive letter, an unplugged drive) never releases it. A pending run's missing record is written
+   * again first, once its folder takes it, so its traces stay required. A run whose record is already copied or
+   * abandoned, or whose abandonment is stored, is settled instead (released, and a copied run checked once). A live or
    * unverified owner's run, including this window's capture in progress, is left alone.
    */
   resume(): TraceReservation | undefined {
+    this.reconcile();
     if (!this.exists()) return undefined;
     const seen = this.reservation();
     if (!seen) return undefined;
@@ -909,19 +1026,13 @@ export class TraceAttachments {
       const record = this.settle(current);
       if (record) return { settled: [current, record] };
       if (owner === 'mine' && current.state === 'armed' && !this.stopped.has(current.runId)) return {};
-      // Only a verified absent folder releases a gone owner's armed run; an unavailable capture root keeps it (pending).
-      const folder = runFolderState(current.runFolder);
-      if (owner === 'gone' && current.state === 'armed' && folder === 'absent') {
-        rmSync(this.file, { force: true });
-        return {};
-      }
-      if (folder === 'present' && readTraceAttachment(current.runFolder) === undefined) {
+      if (readTraceAttachment(current.runFolder) === undefined) {
         try {
           this.writeRecord(current.runFolder, {
             runId: current.runId, state: 'pending', attempts: current.attempts, ...(current.remedy ? { remedy: current.remedy } : {}),
           });
         } catch {
-          /* written again at the next resume; meanwhile the reservation keeps the run's gates closed (`attachment`) */
+          /* the folder is not there or refused it: written at a later resume; the reservation keeps the gates closed */
         }
       }
       if (owner === 'mine' && current.state === 'pending') return { run: current };
@@ -1068,10 +1179,12 @@ export class TraceAttachments {
   }
 
   /**
-   * An explicit abandon with a reason: the run's attachment is incomplete evidence, and the inbox is released. While a
-   * live or unverified owner holds the run's reservation, or its recorded collection helper may still run, nothing is
-   * written or released. A run whose folder verifiably was never created has nowhere to record it; its reservation is
-   * released (an unavailable capture root is not that: the record write fails and the run stays pending).
+   * An explicit abandon with a reason: the run's attachment is incomplete evidence, and the inbox is released. The first
+   * terminal outcome wins: a run already copied or abandoned (in its folder or stored here) is refused and keeps it. While
+   * a live or unverified owner holds the run's reservation, or its recorded collection helper may still run, nothing is
+   * written or released. When the run folder cannot take the record (moved, another disk at its drive letter, an
+   * unplugged drive), the abandonment is stored in the state folder instead, and resume writes it into the folder once it
+   * is back; the reservation is released only after one of the two is written, so a failed write releases nothing.
    */
   abandon(runId: string, runFolder: string, reason: string): TraceAttachmentRecord {
     const problem = validateAbandonReason(reason);
@@ -1088,19 +1201,30 @@ export class TraceAttachments {
     return this.locked(() => {
       const existing = readTraceAttachment(runFolder);
       if (existing?.state === 'copied') throw new Error(`The traces of run ${runId} are already copied.`);
+      const stored = this.storedOutcome(runId);
+      if (stored === 'unreadable') {
+        throw new Error(`The stored trace outcome of run ${runId} in ${this.outcomes} could not be read, so LBA records no other outcome for it. Check that file.`);
+      }
+      const first = existing?.state === 'abandoned' ? existing : stored;
+      if (first) throw new Error(`The traces of run ${runId} are already abandoned (${first.reason ?? 'no reason recorded'}); that first reason is kept.`);
       const current = this.reservation();
       const held = current?.runId === runId ? current : undefined;
       const owner = held ? this.ownerOf(held) : undefined;
       if (held && (owner === 'live' || owner === 'unknown')) throw new Error(this.reservedMessage(held));
       const helper = held ? this.helperOf(held) : 'gone';
       if (held && helper !== 'gone') throw new Error(this.helperRefusal(held, helper, 'abandon the traces'));
-      const attempts = held ? held.attempts : existing?.attempts ?? 0;
-      if (held && runFolderState(runFolder) === 'absent') {
-        // Its capture never created the run folder (verified: the capture root is readable), so no record can be written.
-        rmSync(this.file, { force: true });
-        return { schema: TRACE_ATTACHMENT_SCHEMA, runId, state: 'abandoned', attempts, reason: reason.trim(), updatedUtc: this.now().toISOString() };
+      const value = { runId, attempts: held ? held.attempts : existing?.attempts ?? 0, reason: reason.trim() };
+      let record: TraceAttachmentRecord;
+      try {
+        record = this.writeRecord(runFolder, { ...value, state: 'abandoned' });
+      } catch (folderError) {
+        try {
+          record = this.writeOutcome(runFolder, value);
+        } catch (storeError) {
+          const text = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+          throw new Error(`The abandonment of run ${runId} could not be recorded in its run folder (${text(folderError)}) or in ${this.outcomes} (${text(storeError)}); nothing was released.`);
+        }
       }
-      const record = this.writeRecord(runFolder, { runId, state: 'abandoned', attempts, reason: reason.trim() });
       if (held) rmSync(this.file, { force: true });
       return record;
     });

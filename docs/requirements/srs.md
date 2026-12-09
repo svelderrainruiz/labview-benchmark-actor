@@ -4943,7 +4943,7 @@ progressively.
   when `%USERPROFILE%\NITraces` exists at Start: a durable reservation in global
   storage, claimed before the NI writers and refused while any earlier trace
   set remains (*Archive the previous traces, then recheck*; nothing deleted or
-  moved), bound to the run, its folder and the owning extension host's
+  moved), bound to the run, its folder (created before it is armed) and the owning extension host's
   identity (its PID and its Windows process creation time, never the wall
   clock), taken over after a reload, a closed window or a crash whose PID
   Windows reused (a process created at another time, earlier or later), while
@@ -4959,7 +4959,10 @@ progressively.
   creation time as soon as it is created, may still run, and a window without
   the reservation never collects; a run whose record is already `copied` or
   `abandoned` is settled, never collected again);
-  **Abandon traces** with a reason records incomplete evidence; `copied`
+  **Abandon traces** with a reason records incomplete evidence (the first
+  outcome wins; a run folder that cannot take it, for example moved away, gets
+  it from LBA's state folder once it is back on this machine, and a run folder
+  that is not there never releases a run); `copied`
   releases the inbox and queues one check of the run copy, at most once per
   collection (a crash leaves it to Check Traces or the recheck at Open in
   DIAdem); pending runs are not checked or opened in DIAdem, abandoned runs

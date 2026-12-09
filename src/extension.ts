@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { execFile, spawn, spawnSync, ChildProcess } from 'node:child_process';
-import { readFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, watch, utimesSync } from 'node:fs';
+import { readFileSync, mkdirSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync, existsSync, watch, utimesSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { freemem } from 'node:os';
 import { promisify } from 'node:util';
@@ -1419,15 +1419,24 @@ async function captureLaunchCommand(context: vscode.ExtensionContext, output: vs
     // LBA-REQ-141: a start that did not hand over the capture releases the trace inbox it armed.
     const armed = traceArmedRunId;
     traceArmedRunId = undefined;
+    const startDir = captureStartDir;
+    captureStartDir = undefined;
     // Read again: the start's awaits may have handed the capture over.
     const started = activeCapture as ActiveCapture | undefined;
+    let released = true;
     if (armed && started?.runId !== armed) {
       try {
-        traceStore(context, output).disarm(armed);
+        const store = traceStore(context, output);
+        store.disarm(armed);
+        const holder = store.holder();
+        released = holder === 'free' || (holder !== 'unreadable' && holder.runId !== armed);
       } catch (error) {
+        released = false;
         output.appendLine(`[Traces] run ${armed}: the trace inbox was not released. ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    // A reservation that still names the run keeps its folder, so its record has somewhere to go.
+    if (startDir && started?.dir !== startDir && released) removeEmptyRunFolder(startDir, output);
   }
   if (traceRecheckRequested) {
     traceRecheckRequested = false;
@@ -1555,16 +1564,19 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
   }
   const runId = newCaptureRunId();
   const dir = path.join(capturesDir, `run-${runId}`);
-  // LBA-REQ-141 (ADR-0104): with the capture account's NITraces inbox present, the run reserves it before the NI
-  // writers start; without it, traces stay the optional manual save of ADR-0100.
-  if (process.platform === 'win32' && !await armTraceInbox(context, output, runId, dir)) return;
   const framePattern = path.join(dir, 'frame-%05d.png');
+  // LBA-REQ-141 (ADR-0104): the run folder exists before the inbox is armed, so every reservation names a folder its
+  // capture made; a start that does not hand the capture over removes it again while it is empty.
   try {
     mkdirSync(dir, { recursive: true });
   } catch (err) {
     reportUiError(output, 'Capture LabVIEW Launch', err);
     return;
   }
+  captureStartDir = dir;
+  // LBA-REQ-141 (ADR-0104): with the capture account's NITraces inbox present, the run reserves it before the NI
+  // writers start; without it, traces stay the optional manual save of ADR-0100.
+  if (process.platform === 'win32' && !await armTraceInbox(context, output, runId, dir)) return;
   let ffmpegArgs: string[] = [];
   let passthrough: string[] = [];
   // LBA-REQ-117: an ffmpeg that lists each frame's grab time as the frame passes times the frames by it.
@@ -2666,6 +2678,8 @@ let traceStatus: vscode.StatusBarItem | undefined;
 // item, and a Recheck asked for after a refused arm.
 let traceAttachments: TraceAttachments | undefined;
 let traceArmedRunId: string | undefined;
+// LBA-REQ-141 (ADR-0104): the run folder a starting capture made before arming; removed while empty if not handed over.
+let captureStartDir: string | undefined;
 type PendingTraceRun = { runId: string; runFolder: string; remedy?: string; lost?: boolean };
 let tracePending: { run: PendingTraceRun; phase: 'choices' | 'collecting' | 'reason'; dispose(): void; retire(): void } | undefined;
 let tracePendingStatus: vscode.StatusBarItem | undefined;
@@ -2821,6 +2835,20 @@ function traceStore(context: vscode.ExtensionContext, output: vscode.OutputChann
 }
 
 /**
+ * LBA-REQ-141 (ADR-0104): removes the run folder a start made but did not hand over, only while it is empty (never
+ * recursively), so an empty leftover never becomes a run. Best effort: a failure is logged and never fails the start.
+ */
+function removeEmptyRunFolder(dir: string, output: vscode.OutputChannel): void {
+  try {
+    rmdirSync(dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTEMPTY' || code === 'EEXIST') return;
+    output.appendLine(`[Traces] the empty run folder ${dir} of a start that did not begin could not be removed. ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
  * LBA-REQ-141: at a Windows capture's Start, before anything is recorded. Without `%USERPROFILE%\NITraces` the capture
  * starts as before (ADR-0100). With it, an unresolved earlier run blocks the start, and the inbox is reserved for this
  * run only while it holds no earlier trace set; the operator then starts the NI writers and confirms. False: do not
@@ -2959,9 +2987,9 @@ async function presentPendingTraces(
  * While the run's collection runs or its abandon reason is asked, its guide is kept, never replaced by a second guide
  * that would offer the run again. While the guide only waits on its choices (a hidden notification never answers), a
  * new request shows them again: the waiting guide is retired, so its late answer does nothing, and the new guide shows
- * only what the request verified now (never an inherited lost label or remedy). A run whose record is already copied or
- * abandoned is offered nothing: that outcome is shown and its guide retired. Each guide has its own status bar item, so
- * a guide that ends never hides the item of a newer one.
+ * only what the request verified now (never an inherited lost label or remedy). A run already copied or abandoned (its
+ * record, or the abandonment LBA stores while its folder is away) is offered nothing: that outcome is shown and its
+ * guide retired. Each guide has its own status bar item, so a guide that ends never hides the item of a newer one.
  */
 function showPendingTraces(context: vscode.ExtensionContext, output: vscode.OutputChannel, request: PendingTraceRun): void {
   const active = tracePending?.run.runId === request.runId ? tracePending : undefined;
@@ -2969,7 +2997,7 @@ function showPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
     output.appendLine(`[Traces] run ${request.runId}: its collection guide is already open (${active.phase === 'collecting' ? 'its traces are being collected' : 'it asks why its traces are abandoned'})`);
     return;
   }
-  const record = readTraceAttachment(request.runFolder);
+  const record = traceStore(context, output).attachment(request.runId, request.runFolder);
   if (record?.runId === request.runId && (record.state === 'copied' || record.state === 'abandoned')) {
     active?.retire();
     const message = record.state === 'copied'
@@ -3064,6 +3092,9 @@ function showPendingTraces(context: vscode.ExtensionContext, output: vscode.Outp
           continue;
         }
         output.appendLine(`[Traces] run ${runId}: traces abandoned (${reason.trim()}); the run has incomplete trace evidence and the trace inbox is free`);
+        if (readTraceAttachment(runFolder)?.state !== 'abandoned') {
+          output.appendLine(`[Traces] run ${runId}: its run folder could not take the record, so LBA keeps the abandonment and writes it there once the folder is back on this machine`);
+        }
         resolved();
         return;
       } else {

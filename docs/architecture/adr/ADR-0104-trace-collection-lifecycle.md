@@ -41,6 +41,18 @@ and `src/extension.ts` wires it into the Windows capture commands.
 
 ### Arm at Start
 
+- Start creates the run folder, `<capture root>/captures/run-<id>` (with
+  `captures` on first use), before it arms the inbox, and arming makes sure
+  that folder exists. Every armed reservation therefore names a folder its
+  capture made, so a folder that is not there later never proves that the run
+  did not start. A Start that does not hand the capture over (arming refused,
+  an earlier trace set, **Recheck**, the operator cancels its prompt, or an
+  error) disarms, then removes the run folder only while it is empty: a
+  non-recursive remove, best effort, whose failure is logged and never fails
+  the start. An empty leftover therefore never becomes the latest run. A host
+  that ends at the Start prompt leaves an armed run whose folder is present:
+  the next `resume` makes it pending and writes its record there, because the
+  operator may already have started NI I/O Trace and DETT.
 - The reservation is `lba-trace-inbox-reservation@4` in
   `<globalStorage>/trace-inbox/reservation.json`. Every window of this VS Code
   installation and profile shares it. It holds:
@@ -261,6 +273,28 @@ and `src/extension.ts` wires it into the Windows capture commands.
   is released when this window or a window that has gone owns it. While a
   live or unverified window holds the run's reservation, abandon is refused
   and writes nothing.
+- The first terminal outcome wins. Under the lock, abandon is refused when the
+  run's record, or its stored outcome (below), is already `copied` or
+  `abandoned`; the refusal names that outcome, and an earlier abandon reason
+  is kept.
+- When the run folder cannot take the record (it was moved, another disk is
+  mounted at its drive letter, or its drive is unplugged), the abandonment is
+  stored instead, under the lock and written complete (temporary name, then
+  rename), as `lba-trace-outcome@1` in
+  `<globalStorage>/trace-inbox/outcomes/run-<id>.json`: the run ID, run folder,
+  reason, attempts and time. The reservation is released only after the
+  record or the stored outcome is written; when both fail, nothing is released
+  and the error reaches the operator. The run then reads as `abandoned` with
+  its reason, never as trace-optional. Every `resume` (activation, Start and
+  *Show pending traces*) first writes up to 64 stored outcomes into their run
+  folders that are back, when the folder's record is missing or `pending` for
+  that run, and only then deletes the stored copy. A folder that already holds
+  that run's `copied` or `abandoned` record keeps it, and the stored copy is
+  deleted; another run's record, or one that cannot be read, is never
+  overwritten. Nothing here is fatal: an outcome not written yet stays and is
+  tried again. A run folder that comes back on another machine is not
+  covered: the stored outcome stays in this machine's LBA state, and there the
+  folder keeps the record it had (`pending`, or none).
 - Abandon is refused while a collection runs, after `copied`, and while the
   run's recorded helper is live or unknown, with the retry's wording: the
   inbox is not released under a helper that may still read it.
@@ -272,7 +306,8 @@ and `src/extension.ts` wires it into the Windows capture commands.
   the reservation cannot be deleted, a `pending` reservation remains for a run
   that is already terminal.
 - Under the lock, `resume` and a collection first read the run's record. When
-  it names the same run and is `copied` or `abandoned`, the reservation is
+  it names the same run and is `copied` or `abandoned`, or the run's
+  abandonment is stored, the reservation is
   released and the record is kept as it is: the run is not offered or
   collected again, so a retry never turns `copied` into `pending` or
   `abandoned` into `copied`, and the abandon reason is kept. A `copied` run
@@ -321,16 +356,14 @@ and `src/extension.ts` wires it into the Windows capture commands.
 - When the owner has gone, `resume` takes the run over (a reload starts a new
   host, so this is the usual case):
   - a pending run stays pending, and keeps its recorded helper;
-  - an armed run whose host died had no Stop, so it becomes pending. It is
-    released only when its run folder verifiably was never created: the
-    folder is missing (`ENOENT` or `ENOTDIR`) while its parent, the capture
-    root, is an existing folder that can be read. Any other answer (an
-    unplugged or unreadable capture drive, a missing root, any other error)
-    keeps the reservation, which becomes pending and keeps the run's gates
-    closed. No record is written into a folder that cannot be seen; a later
-    `resume` writes it once the folder is back. A pending run whose folder
-    verifiably was never created can be abandoned with a reason: there is no
-    folder to record it in, so only the reservation is released;
+  - an armed run whose host died had no Stop, so it becomes pending. Its run
+    folder existed when it was armed, so a folder that is not there now
+    (moved, another disk at its drive letter, an unplugged or unreadable
+    drive) never releases it: no release decision depends on the run folder.
+    The reservation becomes pending and keeps the run's gates closed. No
+    record is written into a folder that is not there; a later `resume`
+    writes it once the folder is back. Such a run is collected or abandoned
+    (see *Abandon* for an abandonment its folder cannot take);
   - a run whose record is already terminal is settled instead.
 - A live or unknown owner's reservation is left alone: no takeover, no
   release, and no abandon. An unknown owner's refusal says that the window
@@ -390,10 +423,12 @@ and `src/extension.ts` wires it into the Windows capture commands.
   this fails closed. A lock or claim that names no holder (only an
   interrupted pre-release test build leaves one), or a chain of more than 64
   recovery claims, also fails closed: it stays until the operator deletes it,
-  as the refusal says. A capture drive that is unplugged or unreadable at a
-  reload keeps an armed run's reservation (pending), so the next Start stays
-  refused until the drive is back and the run's traces are collected or
-  abandoned. A
+  as the refusal says. A run folder that is not there at a reload (moved,
+  another disk at its drive letter, an unplugged or unreadable drive) keeps an
+  armed run's reservation (pending), so the next Start stays refused until
+  the run's traces are collected or abandoned; an abandonment its folder
+  cannot take is kept in this machine's LBA state until the folder is back
+  here, and a folder that comes back on another machine is not covered. A
   host that ends while
   it publishes a lock or claim leaves a stray `.tmp` name in the storage
   folder; nothing reads or removes it. Activation can still query a foreign owner synchronously
@@ -418,13 +453,22 @@ inbox folders, and covers:
 - a second run unable to claim an unresolved inbox, from this window or
   another;
 - `pending` surviving a reload, and an armed run whose window has gone
-  becoming pending, or being released when its folder verifiably was never
-  created (missing under a readable capture root); a capture root that is
-  missing, or a run folder or root whose stat fails (`EIO`, `EACCES`), keeping
-  the reservation pending with its gates closed and no record written, and
-  the record written by `resume` once the root is back; a pending run whose
-  folder verifiably was never created abandoned with a reason, creating no
-  folder;
+  becoming pending; on a fresh capture root (no `captures` folder yet) the
+  run folder exists, empty, once the run is armed, and a host gone at the
+  Start prompt leaves a pending run whose record is in that folder; a run
+  folder moved away (its root readable, no record) never releasing the run;
+  a capture root that is missing, or a run folder or root that cannot be read
+  or written (`EIO`, `EACCES`), keeping the reservation pending with its gates
+  closed and no record written, and the record written by `resume` once the
+  root is back;
+- abandon with the run folder away storing the outcome and releasing the
+  inbox (the run reads as `abandoned` with its reason in every window), a
+  stored outcome written into the folder with its reason by `resume` once the
+  folder is back and only then removed, a collection settling a run whose
+  abandonment is stored (no collector call), and an outcome that cannot be
+  stored releasing nothing and reaching the caller; the first terminal
+  outcome winning (a second abandon keeps the first reason, in the folder or
+  stored; abandon after `copied` is refused);
 - **Traces saved** calling the collector exactly once;
 - `busy` staying pending with a retry, and a `gap` remedy kept with its
   leftovers;
@@ -501,6 +545,9 @@ inbox folders, and covers:
 synthetic profile and a fake collector:
 
 - Start arms the inbox and asks for the NI writers;
+- on a fresh capture root, the run folder exists (empty) when Start arms the
+  inbox, and a Start cancelled at its prompt disarms and removes that empty
+  folder, leaving `captures` empty;
 - Stop shows the stop-order guide, not the save guide, and creates no
   `NITraces` itself;
 - **Traces saved** collects once and checks the run copy;

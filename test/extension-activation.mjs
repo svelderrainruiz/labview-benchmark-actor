@@ -1673,6 +1673,28 @@ try {
           configStore.captureStorageRoot = storage;
           drsTraceCheck = async () => stationCheck('pass', []);
           traceCollector = async () => ({ status: 'collected', receipt: { members: [{ kind: 'dett' }, { kind: 'iotrace' }, { kind: 'iotrace' }] } });
+          // Round 10: Start creates the run folder before it arms the inbox (on first use `captures` does not exist yet),
+          // and a Start the operator cancels at its prompt disarms and removes that folder while it is still empty.
+          {
+            const answer = mockVscode.window.showInformationMessage;
+            let folderAtPrompt;
+            mockVscode.window.showInformationMessage = (message, ...rest) => {
+              if (message !== TRACE_INBOX_ARMED_MESSAGE) return answer(message, ...rest);
+              const held = JSON.parse(readFileSync(reservation, 'utf8'));
+              folderAtPrompt = held.state === 'armed' && existsSync(held.runFolder) && readdirSync(held.runFolder).length === 0 ? held.runFolder : null;
+              return Promise.resolve(undefined);
+            };
+            const captures = join(storage, 'captures');
+            assert(!existsSync(captures), 'a fresh capture root has no captures folder before its first Start');
+            try {
+              await desktopCommand.handler();
+            } finally {
+              mockVscode.window.showInformationMessage = answer;
+            }
+            assert(typeof folderAtPrompt === 'string', 'the run folder exists (empty) when Start arms the inbox and asks for the NI writers');
+            assert(!existsSync(reservation) && !existsSync(folderAtPrompt) && readdirSync(captures).length === 0,
+              'a cancelled Start disarms the inbox and removes its empty run folder, so it never becomes the latest run');
+          }
           const checksBefore = drsTraceChecks.length;
           const first = await capture();
           const armed = shown.find((call) => call.message === TRACE_INBOX_ARMED_MESSAGE);
