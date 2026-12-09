@@ -4880,16 +4880,26 @@ progressively.
   (`busy`), staging/verification on the run volume (the published folder is
   listed again after hashing; a file added before the receipt is `conflict`
   and left in place; published members stay open read-shared only until the
-  receipt is committed, so a writer, rename or delete in that window is
-  refused and the receipt's digests are the committed bytes, while a member
-  already open in another program is `conflict` with no receipt), inbox
+  receipt is committed, so a writer, rename or delete of a member in that
+  window is refused and the receipt's digests are the committed bytes, while
+  membership is guaranteed as of the last listing immediately before the
+  receipt rename and a later addition makes a retry `conflict`; a member
+  already open in another program is `conflict` with no receipt, on first
+  publication and on a retry or recovery alike), withdrawal and staging
+  cleanup that delete only files the helper staged (by name and recorded file
+  identity), leaving a folder that holds anything else in place as
+  `conflict`, inbox
   recheck (`changed`) comparing only the planner's
   candidate entries, so unrelated files stay ignored while late parts and
   competing exports are refused, no-replace publication, a run-local receipt
   that counts as evidence only when it is valid UTF-8 with canonical real UTC
   timestamps (`publishedUtc` read when publication is requested), recovery by
   verification, a matching-receipt no-op confirmed only after a final
-  stability check, and `io-error` with unconfirmed cleanup instead of a
+  stability check, a private frozen staged manifest that callbacks cannot
+  change, callbacks bounded by the deadline and the helper's exit, a
+  `verified` reply that must equal the staged manifest exactly (else
+  `io-error`), success only when the helper's output ends cleanly after its
+  terminal message, and `io-error` with unconfirmed cleanup instead of a
   retryable refusal when the helper has not exited (also after a callback
   exception, kept as `cause`), while a helper that could not be started at
   all is `io-error` with `not-started` cleanup and no wait for an exit,

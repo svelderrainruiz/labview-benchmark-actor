@@ -152,6 +152,7 @@ namespace LbaTraceCollect
         static readonly List<SafeFileHandle> sources = new List<SafeFileHandle>();
         static readonly List<string> snapshots = new List<string>();
         static readonly List<SafeFileHandle> verifiedMembers = new List<SafeFileHandle>();
+        static readonly Dictionary<string, string> stagedIdentities = new Dictionary<string, string>(StringComparer.Ordinal);
 
         public static int Run()
         {
@@ -212,9 +213,9 @@ namespace LbaTraceCollect
 
             Dictionary<string, object> plan = Expect("plan", "abort");
             if (Text(plan, "op") == "abort") { Emit("aborted", null); return; }
-            foreach (string name in Names(plan, "discard")) Discard(SafeName(name));
             List<string> members = new List<string>();
             foreach (string name in Names(plan, "members")) members.Add(SafeName(name));
+            foreach (string name in Names(plan, "discard")) Discard(SafeName(name), members);
             foreach (string name in members) sources.Add(OpenSource(name));
             foreach (SafeFileHandle source in sources) snapshots.Add(Snapshot(source));
 
@@ -261,6 +262,8 @@ namespace LbaTraceCollect
             {
                 using (SafeFileHandle target = Create(staging, members[index], FILE_WRITE, 0, FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY))
                 {
+                    // Recorded at creation: cleanup deletes a staged name only while it is still this very file.
+                    stagedIdentities[members[index]] = Identity(target);
                     Digest digest = Copy(members[index], sources[index], target);
                     RequireUnchanged(sources[index], snapshots[index]);
                     if (!FlushFileBuffers(target)) throw new HelperFailure("io-error", "A staged trace could not be flushed.");
@@ -301,11 +304,10 @@ namespace LbaTraceCollect
                 Dictionary<string, object> seal = Expect("seal", "abort");
                 if (Text(seal, "op") == "abort")
                 {
-                    // The collector did not accept the verified copy: it is withdrawn and discarded like a changed inbox,
-                    // so no folder stays published without its receipt.
+                    // The collector did not accept the verified copy: it is withdrawn like a changed inbox, so no folder
+                    // stays published without its receipt, unless it no longer holds only what was staged (conflict).
                     ReleaseVerified();
                     Withdraw();
-                    DiscardOwnStaging();
                     Emit("aborted", null);
                     return;
                 }
@@ -363,14 +365,58 @@ namespace LbaTraceCollect
             return json.Serialize(Listing(chosen));
         }
 
-        // The inbox changed after publication but before the receipt: the published folder is renamed back to owned
-        // staging (never replacing anything) so the caller's discard removes it and no incomplete set stays published.
+        // A refusal after publication but before the receipt withdraws the published folder only while it provably holds
+        // nothing but what this helper staged (OwnsStaging): it is renamed back to its staging name (never replacing
+        // anything) and only those files are deleted, so no incomplete set stays published. Anything else in it is
+        // someone else's: the folder is left, or put back, in place as a conflict, without a receipt.
         static void Withdraw()
         {
+            if (!OwnsStaging()) throw LeftInPlace();
             int status = Rename(staging, run, stagingName);
             if (status < 0)
-                throw new HelperFailure("io-error", "The inbox changed after publication and the published traces could not be withdrawn; no receipt was written.");
+            {
+                // Windows refuses the rename while a file in the folder is open, for example one that was just added.
+                if (!OwnsStaging()) throw LeftInPlace();
+                throw new HelperFailure("io-error", "The published traces could not be withdrawn; no receipt was written.");
+            }
             published = false;
+            // A file added between the check and the rename is not deleted: the folder goes back to where it was published.
+            if (OwnsStaging() && RemoveOwnStaging())
+            {
+                staging.Dispose();
+                staging = null;
+                return;
+            }
+            if (Rename(staging, run, destinationName) >= 0)
+            {
+                published = true;
+                throw LeftInPlace();
+            }
+            throw new HelperFailure("conflict", "A file was added to the trace folder while it was withdrawn; it was left in the run's staging folder.");
+        }
+
+        static HelperFailure LeftInPlace()
+        {
+            return new HelperFailure("conflict", "The published trace folder holds files this collector did not stage; it was left in place without a receipt.");
+        }
+
+        // True only while staging (or the published folder, through the same handle) holds exactly the files this helper
+        // staged: the same names, case included, as plain files with the identities recorded when they were created.
+        static bool OwnsStaging()
+        {
+            List<Entry> entries = Enumerate(staging);
+            if (entries.Count != stagedIdentities.Count) return false;
+            foreach (Entry entry in entries)
+            {
+                string identity;
+                if (entry.Directory || entry.Reparse || !stagedIdentities.TryGetValue(entry.Name, out identity)) return false;
+                int status;
+                SafeFileHandle handle = NtOpen(staging, entry.Name, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
+                if (handle == null) return false;
+                using (handle) if (Identity(handle) != identity) return false;
+            }
+            return true;
         }
 
         static Dictionary<string, object> Expect(params string[] ops)
@@ -778,6 +824,10 @@ namespace LbaTraceCollect
                     if (!entry.Directory && !entry.Reparse)
                     {
                         SafeFileHandle member = NtOpen(handle, SafeName(entry.Name), FILE_READ, FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY, out status);
+                        // Classified as Verify does for a first publication: a published trace another program holds
+                        // open incompatibly is someone else's change to the run (conflict, left untouched), not busy.
+                        if (member == null && status == STATUS_SHARING_VIOLATION)
+                            throw new HelperFailure("conflict", "A trace in the run's trace folder is open in another program; it was left untouched.");
                         if (member == null) throw new HelperFailure("io-error", "A trace in the run's trace folder could not be read.");
                         Hold(member);
                         RequireRegularFile(member);
@@ -878,8 +928,11 @@ namespace LbaTraceCollect
             }
         }
 
-        // Removes only staging and receipt files this collector names, never a trace source or a published folder.
-        static void Discard(string name)
+        // Removes only staging and receipt files this collector names, never a trace source or a published folder. A
+        // leftover staging folder from an earlier attempt is emptied only if it holds nothing but plain files named as
+        // this plan's members (the names an attempt on this inbox stages; their identities died with that attempt).
+        // Anything else in it is not provably the collector's, so the whole leftover is left untouched.
+        static void Discard(string name, List<string> members)
         {
             int status;
             SafeFileHandle handle = NtOpen(run, name, DIRECTORY_READ | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, out status);
@@ -892,33 +945,53 @@ namespace LbaTraceCollect
             {
                 FILE_ATTRIBUTE_TAG_INFO info = Tag(handle);
                 if ((info.FileAttributes & 0x400) != 0) throw new HelperFailure("unsafe-path", "Owned staging is a junction or link; it was left untouched.");
-                if ((info.FileAttributes & 0x10) != 0) RemoveChildren(handle);
+                if ((info.FileAttributes & 0x10) != 0)
+                {
+                    List<Entry> entries = Enumerate(handle);
+                    foreach (Entry entry in entries)
+                    {
+                        if (entry.Directory) throw new HelperFailure("unsafe-path", "Owned staging holds a folder; it was left untouched.");
+                        if (entry.Reparse || !members.Contains(entry.Name)) return;
+                    }
+                    foreach (Entry entry in entries)
+                    {
+                        SafeFileHandle child = NtOpen(handle, SafeName(entry.Name), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
+                        if (child == null) throw new HelperFailure("io-error", "Owned staging could not be removed.");
+                        using (child) SetDisposition(child);
+                    }
+                }
                 SetDisposition(handle);
             }
         }
 
-        static void RemoveChildren(SafeFileHandle directory)
+        // Deletes only the files this helper staged, each only while it is still the file created under that name, then
+        // the folder itself. False when the folder could not be removed, for example because it holds someone else's file.
+        static bool RemoveOwnStaging()
         {
-            foreach (Entry entry in Enumerate(directory))
+            try
             {
-                if (entry.Directory) throw new HelperFailure("unsafe-path", "Owned staging holds a folder; it was left untouched.");
-                int status;
-                SafeFileHandle child = NtOpen(directory, SafeName(entry.Name), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
-                if (child == null) throw new HelperFailure("io-error", "Owned staging could not be removed.");
-                using (child) SetDisposition(child);
+                foreach (KeyValuePair<string, string> owned in stagedIdentities)
+                {
+                    int status;
+                    SafeFileHandle child = NtOpen(staging, owned.Key, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_OPEN, FILE_NON_DIRECTORY_FILE, out status);
+                    if (child == null) continue;
+                    using (child) if (Identity(child) == owned.Value) SetDisposition(child);
+                }
+                SetDisposition(staging);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
 
         static void DiscardOwnStaging()
         {
             if (staging == null || published || staging.IsClosed) return;
-            try
-            {
-                RemoveChildren(staging);
-                SetDisposition(staging);
-            }
-            catch (Exception) { }
+            RemoveOwnStaging();
             staging.Dispose();
             staging = null;
         }

@@ -31,6 +31,8 @@ function fakeHelper(reply) {
   process.stdin = new PassThrough();
   process.stdout = new PassThrough();
   process.stderr = new PassThrough();
+  // Like a real process: its stdout closes when it exits, so a collector can tell that nothing followed.
+  process.on('exit', () => process.stdout.end());
   process.killed = false;
   let exited = false;
   const exit = () => { if (!exited) { exited = true; setImmediate(() => process.emit('exit', 0)); } };
@@ -40,8 +42,9 @@ function fakeHelper(reply) {
   let source;
   let buffer = '';
   const out = {
-    emit: (message) => process.stdout.write(`${JSON.stringify(message)}\n`),
-    raw: (text) => process.stdout.write(text),
+    // A process that has exited writes nothing more (and a PassThrough would throw on a write after end).
+    emit: (message) => { if (!process.stdout.writableEnded) process.stdout.write(`${JSON.stringify(message)}\n`); },
+    raw: (text) => { if (!process.stdout.writableEnded) process.stdout.write(text); },
     end: () => process.stdout.end(),
   };
   process.stdin.setEncoding('utf8');
@@ -435,6 +438,100 @@ test('host-free: publishedUtc is read when publication is requested, after the r
   assert.equal(result.receipt.publishedUtc, '2026-12-08T17:01:01.000Z', 'not the time the copy was staged');
   const publish = helper.sent.find((message) => message.op === 'publish');
   assert.deepEqual(JSON.parse(publish.receipt), result.receipt);
+});
+
+test('host-free: a callback that changes the staged manifest it was given changes nothing sealed or returned', async () => {
+  const forged = 'f'.repeat(64);
+  // At once: the callback edits its argument before the receipt is built.
+  const direct = scripted();
+  const result = await fake(direct, { onReady: (members) => { members[1].sha256 = forged; members[1].bytes = 99; members.pop(); } });
+  assert.equal(result.status, 'collected', result.message);
+  const publish = direct.sent.find((message) => message.op === 'publish');
+  assert.deepEqual(JSON.parse(publish.receipt), result.receipt, 'the returned receipt is the sealed text');
+  assert.deepEqual(result.receipt.members.map(({ name, bytes, sha256 }) => ({ name, bytes, sha256 })), readyMembers);
+  // Later: a retained reference is edited while the helper publishes, and the helper's verified reply has the edit.
+  let retained;
+  const late = scripted({
+    publish: (_message, out) => {
+      retained[1].sha256 = forged;
+      out.emit({ event: 'verified', members: [readyMembers[0], { ...readyMembers[1], sha256: forged }] });
+    },
+  });
+  const sealed = await fake(late, { onReady: (members) => { retained = members; } });
+  assert.equal(sealed.status, 'io-error', 'held bytes that differ from the private staged manifest are never sealed');
+  assert.equal(late.sent.at(-1).op, 'abort');
+});
+
+/** The collection result, or 'still pending' if it has not settled within `ms`. */
+async function settledWithin(promise, ms) {
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve('still pending'), ms); });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test('host-free: a callback that never settles is bounded by the deadline and by the helper\'s exit', async () => {
+  const never = () => new Promise(() => undefined);
+  const started = Date.now();
+  const deadline = scripted();
+  const timedOut = await settledWithin(fake(deadline, { onReady: never, timeoutMs: 100, exitGraceMs: 50 }), 3000);
+  assert.notEqual(timedOut, 'still pending', 'onReady outlived the deadline');
+  assert.equal(timedOut.status, 'io-error');
+  assert.match(timedOut.message, /timed out/);
+  assert.equal(timedOut.cleanup, undefined, 'the killed helper exited');
+  assert.equal(deadline.process.killed, true);
+  const dies = scripted();
+  const died = await settledWithin(fake(dies, { beforePublish: () => { dies.process.kill(); return never(); }, timeoutMs: 60_000 }), 3000);
+  assert.notEqual(died, 'still pending', 'beforePublish outlived the helper');
+  assert.equal(died.status, 'io-error');
+  assert.match(died.message, /exited before it finished/);
+  assert.equal(dies.sent.some((message) => message.op === 'publish'), false);
+  const unkillable = scripted();
+  unkillable.process.stdin.removeAllListeners('finish');
+  unkillable.process.kill = () => { unkillable.process.killed = true; };
+  const lingering = await settledWithin(fake(unkillable, { onReady: never, timeoutMs: 100, exitGraceMs: 20 }), 3000);
+  assert.notEqual(lingering, 'still pending');
+  assert.equal(lingering.status, 'io-error');
+  assert.equal(lingering.cleanup, 'unconfirmed', 'the helper did not exit after the deadline and a kill');
+  assert.ok(Date.now() - started < 5000, 'every wait was bounded');
+});
+
+test('host-free: an inconsistent verified reply is a protocol io-error, never an inbox outcome', async () => {
+  for (const members of [
+    [digest(DETT, ''), readyMembers[1]],
+    [readyMembers[1], readyMembers[0]],
+    [readyMembers[0]],
+    [...readyMembers, digest('Capture.000001.xml', '<b/>')],
+  ]) {
+    const helper = scripted({ publish: (_message, out) => out.emit({ event: 'verified', members }) });
+    const result = await fake(helper);
+    assert.equal(result.status, 'io-error', JSON.stringify(members));
+    assert.equal(helper.sent.at(-1).op, 'abort');
+  }
+});
+
+test('host-free: output after the terminal message, malformed or not, never reports success', async () => {
+  const sealed = (trailing) => scripted({ seal: (_message, out) => { out.emit({ event: 'published' }); trailing(out); } });
+  const cases = [
+    ['malformed line after published', sealed((out) => out.raw('not json\n'))],
+    ['second message after published', sealed((out) => out.emit({ event: 'published' }))],
+    ['unterminated text after published', sealed((out) => out.raw('{"event":'))],
+    ['malformed line after confirmed', compare({ destination: destination(readyMembers), receipt: JSON.stringify(previous) }, {
+      confirm: (_message, out) => { out.emit({ event: 'confirmed' }); out.raw('garbage\n'); },
+    })],
+    ['refusal after done', compare({ destination: destination(readyMembers) }, {
+      receipt: (_message, out) => { out.emit({ event: 'done' }); out.emit({ event: 'error', code: 'io-error' }); },
+    })],
+  ];
+  for (const [label, helper] of cases) {
+    const result = await fake(helper);
+    assert.equal(result.status, 'io-error', label);
+    assert.match(result.message, /after it finished/, label);
+  }
+  assert.equal((await fake(scripted())).status, 'collected', 'a helper that ends cleanly still succeeds');
 });
 
 test('host-free: Linux and unsafe paths return before any helper starts', async () => {
@@ -1123,23 +1220,25 @@ test('windows: a published trace already open in another program is a conflict, 
   ran.push('published trace open elsewhere');
 });
 
+/** Replaces the collector's `seal` line, after the helper has verified and is holding the published members. */
+const replacingSeal = (replace) => (command, args) => {
+  const child = spawnTraceCollector(command, args);
+  const write = child.stdin.write.bind(child.stdin);
+  child.stdin.write = (chunk, ...writeArgs) => (typeof chunk === 'string' && chunk.includes('"op":"seal"')
+    ? replace(child, write) : write(chunk, ...writeArgs));
+  return child;
+};
+const sealReplacements = [
+  ['abort', (_child, write) => write('{"op":"abort"}\n')],
+  ['closed', (child) => { child.stdin.end(); return true; }],
+];
+
 test('windows: an abort or a closed protocol at the seal pause withdraws the published copy and writes no receipt', native, async () => {
   const inbox = { [DETT]: 'synthetic dett', 'Capture.xml': '<a/>' };
-  // The collector's `seal` line is replaced, after the helper has verified and is holding the published members.
-  const instead = (replace) => (command, args) => {
-    const child = spawnTraceCollector(command, args);
-    const write = child.stdin.write.bind(child.stdin);
-    child.stdin.write = (chunk, ...writeArgs) => (typeof chunk === 'string' && chunk.includes('"op":"seal"')
-      ? replace(child, write) : write(chunk, ...writeArgs));
-    return child;
-  };
-  for (const [label, replace] of [
-    ['abort', (_child, write) => write('{"op":"abort"}\n')],
-    ['closed', (child) => { child.stdin.end(); return true; }],
-  ]) {
+  for (const [label, replace] of sealReplacements) {
     const fixture = tree(inbox);
     try {
-      const result = await collect(fixture, { spawn: instead(replace) });
+      const result = await collect(fixture, { spawn: replacingSeal(replace) });
       assert.equal(result.status, 'io-error', `${label}: ${result.message}`);
       assert.deepEqual(listing(fixture.run), [], `${label}: no NITraces, staging or receipt is left`);
       await expectCollected(fixture, inbox);
@@ -1148,6 +1247,110 @@ test('windows: an abort or a closed protocol at the seal pause withdraws the pub
     }
   }
   ran.push('abort at seal withdraws', 'closed protocol at seal withdraws');
+});
+
+test('windows: a file the collector did not stage survives a withdrawal at the seal pause, left in place as a conflict', native, async () => {
+  const inbox = { [DETT]: 'synthetic dett', 'Capture.xml': '<a/>' };
+  for (const [label, replace] of sealReplacements) {
+    const fixture = tree(inbox);
+    const published = join(fixture.run, 'NITraces');
+    const foreign = join(published, 'operator notes.txt');
+    try {
+      // Added after `verified`: the published members are held, but a new file can still be created in the folder.
+      const result = await collect(fixture, {
+        spawn: replacingSeal((child, write) => { writeFileSync(foreign, 'not the collector\'s'); return replace(child, write); }),
+      });
+      assert.equal(result.status, 'conflict', `${label}: ${result.message}`);
+      assert.match(result.message, /did not stage/);
+      assert.deepEqual(listing(fixture.run), ['NITraces'], `${label}: the folder is left in place and no receipt is written`);
+      assert.deepEqual(listing(published), [DETT, 'Capture.xml', 'operator notes.txt'].sort());
+      assert.equal(readFileSync(foreign, 'utf8'), 'not the collector\'s', `${label}: the foreign file is intact`);
+      assert.equal((await collect(fixture)).status, 'conflict', `${label}: a retry does not adopt the folder`);
+      assert.deepEqual(listing(fixture.run), ['NITraces']);
+    } finally {
+      fixture.cleanup();
+    }
+  }
+  ran.push('foreign file survives abort at seal', 'foreign file survives closed protocol at seal');
+});
+
+test('windows: abandoned staging cleanup deletes only the files the collector staged, by name and identity', native, async () => {
+  const fixture = tree({ [DETT]: 'x', 'Capture.xml': '<a/>' });
+  const staging = join(fixture.run, `.lba-trace-staging-${GEN}`);
+  try {
+    const result = await collect(fixture, {
+      generation: GEN,
+      onReady: () => {
+        writeFileSync(join(staging, 'operator.txt'), 'not the collector\'s');
+        rmSync(join(staging, 'Capture.xml'));
+        writeFileSync(join(staging, 'Capture.xml'), 'replaced by someone else');
+        writeFileSync(join(fixture.inbox, 'Capture.000001.xml'), '<late/>');
+      },
+    });
+    assert.equal(result.status, 'changed', result.message);
+    assert.deepEqual(listing(fixture.run), [basename(staging)], 'the leftover is kept: it is not only the collector\'s');
+    assert.deepEqual(listing(staging), ['Capture.xml', 'operator.txt'], 'only the staged DETT copy was deleted');
+    assert.equal(readFileSync(join(staging, 'Capture.xml'), 'utf8'), 'replaced by someone else', 'a replaced staged name is not deleted');
+    const retry = await collect(fixture);
+    assert.equal(retry.status, 'collected', retry.message);
+    assert.deepEqual(listing(fixture.run), [basename(staging), 'NITraces', 'trace-collection.json'], 'a later attempt leaves it too');
+    assert.deepEqual(listing(staging), ['Capture.xml', 'operator.txt']);
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('staging cleanup by identity');
+});
+
+test('windows: a published trace open in another program on a retry is a conflict, as on first publication', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  const receiptPath = join(fixture.run, 'trace-collection.json');
+  const member = join(fixture.run, 'NITraces', 'Capture.xml');
+  try {
+    await expectCollected(fixture, inbox);
+    for (const [label, prepare, expected] of [
+      ['matching receipt', () => undefined, ['NITraces', 'trace-collection.json']],
+      ['receipt recovery', () => rmSync(receiptPath), ['NITraces']],
+    ]) {
+      prepare();
+      const before = existsSync(receiptPath) ? readFileSync(receiptPath) : undefined;
+      const fd = openSync(member, 'r+');
+      let result;
+      try {
+        result = await collect(fixture);
+      } finally {
+        closeSync(fd);
+      }
+      assert.equal(result.status, 'conflict', `${label}: ${result.message}`);
+      assert.match(result.message, /open in another program/, label);
+      assert.deepEqual(listing(fixture.run), expected, `${label}: nothing is written`);
+      if (before) assert.deepEqual(readFileSync(receiptPath), before);
+      assert.equal(readFileSync(member, 'utf8'), '<a/>');
+    }
+    const recovered = await collect(fixture);
+    assert.equal(recovered.status, 'already-collected', recovered.message);
+    assert.equal(recovered.receipt.recovered, true);
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('published trace open elsewhere on retry', 'published trace open elsewhere on recovery');
+});
+
+test('windows: a file added to the published folder after the receipt commit makes a retry a conflict, not already-collected', native, async () => {
+  const inbox = { [DETT]: 'x', 'Capture.xml': '<a/>' };
+  const fixture = tree(inbox);
+  try {
+    await expectCollected(fixture, inbox);
+    const receipt = readFileSync(join(fixture.run, 'trace-collection.json'));
+    writeFileSync(join(fixture.run, 'NITraces', 'late.txt'), 'added after the receipt');
+    const retry = await collect(fixture);
+    assert.equal(retry.status, 'conflict', retry.message);
+    assert.deepEqual(readFileSync(join(fixture.run, 'trace-collection.json')), receipt, 'the receipt is untouched');
+    assert.deepEqual(listing(join(fixture.run, 'NITraces')), [DETT, 'Capture.xml', 'late.txt'].sort());
+  } finally {
+    fixture.cleanup();
+  }
+  ran.push('post-commit destination addition');
 });
 
 test('windows integration cases run', native, () => {

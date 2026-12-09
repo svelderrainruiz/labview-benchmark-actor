@@ -85,7 +85,12 @@ export interface TraceCollectionRequest {
   generation?: string;
   now?: () => Date;
   timeoutMs?: number;
-  /** Called after every member is staged and verified, before the final inbox recheck and publication. */
+  /**
+   * Called after every member is staged and verified, before the final inbox recheck and publication. It receives its
+   * own copy of the staged manifest: changing it never changes what is published, sealed or returned. Like
+   * `beforePublish`, it is bounded by `timeoutMs` and the helper's life: if either ends first the collection fails
+   * (io-error) without waiting for the callback.
+   */
   onReady?: (staged: readonly TraceInboxDigest[]) => void | Promise<void>;
   /** Called after the recheck approved the inbox, immediately before publication is requested (a test seam). */
   beforePublish?: () => void | Promise<void>;
@@ -156,10 +161,18 @@ class HelperSession {
   private readonly queue: Json[] = [];
   private waiter?: { resolve: (value: Json) => void; reject: (error: Error) => void };
   private failure?: Error;
+  private corrupt = false;
   private readonly timer: NodeJS.Timeout;
   private readonly ended: Promise<'exited' | 'not-started'>;
+  private readonly outputEnded: Promise<true>;
+  private terminate!: (error: Error) => void;
+  /** Rejects with the first session failure: the deadline, the helper's death or broken output. */
+  private readonly terminated = new Promise<never>((_resolve, reject) => {
+    this.terminate = reject;
+  });
 
   constructor(private readonly child: TraceCollectorProcess, timeoutMs: number) {
+    this.terminated.catch(() => undefined);
     this.ended = new Promise((resolve) => {
       // Only a real exit counts: an 'error' can be a failed kill while the helper still holds handles. A failed spawn
       // is different: no process was created, so there is nothing to wait for (Node never emits 'exit' for it).
@@ -168,6 +181,9 @@ class HelperSession {
         if (launchFailed(child, error)) resolve('not-started');
       });
     });
+    this.outputEnded = new Promise((resolve) => child.stdout.once('end', () => resolve(true)));
+    // The helper's death ends a pending callback wait at once; reads still drain what it wrote before it exited.
+    child.once('exit', () => this.terminate(new ProtocolError('The trace collection helper exited before it finished.')));
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => this.receive(chunk));
     child.stdout.on('end', () => this.fail(new ProtocolError('The trace collection helper exited before it finished.')));
@@ -190,10 +206,12 @@ class HelperSession {
       try {
         message = JSON.parse(line);
       } catch {
+        this.corrupt = true;
         this.fail(new ProtocolError('The trace collection helper returned an invalid response.'));
         return;
       }
       if (!message || typeof message !== 'object' || Array.isArray(message) || typeof (message as Json).event !== 'string') {
+        this.corrupt = true;
         this.fail(new ProtocolError('The trace collection helper returned an invalid response.'));
         return;
       }
@@ -203,7 +221,10 @@ class HelperSession {
   }
 
   private fail(error: Error): void {
-    if (!this.failure) this.failure = error;
+    if (!this.failure) {
+      this.failure = error;
+      this.terminate(error);
+    }
     this.deliver();
   }
 
@@ -245,14 +266,39 @@ class HelperSession {
     return message;
   }
 
-  /** Best effort: lets the helper remove its own staging before the process ends. */
-  async abort(): Promise<void> {
+  /** Best effort: lets the helper remove its own staging before the process ends. Returns its answer, if any. */
+  async abort(): Promise<Json | undefined> {
     try {
       this.send({ op: 'abort' });
-      await this.next();
+      return await this.next();
     } catch {
       // The helper discards its staging on any failure, and a later attempt discards leftovers.
+      return undefined;
     }
+  }
+
+  /**
+   * Runs a caller callback while the helper waits, but never longer than the session lives: the deadline, the helper's
+   * death or broken output rejects at once (an abandoned callback cannot hold the result), and its own error is kept.
+   */
+  async during(work: () => void | Promise<void>): Promise<void> {
+    if (this.failure) throw this.failure;
+    const pending = Promise.resolve().then(work);
+    pending.catch(() => undefined);
+    await Promise.race([pending, this.terminated]);
+  }
+
+  /**
+   * After the helper exited: true only if its stdout then closed with nothing after the last message the transaction
+   * read (no further message, no malformed line and no unterminated text), so trailing output never passes as success.
+   */
+  async closedCleanly(graceMs: number): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), graceMs);
+    });
+    const ended = await Promise.race([this.outputEnded, late]).finally(() => clearTimeout(timer));
+    return ended && !this.corrupt && this.queue.length === 0 && this.buffer.length === 0;
   }
 
   /**
@@ -372,6 +418,22 @@ function manifestOf(plan: readonly TraceInboxMember[], value: unknown): TraceInb
   return traceInboxManifest(list.map((item, index) => ({ ...plan[index], bytes: item.bytes, sha256: item.sha256 })));
 }
 
+/** A private, deep-frozen copy of a manifest: the transaction serializes and seals only this. */
+function frozen(members: readonly TraceInboxDigest[]): readonly TraceInboxDigest[] {
+  return Object.freeze(members.map((member) => Object.freeze({ ...member })));
+}
+
+/** A separate mutable copy for a callback or a result (every member field is a primitive). */
+function copied(members: readonly TraceInboxDigest[]): TraceInboxDigest[] {
+  return members.map((member) => ({ ...member }));
+}
+
+/** Exactly the staged manifest: same count, order, names, lengths and SHA-256. */
+function sameDigests(list: readonly { name: string; bytes: number; sha256: string }[], staged: readonly TraceInboxDigest[]): boolean {
+  return list.length === staged.length && list.every((item, index) => item.name === staged[index].name
+    && item.bytes === staged[index].bytes && item.sha256 === staged[index].sha256);
+}
+
 /** Exact names (case included), lengths and SHA-256 of a published folder against the source manifest. */
 function sameDestination(destination: NonNullable<Opened['destination']>, manifest: readonly TraceInboxDigest[]): boolean {
   if (destination.members.length !== manifest.length) return false;
@@ -485,6 +547,12 @@ export async function collectTraces(request: TraceCollectionRequest): Promise<Tr
       message: `The trace collection helper (Windows PowerShell) could not be started; nothing was opened or changed. ${MESSAGES['io-error']}`,
     };
   }
+  if (result && 'receipt' in result && !(await session!.closedCleanly(graceMs))) {
+    return {
+      status: 'io-error',
+      message: `The trace collection helper wrote unexpected output after it finished, so its success is not trusted. ${MESSAGES['io-error']}`,
+    };
+  }
   return result!;
 }
 
@@ -537,9 +605,9 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
   const discard = state.run.map((entry) => entry.name).filter((name) => OWNED.some((pattern) => pattern.test(name)));
   const mode = state.destination ? 'compare' : 'stage';
   session.send({ op: 'plan', mode, members: plan.map((member) => member.name), discard });
-  const receipt = (members: TraceInboxDigest[], recovered: boolean, publishedUtc = tx.now().toISOString()): TraceCollectionReceipt => ({
+  const receipt = (members: readonly TraceInboxDigest[], recovered: boolean, publishedUtc = tx.now().toISOString()): TraceCollectionReceipt => ({
     schema: TRACE_COLLECTION_SCHEMA, status: 'collected', generation: tx.generation, startedUtc: tx.startedUtc,
-    publishedUtc, recovered, members,
+    publishedUtc, recovered, members: copied(members),
   });
 
   if (state.destination) {
@@ -587,12 +655,13 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
   }
 
   const ready = await session.expect('ready');
-  let manifest: TraceInboxDigest[];
+  let staged: readonly TraceInboxDigest[];
   try {
-    manifest = manifestOf(plan, ready.members);
+    staged = frozen(manifestOf(plan, ready.members));
     // Size check only: the receipt is rebuilt with its publication time below, and toISOString() has a fixed length.
-    receiptText(receipt(manifest, false, tx.startedUtc));
-    await tx.onReady?.(manifest);
+    receiptText(receipt(staged, false, tx.startedUtc));
+    // The callback gets its own copy, so nothing it changes (now or later) reaches what is sealed or returned.
+    await session.during(() => tx.onReady?.(copied(staged)));
   } catch (error) {
     await session.abort();
     throw error;
@@ -603,9 +672,9 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
   let collectedText: string;
   try {
     requireSamePlan(plan, listing(recheck.inbox));
-    await tx.beforePublish?.();
+    await session.during(() => tx.beforePublish?.());
     // Read after the final recheck, when publication is requested, never when the copy was staged.
-    collected = receipt(manifest, false);
+    collected = receipt(staged, false);
     collectedText = receiptText(collected);
   } catch (error) {
     await session.abort();
@@ -613,17 +682,20 @@ async function transact(session: HelperSession, tx: Transaction): Promise<TraceC
   }
   session.send({ op: 'publish', receipt: collectedText });
   // The helper has published and re-hashed the copy, and holds every member read-shared only until the receipt is
-  // committed: the receipt is sealed only if those held bytes are the staged manifest.
+  // committed: the receipt is sealed only if those held bytes are exactly the private staged manifest. Any other
+  // reply here (malformed, empty, reordered or different) is a protocol failure, never an inbox outcome.
   const verified = await session.expect('verified');
   try {
-    if (!sameTraceInboxManifest(manifestOf(plan, verified.members), manifest)) {
+    if (!sameDigests(digests(verified.members), staged)) {
       throw new ProtocolError('The trace collection helper published a copy that does not match the staged traces.');
     }
   } catch (error) {
-    await session.abort();
+    // Withdrawing the published folder can find files this collector did not stage: then it is left in place.
+    const reply = await session.abort();
+    if (reply?.event === 'error' && reply.code === 'conflict') throw new Refusal('conflict', helperMessage('conflict', reply.message));
     throw error;
   }
   session.send({ op: 'seal' });
   await session.expect('published');
-  return { status: 'collected', receipt: collected };
+  return { status: 'collected', receipt: { ...collected, members: copied(staged) } };
 }
