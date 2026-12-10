@@ -429,7 +429,7 @@ Windows safe-handle/no-replace primitives, the durable lifecycle boundary
 for #206/#207/#208, and the remaining native/release gates. LBA 3.1.0 bundles
 DRS v0.3.0 (#216); Linux routes are unchanged.
 
-### 3.13 Issue-filing pipeline view — addresses LBA-REQ-131, LBA-REQ-132, LBA-REQ-133
+### 3.13 Issue-filing pipeline view — addresses LBA-REQ-131, LBA-REQ-132, LBA-REQ-133, LBA-REQ-142
 
 `fileWithConfirmation` (`src/issueFiling.ts`, ADR-0105) is the one pipeline
 for #205 findings and #208 manual-test reports. In order, with zero GitHub
@@ -437,7 +437,9 @@ requests before step 4: (1) refuse a run not declared an icon editor or
 actor-framework test or benchmark run, any attachment (#221 HOLD) and a bad
 kind, fingerprint or title, and any evidence outside decision 7's structured
 fields; (2) require the machine's SBOM digest (operator
-decision 10 Dec); (3) redact paths and user names and append
+decision 10 Dec) from `machineSbomProvider` (`src/machineSbom.ts`,
+LBA-REQ-142), which hashes the CycloneDX 1.5 file that every capture Start
+rebuilds with `vipm sbom` from each copy's `runner_dependencies.vipc`; (3) redact paths and user names and append
 `LBA machine SBOM:` and `LBA fingerprint:`; (4) list the target's open issues
 for that fingerprint line, failing closed; (5) freeze the preview and ask once;
 (6) re-check the account and the duplicate listing, then comment on the duplicate or create the issue

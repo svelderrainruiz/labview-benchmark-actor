@@ -11,6 +11,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 - `labviewBenchmarkActor.runClassification` (#204, LBA-REQ-133): each capture records what it is for in
   `capture.json` at Start (default `none`, not for filing). A finding can be filed as a public issue only when its
   capture recorded a matching icon editor or Actor Framework test or benchmark run.
+- Machine SBOM at capture Start (#242, LBA-REQ-142). Every capture Start rebuilds
+  `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`, one CycloneDX 1.5 document for the machine, from the
+  `runner_dependencies.vipc` of each plugins copy listed in the new `labviewBenchmarkActor.machineSbomCopies` setting,
+  with `vipm sbom` (VIPM Pro required). The SBOM stays on the machine. When it cannot be built (no copies, VIPM
+  Community, a VIPM error or timeout), the capture still starts, the SBOM is absent, and `capture.json` records why.
+  Issue filing gets only the SHA-256, from the exported `machineSbomProvider`, and is refused while the SBOM is absent
+  or invalid.
 
 ## [3.1.0] - 2026-12-10
 

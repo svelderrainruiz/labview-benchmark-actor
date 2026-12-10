@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import type { MachineSbomRecord } from './machineSbom';
 import type { RunClassification } from './runClassification';
 
 export type CaptureWorkload = 'labview-launch' | 'desktop-capture';
@@ -21,6 +22,8 @@ export interface CaptureMetadata {
   stopUtcOffsetMinutes?: number;
   /** LBA-REQ-133: labviewBenchmarkActor.runClassification at Start; only a recorded IE/AF test or benchmark run may be filed. */
   runClassification?: RunClassification;
+  /** LBA-REQ-142: the machine SBOM regenerated at this Start (status, digest, VIPM edition, reason); never a path. */
+  machineSbom?: MachineSbomRecord;
 }
 
 /**

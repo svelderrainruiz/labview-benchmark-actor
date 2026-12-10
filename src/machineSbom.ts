@@ -1,0 +1,357 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import * as path from 'node:path';
+
+/**
+ * LBA-REQ-142 (#242, operator 10 Dec): the machine SBOM that issue filing needs. One combined CycloneDX 1.5 document
+ * per machine, built at every capture Start from each plugins copy's runner_dependencies.vipc with the VIPM CLI
+ * (VIPM Pro required). It stays on this machine; only its SHA-256 is ever public. No vscode import: host-free.
+ */
+export const MACHINE_SBOM_DISPLAY_PATH = String.raw`%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`;
+export const MACHINE_SBOM_MAX_BYTES = 64 * 1024 * 1024;
+export const MACHINE_SBOM_SPEC_VERSION = '1.5';
+/** Where each plugins copy keeps its CI runner VI package configuration (icon editor, then Actor Framework). */
+export const RUNNER_VIPC_CANDIDATES: readonly string[] = Object.freeze([
+  path.join('.github', 'actions', 'apply-vipc', 'runner_dependencies.vipc'),
+  path.join('Tooling', 'deployment', 'runner_dependencies.vipc'),
+  'runner_dependencies.vipc',
+]);
+export const VIPM_TIMEOUT_SECONDS = 120;
+const MACHINE_REF = 'lba-machine';
+
+/** `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`, or undefined when LOCALAPPDATA is not an absolute path. */
+export function machineSbomPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const base = env.LOCALAPPDATA;
+  if (typeof base !== 'string' || base === '' || !path.isAbsolute(base)) return undefined;
+  return path.join(base, 'VITechnologies', 'ecosystem', 'sbom', 'machine.cdx.json');
+}
+
+export type MachineSbomCheck = { readonly ok: true; readonly sha256: string } | { readonly ok: false; readonly refusal: string };
+
+export class MachineSbomRefusal extends Error {}
+
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** The minimal CycloneDX 1.5 structure LBA accepts, or the one-line reason it does not. */
+export function cycloneDxProblem(document: unknown, requireComponents = true): string | undefined {
+  if (!isObject(document)) return 'it is not a JSON object';
+  if (document.bomFormat !== 'CycloneDX') return 'bomFormat is not CycloneDX';
+  if (document.specVersion !== MACHINE_SBOM_SPEC_VERSION) return `specVersion is not ${MACHINE_SBOM_SPEC_VERSION}`;
+  if (!isObject(document.metadata)) return 'it has no metadata object';
+  if (document.serialNumber !== undefined && (typeof document.serialNumber !== 'string' || !/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(document.serialNumber))) {
+    return 'serialNumber is not a urn:uuid';
+  }
+  if (document.components === undefined && !requireComponents) return undefined;
+  if (!Array.isArray(document.components)) return 'it has no components array';
+  const bad = document.components.findIndex((c) => !isObject(c) || typeof c.type !== 'string' || typeof c.name !== 'string' || c.name === '');
+  if (bad >= 0) return `component ${bad} has no type or name`;
+  return undefined;
+}
+
+/**
+ * Reads the machine SBOM now and returns its lowercase SHA-256, computed over the same bytes that were validated,
+ * or a one-line refusal that names no local path or user name.
+ */
+export function checkMachineSbom(file: string | undefined): MachineSbomCheck {
+  const refuse = (reason: string): MachineSbomCheck => ({ ok: false, refusal: `No valid machine SBOM: ${reason}.` });
+  if (file === undefined) return refuse('%LOCALAPPDATA% is not set');
+  let bytes: Buffer;
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile()) return refuse(`${MACHINE_SBOM_DISPLAY_PATH} is not a regular file`);
+    if (stat.size > MACHINE_SBOM_MAX_BYTES) return refuse(`${MACHINE_SBOM_DISPLAY_PATH} is larger than 64 MiB`);
+    bytes = readFileSync(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return refuse(code === 'ENOENT'
+      ? `${MACHINE_SBOM_DISPLAY_PATH} does not exist; a capture Start with VIPM Pro writes it`
+      : `${MACHINE_SBOM_DISPLAY_PATH} could not be read (${code ?? 'error'})`);
+  }
+  if (bytes.length > MACHINE_SBOM_MAX_BYTES) return refuse(`${MACHINE_SBOM_DISPLAY_PATH} is larger than 64 MiB`);
+  let document: unknown;
+  try {
+    document = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return refuse(`${MACHINE_SBOM_DISPLAY_PATH} is not JSON`);
+  }
+  const problem = cycloneDxProblem(document);
+  if (problem) return refuse(`${MACHINE_SBOM_DISPLAY_PATH} is not a CycloneDX ${MACHINE_SBOM_SPEC_VERSION} document (${problem})`);
+  return { ok: true, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/**
+ * The `machineSbom` dependency of fileWithConfirmation: reads the file at every call and throws the refusal. Without an
+ * argument it reads %LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json; an explicit undefined refuses.
+ */
+export function machineSbomProvider(...file: [] | [string | undefined]): () => Promise<{ readonly sha256: string }> {
+  return async () => {
+    const result = checkMachineSbom(file.length === 0 ? machineSbomPath() : file[0]);
+    if (!result.ok) throw new MachineSbomRefusal(result.refusal);
+    return { sha256: result.sha256 };
+  };
+}
+
+export interface VipmRun {
+  /** Exit code, or null when the process did not exit by itself (killed at the timeout, or could not start). */
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly timedOut: boolean;
+}
+export type VipmRunner = (args: readonly string[], timeoutMs: number) => Promise<VipmRun>;
+
+/** Runs `vipm` from PATH without a shell, non-interactively, killed at the timeout (VIPM can hang after GUI use). */
+export const runVipm: VipmRunner = (args, timeoutMs) => new Promise((resolve) => {
+  execFile('vipm', [...args], {
+    timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8',
+    env: { ...process.env, VIPM_NONINTERACTIVE: '1' },
+  }, (error, stdout) => {
+    const failure = error as (NodeJS.ErrnoException & { code?: number | string; killed?: boolean; signal?: string }) | null;
+    const timedOut = Boolean(failure && failure.killed && failure.signal);
+    const code = !failure ? 0 : typeof failure.code === 'number' && !timedOut ? failure.code : null;
+    resolve({ code, stdout: String(stdout ?? ''), timedOut });
+  });
+});
+
+/** What capture Start records about the machine SBOM in capture-meta.json; never a path or user name. */
+export interface MachineSbomRecord {
+  readonly status: 'present' | 'absent';
+  readonly generatedAt: string;
+  readonly sha256?: string;
+  readonly vipmEdition?: string;
+  /** The exit code of the VIPM CLI call that failed; null when it was killed at the timeout or could not start. */
+  readonly vipmExitCode?: number | null;
+  readonly reason?: string;
+}
+
+export interface RegenerateMachineSbomOptions {
+  readonly file: string | undefined;
+  /** labviewBenchmarkActor.machineSbomCopies: absolute folders of the icon editor and Actor Framework copies. */
+  readonly copies: unknown;
+  readonly run?: VipmRunner;
+  readonly now?: () => Date;
+  readonly timeoutSeconds?: number;
+}
+
+const vipmFailure = (command: string, result: VipmRun): string => {
+  if (result.timedOut || result.code === 124) return `${command} timed out`;
+  if (result.code === 6) return `${command} refused: VIPM Pro is required (exit 6, entitlement error)`;
+  if (result.code === null) return `${command} could not run (is the VIPM CLI on PATH?)`;
+  return `${command} failed with exit code ${result.code}`;
+};
+
+/** The copies setting as unique absolute folders, or a reason it cannot be used. */
+export function machineSbomCopies(value: unknown): readonly string[] | string {
+  if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
+    return 'labviewBenchmarkActor.machineSbomCopies lists no plugins copies';
+  }
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || !path.isAbsolute(entry))) {
+    return 'labviewBenchmarkActor.machineSbomCopies must list absolute folders';
+  }
+  const seen = new Set<string>();
+  return (value as string[]).map((entry) => path.resolve(entry)).filter((entry) => {
+    const key = process.platform === 'win32' ? entry.toLowerCase() : entry;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** The copy's runner_dependencies.vipc: exactly one of RUNNER_VIPC_CANDIDATES must be a file. */
+export function runnerVipc(copy: string): string | undefined {
+  const found = RUNNER_VIPC_CANDIDATES.map((relative) => path.join(copy, relative)).filter((candidate) => {
+    try {
+      return statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  });
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/**
+ * Regenerates the machine SBOM, as every capture Start does. The previous file is removed first, so any failure leaves
+ * the SBOM absent and filing refused; the capture itself is never held up by the result.
+ */
+export async function regenerateMachineSbom(options: RegenerateMachineSbomOptions): Promise<MachineSbomRecord> {
+  const now = options.now ?? (() => new Date());
+  const run = options.run ?? runVipm;
+  const timeoutSeconds = options.timeoutSeconds ?? VIPM_TIMEOUT_SECONDS;
+  const timeoutMs = (timeoutSeconds + 30) * 1000;
+  const generatedAt = now().toISOString();
+  const absent = (reason: string, extra: Partial<MachineSbomRecord> = {}): MachineSbomRecord => ({ status: 'absent', generatedAt, ...extra, reason });
+  const file = options.file;
+  if (file === undefined) return absent('%LOCALAPPDATA% is not set');
+  const folder = path.dirname(file);
+  const work = path.join(folder, `work-${randomUUID()}`);
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    try {
+      writeFileSync(file, '');
+    } catch {
+      // Both failed: the check below still refuses any document that does not validate.
+    }
+    return absent('the previous machine SBOM could not be removed');
+  }
+  const copies = machineSbomCopies(options.copies);
+  if (typeof copies === 'string') return absent(copies);
+  const inputs: { name: string; vipc: string }[] = [];
+  for (const copy of copies) {
+    const vipc = runnerVipc(copy);
+    if (!vipc) return absent(`the copy ${path.basename(copy)} has no single runner_dependencies.vipc`);
+    inputs.push({ name: path.basename(copy), vipc });
+  }
+
+  const about = await run(['--json', 'about'], timeoutMs);
+  if (about.code !== 0) return absent(vipmFailure('vipm --json about', about), { vipmExitCode: about.code });
+  let edition: string | undefined;
+  try {
+    const parsed: unknown = JSON.parse(about.stdout);
+    edition = isObject(parsed) && typeof parsed.edition === 'string' ? parsed.edition : undefined;
+  } catch {
+    edition = undefined;
+  }
+  if (edition === undefined) return absent('vipm --json about did not report an edition');
+  if (!/^pro/i.test(edition)) return absent(`VIPM ${edition} edition: VIPM Pro is required`, { vipmEdition: edition });
+
+  try {
+    mkdirSync(work, { recursive: true });
+    const parts: { name: string; bom: Record<string, unknown> }[] = [];
+    for (const [index, input] of inputs.entries()) {
+      const output = path.join(work, `copy-${index}.cdx.json`);
+      const result = await run([
+        'sbom', input.vipc, '--format', 'cyclonedx', '--schema-version', MACHINE_SBOM_SPEC_VERSION,
+        '--product-name', input.name, '--output', output, '--timeout', String(timeoutSeconds),
+      ], timeoutMs);
+      if (result.code !== 0) return absent(vipmFailure(`vipm sbom for ${input.name}`, result), { vipmEdition: edition, vipmExitCode: result.code });
+      let bom: unknown;
+      try {
+        bom = JSON.parse(readFileSync(output, 'utf8').replace(/^\uFEFF/, ''));
+      } catch {
+        return absent(`vipm sbom for ${input.name} wrote no readable JSON`, { vipmEdition: edition });
+      }
+      const problem = cycloneDxProblem(bom, false);
+      if (problem) return absent(`vipm sbom for ${input.name} wrote no CycloneDX ${MACHINE_SBOM_SPEC_VERSION} document (${problem})`, { vipmEdition: edition });
+      parts.push({ name: input.name, bom: bom as Record<string, unknown> });
+    }
+    const combined = combineCycloneDx(parts, generatedAt, `urn:uuid:${randomUUID()}`);
+    const staged = path.join(work, 'machine.cdx.json');
+    writeFileSync(staged, `${JSON.stringify(combined, null, 2)}\n`);
+    renameSync(staged, file);
+  } catch (error) {
+    return absent(`the machine SBOM could not be written (${(error as NodeJS.ErrnoException).code ?? 'error'})`, { vipmEdition: edition });
+  } finally {
+    try {
+      rmSync(work, { recursive: true, force: true });
+    } catch {
+      // A leftover work folder holds only per-copy documents; the next Start uses a new one.
+    }
+  }
+  const check = checkMachineSbom(file);
+  if (!check.ok) return absent(check.refusal.replace(/^No valid machine SBOM: |\.$/g, ''), { vipmEdition: edition });
+  return { status: 'present', generatedAt, sha256: check.sha256, vipmEdition: edition };
+}
+
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => (isObject(v)
+  ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))
+  : v));
+
+/**
+ * One CycloneDX 1.5 document from the per-copy documents the VIPM CLI wrote: each copy's product becomes a component
+ * the machine depends on, identical packages are listed once, and a bom-ref two copies use for different content is
+ * renamed in the later copy so every bom-ref stays unique.
+ */
+export function combineCycloneDx(parts: readonly { readonly name: string; readonly bom: Record<string, unknown> }[], timestamp: string, serialNumber: string): Record<string, unknown> {
+  const components: Record<string, unknown>[] = [];
+  const byRef = new Map<string, string>();
+  const anonymous = new Set<string>();
+  const dependencies = new Map<string, Set<string>>();
+  const toolComponents: unknown[] = [];
+  const legacyTools: unknown[] = [];
+  const rootDependsOn: string[] = [];
+  const add = (component: Record<string, unknown>, rename: Map<string, string>, prefix: string): string | undefined => {
+    const ref = typeof component['bom-ref'] === 'string' ? component['bom-ref'] : undefined;
+    if (ref === undefined) {
+      const key = canonical(component);
+      if (!anonymous.has(key)) {
+        anonymous.add(key);
+        components.push(component);
+      }
+      return undefined;
+    }
+    const content = canonical(component);
+    const existing = byRef.get(ref);
+    if (existing === undefined || existing === content) {
+      if (existing === undefined) {
+        byRef.set(ref, content);
+        components.push(component);
+      }
+      rename.set(ref, ref);
+      return ref;
+    }
+    let renamed = `${prefix}:${ref}`;
+    for (let n = 2; byRef.has(renamed); n += 1) renamed = `${prefix}-${n}:${ref}`;
+    byRef.set(renamed, content);
+    components.push({ ...component, 'bom-ref': renamed });
+    rename.set(ref, renamed);
+    return renamed;
+  };
+  for (const [index, part] of parts.entries()) {
+    const rename = new Map<string, string>();
+    const prefix = `copy-${index}`;
+    const metadata = isObject(part.bom.metadata) ? part.bom.metadata : {};
+    const product: Record<string, unknown> = isObject(metadata.component)
+      ? { ...metadata.component }
+      : { type: 'application', name: part.name };
+    if (typeof product['bom-ref'] !== 'string') product['bom-ref'] = `${prefix}:${part.name}`;
+    const productRef = add(product, rename, prefix);
+    if (productRef) rootDependsOn.push(productRef);
+    for (const component of Array.isArray(part.bom.components) ? part.bom.components : []) {
+      if (isObject(component)) add(component, rename, prefix);
+    }
+    const tools = metadata.tools;
+    if (Array.isArray(tools)) legacyTools.push(...tools);
+    else if (isObject(tools) && Array.isArray(tools.components)) toolComponents.push(...tools.components);
+    for (const dependency of Array.isArray(part.bom.dependencies) ? part.bom.dependencies : []) {
+      if (!isObject(dependency) || typeof dependency.ref !== 'string') continue;
+      const ref = rename.get(dependency.ref) ?? dependency.ref;
+      const set = dependencies.get(ref) ?? new Set<string>();
+      for (const on of Array.isArray(dependency.dependsOn) ? dependency.dependsOn : []) {
+        if (typeof on === 'string') set.add(rename.get(on) ?? on);
+      }
+      dependencies.set(ref, set);
+    }
+  }
+  const unique = (items: unknown[]): unknown[] => {
+    const seen = new Set<string>();
+    return items.filter((item) => {
+      const key = canonical(item);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  const tools = toolComponents.length > 0 || legacyTools.length === 0
+    ? { components: unique([...toolComponents, ...legacyTools.map((tool) => (isObject(tool)
+      ? { type: 'application', name: String(tool.name ?? 'unknown'), ...(tool.version ? { version: tool.version } : {}), ...(tool.vendor ? { publisher: tool.vendor } : {}) }
+      : tool))]) }
+    : unique(legacyTools);
+  return {
+    $schema: 'http://cyclonedx.org/schema/bom-1.5.schema.json',
+    bomFormat: 'CycloneDX',
+    specVersion: MACHINE_SBOM_SPEC_VERSION,
+    serialNumber,
+    version: 1,
+    metadata: {
+      timestamp,
+      tools,
+      component: { 'bom-ref': MACHINE_REF, type: 'platform', name: 'LBA machine' },
+    },
+    components,
+    dependencies: [
+      { ref: MACHINE_REF, dependsOn: rootDependsOn },
+      ...[...dependencies].map(([ref, on]) => ({ ref, dependsOn: [...on] })),
+    ],
+  };
+}

@@ -37,6 +37,7 @@ labviewBenchmarkActor.desktopCaptureIntervalSeconds,setting,,,
 labviewBenchmarkActor.captureMaxFps,setting,,LBA-REQ-112;LBA-REQ-116;LBA-SYS-REQ-009,
 labviewBenchmarkActor.captureStorageRoot,setting,,LBA-REQ-108;LBA-SYS-REQ-001,
 labviewBenchmarkActor.runClassification,setting,,LBA-REQ-133,T-133
+labviewBenchmarkActor.machineSbomCopies,setting,,LBA-REQ-142,T-142
 labviewBenchmarkActor.captureMinFreeGiB,setting,,LBA-REQ-108;LBA-SYS-REQ-002,
 labviewBenchmarkActor.captureRingMiB,setting,,LBA-REQ-109;LBA-SYS-REQ-004,
 labviewBenchmarkActor.captureTdms,setting,,LBA-REQ-110;LBA-SYS-REQ-004,

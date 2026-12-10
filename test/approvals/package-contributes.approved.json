@@ -208,6 +208,15 @@
         "markdownDescription": "Path to the LabVIEW executable to launch for a capture. Leave empty to auto-detect LabVIEW 2026 on Windows or `/usr/local/natinst/LabVIEW-2026-64/labview` on Ubuntu.",
         "type": "string"
       },
+      "labviewBenchmarkActor.machineSbomCopies": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "markdownDescription": "Absolute folders of this machine's icon editor and Actor Framework plugins copies. At every capture Start, LBA rebuilds the machine SBOM `%LOCALAPPDATA%\\VITechnologies\\ecosystem\\sbom\\machine.cdx.json` (CycloneDX 1.5) from each copy's `runner_dependencies.vipc` with the VIPM CLI, which needs VIPM Pro. The SBOM stays on this machine; a filed issue carries only its SHA-256. When the list is empty, VIPM is not Pro or the VIPM CLI fails, the capture still starts but the SBOM is absent, and no finding can be filed as an issue until a later Start writes it.",
+        "scope": "machine",
+        "type": "array"
+      },
       "labviewBenchmarkActor.mprrIterations": {
         "default": 5,
         "markdownDescription": "How many LabVIEW launches the mprr capture measures to build the launchMs trend.",

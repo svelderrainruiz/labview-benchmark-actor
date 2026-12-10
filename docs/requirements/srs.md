@@ -189,8 +189,9 @@ progressively.
 | LBA-REQ-130 | The extension shall create issues and comments only on `labview-benchmark-actor-plugins/labview-icon-editor`, `labview-benchmark-actor-plugins/actor-framework`, `labview-benchmark-actor-plugins/diadem-reviewer-station` and `svelderrainruiz/labview-benchmark-actor`, and refuse every other target, including every `ni` repository, before sending any GitHub request that writes. | The plugins copies are frozen, permanent issue homes; a finding or report must never reach ni (#203, epic #202 decision 1; ADR-0101). | Exact case-insensitive owner/name matching; before each issue or comment POST resolve the current target with GET and require the same `full_name`; refuse malformed targets, foreign forks, renames, transfers and failed resolution with zero writes; disable redirects on writes too; read-only ni access remains possible. | Host-free fake-transport tests (T-130). |
 | LBA-REQ-131 | The extension shall create an issue or comment, as the GitHub account signed in to VS Code, only after showing the developer its target, title, labels, body and every attachment and receiving the developer's explicit confirmation for that issue or comment. | Issues on the public copies are permanent and carry the developer's name (#204, epic #202 decision 2; ADR-0105). | Read-only preview document, a non-modal review-complete step, then one modal per issue; cancel or dismissal writes nothing; a frozen preview is what is written; the only credential is the VS Code `github` session (`public_repo`), prompting sign-in when absent, never a token from settings, environment, disk or the gh CLI; a changed account after preview refuses with zero writes. | Host-free fake-auth and fake-transport tests (T-131). |
 | LBA-REQ-132 | The extension shall offer a comment on the open issue of the target repository that contains the visible line `LBA fingerprint: <fingerprint>`, instead of a new issue, whenever one exists; each issue it files ends with that line. | A finding or report already open is commented on, not filed again (#204, decision 3; ADR-0105). | 16 lowercase hex digits; a bounded scan of every open issue (pull requests excluded) for the exact whole line; a match offers only the comment or cancel; closed issues do not block; any failure or more than 1,000 open issues refuses before the preview; a duplicate that changed while the preview was open refuses with zero writes. | Host-free tests (T-132). |
-| LBA-REQ-133 | The extension shall put in a filed issue or attachment only the evidence fields of operator decision 7, with local paths and user names redacted and screenshots limited to LabVIEW and icon editor or actor-framework windows, and only for runs whose capture recorded an icon editor or actor-framework test or benchmark run at Start, and only when a valid SBOM exists for the run's machine; any other run is refused for public repositories. | All four targets are public; decision 7 is a scoped exception to the metadata-only rule, and filing needs the machine's SBOM (operator, 10 Dec; ADR-0105). | Windows drive, UNC, forward-slash, drive-relative and home paths, POSIX absolute paths (from the path start to the line end), the OS user names and the GitHub login are replaced before preview; any run whose capture did not record a matching IE/AF test or benchmark classification at Start is refused before any request; the body is built only from decision 7's structured fields, with free text and unknown fields refused, one-line fields escaped to plain text, and titles over 256 and bodies over 65,536 characters refused; attachments are refused while #221 holds; no valid machine SBOM refuses before any request, and only its SHA-256 is public. | Host-free redaction corpus and refusal tests (T-133); machine-SBOM provider and native acceptance pending. |
+| LBA-REQ-133 | The extension shall put in a filed issue or attachment only the evidence fields of operator decision 7, with local paths and user names redacted and screenshots limited to LabVIEW and icon editor or actor-framework windows, and only for runs whose capture recorded an icon editor or actor-framework test or benchmark run at Start, and only when a valid SBOM exists for the run's machine; any other run is refused for public repositories. | All four targets are public; decision 7 is a scoped exception to the metadata-only rule, and filing needs the machine's SBOM (operator, 10 Dec; ADR-0105). | Windows drive, UNC, forward-slash, drive-relative and home paths, POSIX absolute paths (from the path start to the line end), the OS user names and the GitHub login are replaced before preview; any run whose capture did not record a matching IE/AF test or benchmark classification at Start is refused before any request; the body is built only from decision 7's structured fields, with free text and unknown fields refused, one-line fields escaped to plain text, and titles over 256 and bodies over 65,536 characters refused; attachments are refused while #221 holds; no valid machine SBOM refuses before any request, and only its SHA-256 is public. | Host-free redaction corpus and refusal tests (T-133); the machine-SBOM provider is LBA-REQ-142; native acceptance pending. |
 | LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; DRS v0.3.0 pinned (#216); VMware acceptance pending. |
+| LBA-REQ-142 | The extension shall rebuild the machine SBOM `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json` with the VIPM CLI at every capture Start, and give issue filing its lowercase SHA-256 only while that file is a CycloneDX 1.5 document. | Filing is refused until a valid SBOM exists for the machine; it is one combined CycloneDX document built from each plugins copy's `runner_dependencies.vipc` (VIPM Pro, no Grype), stays local and is regenerated at every Start (operator, 10 Dec; #242, ecosystem#106). | Start removes the previous file, checks `vipm --json about` reports Pro, runs `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name <copy> --output <file> --timeout 120` per copy listed in `labviewBenchmarkActor.machineSbomCopies`, combines them and renames the result into place; any failure leaves the SBOM absent without stopping the capture and is recorded in `capture.json` without a path; the vscode-free provider returns the SHA-256 of the validated bytes or a one-line refusal (missing, not JSON, not CycloneDX 1.5, no metadata or components). | Host-free scripted-VIPM tests (T-142); laptop run with VIPM 26.3.2 Pro and the Community refusal. |
 
 ---
 
@@ -4938,8 +4939,8 @@ progressively.
     lowercase SHA-256, filing is refused before any request. The body carries
     only `LBA machine SBOM: sha256:<digest>`.
 - Verification: `test/issue-filing.mjs` (T-133), redaction corpus and refusals.
-- Change Guidance: The machine-SBOM provider comes from the ecosystem
-  installer work; screenshot transport from #221. Neither is claimed here.
+- Change Guidance: The machine-SBOM provider is LBA-REQ-142 (`machineSbomProvider`);
+  screenshot transport comes from #221, which is not claimed here.
 
 ### LBA-REQ-141: Post-Stop NI trace inbox attachment
 
@@ -5098,6 +5099,58 @@ progressively.
   #206/#207 own runner integration; #208 consumes the incomplete-evidence gate.
   DRS #103 is under review and does not authorize an unreleased LBA pin.
 
+### LBA-REQ-142: The machine SBOM is rebuilt at every capture Start and gates filing
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall rebuild the machine SBOM
+  `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json` with the
+  VIPM CLI at every capture Start, and give issue filing its lowercase
+  SHA-256 only while that file is a CycloneDX 1.5 document.
+- Rationale: On 10 Dec the operator decided that filing is refused until a
+  valid SBOM exists for the machine; the SBOM is one combined CycloneDX
+  document per machine, built from each plugins copy's
+  `runner_dependencies.vipc` with the VIPM CLI (VIPM Pro required; no Grype),
+  stays on the machine and is regenerated at every capture Start
+  (#242, ecosystem#106). LBA-REQ-133 consumes the digest.
+- Acceptance Criteria:
+  - `labviewBenchmarkActor.machineSbomCopies` (machine scope) lists the
+    absolute folders of the icon editor and Actor Framework copies. Each copy
+    has exactly one `runner_dependencies.vipc` at
+    `.github\actions\apply-vipc\`, `Tooling\deployment\` or its root.
+  - Start first removes the previous file, then runs `vipm --json about`
+    (exit 6 under VIPM Community, since `--json` needs Pro; an edition that
+    is not Pro is refused), then for each copy
+    `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name
+    <copy folder name> --output <work file> --timeout 120`, with
+    `VIPM_NONINTERACTIVE=1`, no shell, and each call killed 30 s after its
+    CLI timeout. The per-copy documents are combined into one: each copy's
+    product is a component the `lba-machine` platform depends on, identical
+    packages are listed once, a bom-ref two copies use for different content
+    is renamed in the later copy, and the VIPM tools are kept. The file is
+    written to a work folder and renamed into place.
+  - Any failure (no copies, a copy without a single vipc, `%LOCALAPPDATA%`
+    unset, VIPM not Pro, a non-zero exit, a timeout, an invalid per-copy
+    document) leaves the SBOM absent; Start still captures. Start records
+    `machineSbom` in `capture-meta.json` and `capture.json`: status,
+    timestamp, digest, VIPM edition, failing exit code and a one-line reason,
+    never a path or user name, and logs it to the Output channel.
+  - `checkMachineSbom` / `machineSbomProvider` (vscode-free,
+    `src/machineSbom.ts`) read the file at each call and return the SHA-256
+    of the exact bytes validated, or a one-line refusal naming only
+    `%LOCALAPPDATA%`: missing, not a regular file, over 64 MiB, not JSON, not
+    `bomFormat` `CycloneDX`, `specVersion` not `1.5`, no `metadata` object, no
+    `components` array, a component without `type` or `name`, or a
+    `serialNumber` that is not a `urn:uuid`.
+- Verification: `test/machine-sbom.mjs` (T-142) with a scripted VIPM CLI;
+  `test/extension-activation.mjs` for the Start record. On the laptop, VIPM
+  26.3.2 Pro built the SBOM from the two copies' vipc files and
+  `VIPM_COMMUNITY_EDITION=1` gave the refusal (exit 6).
+- Change Guidance: The provider is exported, not wired into a filing command
+  (#205/#208 own that). The other ecosystem#106 subjects (IE/AF build,
+  installed-programs metadata, installer kit, LBA VSIX and DRS) are not
+  claimed here; the kit must set `labviewBenchmarkActor.machineSbomCopies`.
+
 ## Traceability (requirement → architecture view / test)
 
 | Requirement | Architecture view | Test items |
@@ -5236,3 +5289,4 @@ progressively.
 | LBA-REQ-132 | Issue filing (fingerprint dedup) | T-132 |
 | LBA-REQ-133 | Issue filing (public evidence, redaction and machine SBOM) | T-133 |
 | LBA-REQ-141 | Trace inbox boundary (partial; collection transaction and Windows lifecycle, native acceptance pending) | T-141 |
+| LBA-REQ-142 | Issue filing (machine SBOM at capture Start) | T-142 |

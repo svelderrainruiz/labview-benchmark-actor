@@ -26,6 +26,9 @@ const brokenGsRoot = join(tmpdir(), 'lba-nonexistent-gs2-xyz');
 // LBA-REQ-141: a Windows host's own %USERPROFILE%\NITraces would switch the capture tests to the trace inbox, so they
 // run under a synthetic profile without one (the T-141 test below creates its own).
 if (process.platform === 'win32') process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'lba-test-profile-'));
+// LBA-REQ-142: every capture Start rebuilds %LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json, so the
+// tests use a synthetic LOCALAPPDATA and never touch the host's machine SBOM.
+if (process.platform === 'win32') process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), 'lba-test-localappdata-'));
 
 const compiled = join(here, '..', 'out', 'extension.js');
 if (!existsSync(compiled)) {
@@ -2982,6 +2985,10 @@ try {
         assert(modern.meta.runClassification === 'none' && modern.record.meta.runClassification === 'none'
           && modern.lines.some((line) => line.startsWith('Run classification: none (labviewBenchmarkActor.runClassification in workspace settings;')),
           `unset, the capture records none (got ${JSON.stringify(modern.record.meta)})`);
+        // LBA-REQ-142: with no plugins copies configured, Start still captures and records the machine SBOM as absent.
+        assert(modern.meta.machineSbom?.status === 'absent' && modern.record.meta.machineSbom?.status === 'absent' && modern.meta.machineSbom.sha256 === undefined
+          && modern.lines.some((line) => line.startsWith('Machine SBOM: absent (') && line.endsWith('issue filing is refused until a capture Start writes it.')),
+          `without copies, the machine SBOM is recorded absent (got ${JSON.stringify(modern.record.meta.machineSbom)})`);
         configStore.runClassification = 'actor-framework-benchmark';
         const high = await launch(240, 'ffmpeg version 7.1 Copyright (c) 2000-2024 the FFmpeg developers\n');
         assert(high.meta.runClassification === 'actor-framework-benchmark' && high.record.meta.runClassification === 'actor-framework-benchmark',

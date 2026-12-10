@@ -82,9 +82,9 @@ transport is unresolved (#221).
 
 ## Consequences and verification
 
-No command calls the pipeline yet (#205, #208), and no machine-SBOM provider
-exists yet (ecosystem installer work), so live filing is impossible until
-both land. That is intended. Screenshots stay refused until #221 is resolved.
+No command calls the pipeline yet (#205, #208), so live filing is impossible
+until one lands. The machine-SBOM provider is LBA-REQ-142 (`machineSbomProvider`,
+#242), exported for those commands to pass as `machineSbom`. That is intended. Screenshots stay refused until #221 is resolved.
 A request cannot reclassify a run: on 10 Dec the operator required the
 classification recorded at capture Start, so a capture made before the
 setting existed, or under `none`, can never be filed. The record is a local

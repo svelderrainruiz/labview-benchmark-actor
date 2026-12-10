@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+// T-142 (LBA-REQ-142, #242): the machine SBOM provider and its regeneration at capture Start, host-free (fake VIPM CLI).
+const require = createRequire(import.meta.url);
+const {
+  checkMachineSbom, machineSbomProvider, machineSbomPath, regenerateMachineSbom, MachineSbomRefusal, MACHINE_SBOM_DISPLAY_PATH,
+} = require('../out/machineSbom.js');
+const { fileWithConfirmation, IssueFilingRefusal } = require('../out/issueFiling.js');
+
+let cases = 0;
+const root = mkdtempSync(join(tmpdir(), 'lba-machine-sbom-'));
+const localAppData = join(root, 'LocalAppData');
+const sbomFile = join(localAppData, 'VITechnologies', 'ecosystem', 'sbom', 'machine.cdx.json');
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const valid = (overrides = {}) => ({
+  bomFormat: 'CycloneDX', specVersion: '1.5', serialNumber: 'urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79', version: 1,
+  metadata: { component: { type: 'application', name: 'x' } }, components: [{ type: 'library', name: 'jki_lib_caraya' }], ...overrides,
+});
+const write = (content) => {
+  mkdirSync(dirname(sbomFile), { recursive: true });
+  rmSync(sbomFile, { recursive: true, force: true });
+  writeFileSync(sbomFile, typeof content === 'string' ? content : JSON.stringify(content));
+};
+const refusal = (result) => {
+  assert.equal(result.ok, false);
+  assert.doesNotMatch(result.refusal, /[\r\n]/, 'a refusal is one line');
+  assert.ok(!result.refusal.includes(root), 'a refusal names no local path');
+  return result.refusal;
+};
+
+try {
+  // The file is %LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json; no absolute LOCALAPPDATA, no file.
+  assert.equal(machineSbomPath({ LOCALAPPDATA: localAppData }), sbomFile);
+  for (const LOCALAPPDATA of [undefined, '', 'relative\\dir']) assert.equal(machineSbomPath({ LOCALAPPDATA }), undefined);
+  assert.match(refusal(checkMachineSbom(undefined)), /%LOCALAPPDATA% is not set/);
+  cases++;
+
+  // Accepted: the lowercase SHA-256 of the exact bytes on disk (a UTF-8 BOM is tolerated and hashed as written).
+  for (const text of [JSON.stringify(valid(), null, 2), `\uFEFF${JSON.stringify(valid())}`, JSON.stringify(valid({ components: [], serialNumber: undefined }))]) {
+    write(text);
+    const result = checkMachineSbom(sbomFile);
+    assert.deepEqual(result, { ok: true, sha256: sha(readFileSync(sbomFile)) });
+    assert.match(result.sha256, /^[0-9a-f]{64}$/);
+    cases++;
+  }
+
+  // Refused, each with one line naming the unexpanded %LOCALAPPDATA% path only.
+  rmSync(sbomFile, { force: true });
+  assert.match(refusal(checkMachineSbom(sbomFile)), /does not exist; a capture Start with VIPM Pro writes it/);
+  cases++;
+  mkdirSync(sbomFile);
+  assert.match(refusal(checkMachineSbom(sbomFile)), /is not a regular file/);
+  rmSync(sbomFile, { recursive: true });
+  cases++;
+  for (const [content, reason] of [
+    ['', /is not JSON/],
+    ['{"bomFormat":', /is not JSON/],
+    [[], /not a JSON object/],
+    [valid({ bomFormat: 'SPDX' }), /bomFormat is not CycloneDX/],
+    [valid({ specVersion: '1.4' }), /specVersion is not 1\.5/],
+    [valid({ specVersion: 1.5 }), /specVersion is not 1\.5/],
+    [valid({ metadata: undefined }), /no metadata object/],
+    [valid({ components: undefined }), /no components array/],
+    [valid({ components: {} }), /no components array/],
+    [valid({ components: [{ type: 'library' }] }), /component 0 has no type or name/],
+    [valid({ components: [{ type: 'library', name: 'a' }, 'b'] }), /component 1 has no type or name/],
+    [valid({ serialNumber: 'not-a-urn' }), /serialNumber is not a urn:uuid/],
+  ]) {
+    write(content);
+    const text = refusal(checkMachineSbom(sbomFile));
+    assert.match(text, reason);
+    assert.ok(text.startsWith('No valid machine SBOM: ') && text.includes(MACHINE_SBOM_DISPLAY_PATH), text);
+    cases++;
+  }
+
+  // The provider is fileWithConfirmation's machineSbom: it reads the file at every call and throws the refusal.
+  write(valid());
+  const provider = machineSbomProvider(sbomFile);
+  assert.deepEqual(await provider(), { sha256: sha(readFileSync(sbomFile)) });
+  write(valid({ specVersion: '1.4' }));
+  await assert.rejects(provider(), (error) => error instanceof MachineSbomRefusal && /specVersion is not 1\.5/.test(error.message));
+  await assert.rejects(machineSbomProvider(undefined)(), (error) => error instanceof MachineSbomRefusal && /%LOCALAPPDATA% is not set/.test(error.message));
+  cases++;
+
+  // Wired into the filing gate: a valid SBOM's digest is the one previewed; a missing one refuses with zero requests.
+  const filing = async (machineSbom) => {
+    const requests = [];
+    const writer = {
+      findOpenIssuesWithLine: async (...args) => { requests.push(['find', ...args]); return []; },
+      createIssue: async (...args) => { requests.push(['create', ...args]); return { number: 1, htmlUrl: 'https://github.com/x/y/issues/1' }; },
+      createComment: async () => { throw new Error('unexpected'); },
+    };
+    let preview;
+    const result = fileWithConfirmation({
+      target: 'labview-benchmark-actor-plugins/actor-framework', kind: 'timing-gap', title: 'Gap', fingerprint: '0123456789abcdef',
+      evidence: { verdict: 'WARN', description: 'Synthetic.' }, run: { id: 'run-1', subject: 'actor-framework', purpose: 'test' },
+    }, {
+      writer, account: 'octo', redaction: { userNames: [] }, machineSbom, recordedRun: async () => 'actor-framework-test',
+      confirm: async (p) => { preview = p; return 'cancel'; },
+    });
+    return { result, requests, preview: () => preview };
+  };
+  write(valid());
+  const accepted = await filing(machineSbomProvider(sbomFile));
+  assert.equal((await accepted.result).outcome, 'cancelled');
+  assert.equal(accepted.preview().machineSbomSha256, sha(readFileSync(sbomFile)));
+  rmSync(sbomFile);
+  const missing = await filing(machineSbomProvider(sbomFile));
+  await assert.rejects(missing.result, (error) => error instanceof IssueFilingRefusal && /no valid SBOM exists for this machine/.test(error.message));
+  assert.deepEqual(missing.requests, []);
+  cases++;
+
+  // Regeneration at capture Start, with a scripted VIPM CLI.
+  const copy = (name, relative) => {
+    const folder = join(root, 'copies', name);
+    mkdirSync(join(folder, dirname(relative)), { recursive: true });
+    writeFileSync(join(folder, relative), 'vipc');
+    return folder;
+  };
+  const ie = copy('labview-icon-editor', join('.github', 'actions', 'apply-vipc', 'runner_dependencies.vipc'));
+  const af = copy('actor-framework', join('Tooling', 'deployment', 'runner_dependencies.vipc'));
+  const shared = { 'bom-ref': 'pkg:vipm/jki_lib_state_machine@2024.0.3.23', type: 'library', name: 'jki_lib_state_machine', purl: 'pkg:vipm/jki_lib_state_machine@2024.0.3.23' };
+  const tools = { components: [{ type: 'application', name: 'vipm-cli', publisher: 'JKI', version: '26.3.2' }] };
+  const vipmBom = (product, components) => ({
+    $schema: 'http://cyclonedx.org/schema/bom-1.5.schema.json', bomFormat: 'CycloneDX', specVersion: '1.5',
+    serialNumber: 'urn:uuid:d49b0979-5c41-4ee5-9e49-b25472e03c42', version: 1,
+    metadata: { component: { 'bom-ref': `pkg:vipm/${product}`, name: product, type: 'application' }, timestamp: '2026-12-10T18:26:22.474Z', tools },
+    components,
+    dependencies: [{ ref: `pkg:vipm/${product}`, dependsOn: components.map((c) => c['bom-ref']) }],
+  });
+  const boms = {
+    'labview-icon-editor': vipmBom('labview-icon-editor', [shared, { 'bom-ref': 'pkg:vipm/clash@1', type: 'library', name: 'clash', version: 'ie' }]),
+    'actor-framework': vipmBom('actor-framework', [shared, { 'bom-ref': 'pkg:vipm/clash@1', type: 'library', name: 'clash', version: 'af' }]),
+  };
+  const fakeVipm = ({ about = { code: 0, stdout: JSON.stringify({ edition: 'Professional', cli_version: '26.3.2' }), timedOut: false }, sbom } = {}) => {
+    const calls = [];
+    const run = async (args, timeoutMs) => {
+      calls.push({ args: [...args], timeoutMs });
+      if (args[1] === 'about') return about;
+      const name = args[args.indexOf('--product-name') + 1];
+      const outcome = sbom ? sbom(name, args) : { code: 0 };
+      if (outcome.code === 0 && outcome.write !== false) {
+        writeFileSync(args[args.indexOf('--output') + 1], outcome.text ?? JSON.stringify(boms[name], null, 2));
+      }
+      return { code: outcome.code, stdout: '', timedOut: Boolean(outcome.timedOut) };
+    };
+    return { calls, run };
+  };
+  const now = () => new Date('2026-12-10T18:00:00.000Z');
+  const regenerate = (vipm, copies = [ie, af]) => regenerateMachineSbom({ file: sbomFile, copies, run: vipm.run, now, timeoutSeconds: 60 });
+  const noPath = (record) => assert.ok(!JSON.stringify(record).includes(root), 'the record names no local path');
+
+  {
+    write(valid());
+    const vipm = fakeVipm();
+    const record = await regenerate(vipm);
+    noPath(record);
+    const bytes = readFileSync(sbomFile);
+    assert.deepEqual(record, { status: 'present', generatedAt: '2026-12-10T18:00:00.000Z', sha256: sha(bytes), vipmEdition: 'Professional' });
+    assert.deepEqual(checkMachineSbom(sbomFile), { ok: true, sha256: record.sha256 });
+    // The documented VIPM CLI calls: the edition, then one `vipm sbom <vipc>` per copy, each with a timeout.
+    assert.deepEqual(vipm.calls.map((c) => c.args), [
+      ['--json', 'about'],
+      ['sbom', join(ie, '.github', 'actions', 'apply-vipc', 'runner_dependencies.vipc'), '--format', 'cyclonedx', '--schema-version', '1.5',
+        '--product-name', 'labview-icon-editor', '--output', vipm.calls[1].args[9], '--timeout', '60'],
+      ['sbom', join(af, 'Tooling', 'deployment', 'runner_dependencies.vipc'), '--format', 'cyclonedx', '--schema-version', '1.5',
+        '--product-name', 'actor-framework', '--output', vipm.calls[2].args[9], '--timeout', '60'],
+    ]);
+    assert.ok(vipm.calls.every((c) => c.timeoutMs === 90_000), 'each call is killed 30 s after the CLI timeout');
+    const combined = JSON.parse(bytes.toString('utf8'));
+    assert.equal(combined.bomFormat, 'CycloneDX');
+    assert.equal(combined.specVersion, '1.5');
+    assert.equal(combined.metadata.timestamp, '2026-12-10T18:00:00.000Z');
+    assert.deepEqual(combined.metadata.tools, tools);
+    const refs = combined.components.map((c) => c['bom-ref']);
+    assert.deepEqual(refs, ['pkg:vipm/labview-icon-editor', shared['bom-ref'], 'pkg:vipm/clash@1', 'pkg:vipm/actor-framework', 'copy-1:pkg:vipm/clash@1']);
+    assert.equal(new Set(refs).size, refs.length, 'every bom-ref is unique');
+    assert.deepEqual(combined.dependencies, [
+      { ref: 'lba-machine', dependsOn: ['pkg:vipm/labview-icon-editor', 'pkg:vipm/actor-framework'] },
+      { ref: 'pkg:vipm/labview-icon-editor', dependsOn: [shared['bom-ref'], 'pkg:vipm/clash@1'] },
+      { ref: 'pkg:vipm/actor-framework', dependsOn: [shared['bom-ref'], 'copy-1:pkg:vipm/clash@1'] },
+    ]);
+    assert.deepEqual(readdirSync(dirname(sbomFile)), ['machine.cdx.json'], 'the per-copy documents are removed');
+    cases++;
+  }
+
+  // Every failure removes the previous SBOM first, records why, and never throws: the capture still starts.
+  const absent = async (vipm, copies, reason, extra = {}) => {
+    write(valid());
+    const record = await regenerate(vipm, copies);
+    noPath(record);
+    assert.equal(record.status, 'absent');
+    assert.equal(record.sha256, undefined);
+    assert.match(record.reason, reason);
+    for (const [key, value] of Object.entries(extra)) assert.deepEqual(record[key], value, key);
+    assert.equal(existsSync(sbomFile), false, 'the previous SBOM is gone');
+    assert.match(refusal(checkMachineSbom(sbomFile)), /does not exist/);
+    assert.deepEqual(readdirSync(dirname(sbomFile)), [], 'no work folder is left');
+    cases++;
+    return vipm.calls;
+  };
+  for (const copies of [null, []]) {
+    assert.equal((await absent(fakeVipm(), copies, /machineSbomCopies lists no plugins copies/)).length, 0);
+  }
+  for (const copies of [['relative'], [42], 'C:\\copies']) await absent(fakeVipm(), copies, /must list absolute folders/);
+  await absent(fakeVipm(), [ie, join(root, 'copies', 'no-vipc')], /the copy no-vipc has no single runner_dependencies\.vipc/);
+  const both = copy('both', 'runner_dependencies.vipc');
+  mkdirSync(join(both, 'Tooling', 'deployment'), { recursive: true });
+  writeFileSync(join(both, 'Tooling', 'deployment', 'runner_dependencies.vipc'), 'vipc');
+  await absent(fakeVipm(), [both], /the copy both has no single runner_dependencies\.vipc/);
+  // VIPM Community: `--json` needs Pro, so `vipm --json about` exits 6 (ENTITLEMENT_ERROR); no SBOM is attempted.
+  const community = await absent(fakeVipm({ about: { code: 6, stdout: '', timedOut: false } }), [ie],
+    /vipm --json about refused: VIPM Pro is required \(exit 6/, { vipmExitCode: 6 });
+  assert.equal(community.length, 1);
+  await absent(fakeVipm({ about: { code: 0, stdout: JSON.stringify({ edition: 'Community' }), timedOut: false } }), [ie],
+    /VIPM Community edition: VIPM Pro is required/, { vipmEdition: 'Community' });
+  await absent(fakeVipm({ about: { code: 0, stdout: 'not json', timedOut: false } }), [ie], /did not report an edition/);
+  await absent(fakeVipm({ about: { code: null, stdout: '', timedOut: false } }), [ie], /could not run \(is the VIPM CLI on PATH\?\)/, { vipmExitCode: null });
+  await absent(fakeVipm({ about: { code: null, stdout: '', timedOut: true } }), [ie], /vipm --json about timed out/);
+  await absent(fakeVipm({ sbom: (name) => (name === 'actor-framework' ? { code: 6 } : { code: 0 }) }), [ie, af],
+    /vipm sbom for actor-framework refused: VIPM Pro is required/, { vipmExitCode: 6, vipmEdition: 'Professional' });
+  await absent(fakeVipm({ sbom: () => ({ code: 124 }) }), [ie], /vipm sbom for labview-icon-editor timed out/, { vipmExitCode: 124 });
+  await absent(fakeVipm({ sbom: () => ({ code: null, timedOut: true }) }), [ie], /timed out/, { vipmExitCode: null });
+  await absent(fakeVipm({ sbom: () => ({ code: 14 }) }), [ie], /failed with exit code 14/, { vipmExitCode: 14 });
+  await absent(fakeVipm({ sbom: () => ({ code: 0, write: false }) }), [ie], /wrote no readable JSON/);
+  await absent(fakeVipm({ sbom: () => ({ code: 0, text: JSON.stringify(valid({ specVersion: '1.6' })) }) }), [ie],
+    /wrote no CycloneDX 1\.5 document \(specVersion is not 1\.5\)/);
+  {
+    const record = await regenerateMachineSbom({ file: undefined, copies: [ie], run: fakeVipm().run, now });
+    assert.deepEqual(record, { status: 'absent', generatedAt: '2026-12-10T18:00:00.000Z', reason: '%LOCALAPPDATA% is not set' });
+    cases++;
+  }
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}
+
+console.log(`machine-sbom: ${cases} host-free cases passed (T-142; fake VIPM CLI, no network).`);
