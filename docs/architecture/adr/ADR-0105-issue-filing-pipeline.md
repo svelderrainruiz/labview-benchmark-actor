@@ -40,10 +40,12 @@ transport is unresolved (#221).
   `file://` URIs, drive-letter (either slash), UNC (`\\host\` or
   `//host/`), `~`, POSIX absolute and drive-relative `\` paths, single-segment ones such as
   `/secret.txt` included (also inside Markdown code or after `:`), become
-  `<local path>`. A
-  path may contain spaces and dots; it runs to the next quote, backtick, `<`,
-  `>`, `|` or line end, and ends earlier only after the last lowercase file
-  extension in its last segment (after the last `\` or `/`). OS
+  `<local path>`. A path right after a quote or backtick runs to the matching
+  closing character or line end. Any other path runs to the next `"`,
+  backtick, `<`, `>`, `|` or line end, minus trailing punctuation: a file
+  name may hold spaces, dots, apostrophes and extension-like text
+  (`acme.com Merger Draft`), so its end cannot be guessed and the rest of the
+  line is redacted with it. OS
   user names and the GitHub login become `<user>` at any
   non-alphanumeric boundary. Over-redaction is accepted; a leak is not.
 - The body ends with `LBA machine SBOM: sha256:<digest>` and
@@ -65,8 +67,10 @@ transport is unresolved (#221).
   `authentication.getSession('github', ['public_repo'], {createIfNone: true})`
   and binds every request, and the `beforeWrite` check, to that account
   through silent re-reads; no other credential source exists.
-  `createVsCodeConfirm` shows the preview in a read-only virtual document and
-  asks in a modal whose single action names the target or `#n`.
+  `createVsCodeConfirm` shows the preview in a read-only virtual document,
+  waits for a non-modal `Review complete` (so the developer can scroll the
+  whole payload), and only then asks in a modal whose single action names the
+  target or `#n`. Dismissing either step cancels.
 
 ## Consequences and verification
 

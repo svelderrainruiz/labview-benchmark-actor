@@ -103,25 +103,25 @@ export type FilingResult =
 export class IssueFilingRefusal extends Error {}
 
 const PATH_CHARS = String.raw`[^\\/\s"'\x60<>|*?:,;()\[\]]`;
-const FILE_URI = /\bfile:\/{2,}[^\s"'\x60<>|]*/gi;
+const FILE_URI = /\bfile:\/{2,}/gi;
 // Where a path starts: a drive; a UNC share (\\host\ or //host/, never scheme://host);
 // '~'; or a '/' or drive-relative '\' that is not inside a word, number or URL.
 const WINDOWS_START = new RegExp(
   String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+|(?<![A-Za-z0-9:/])//${PATH_CHARS}+)[\\/]`, 'g');
 const HOME_START = /~[\\/]/g;
 const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9\\/])[\\/]${PATH_CHARS}+`, 'g');
-const PATH_STOP = /[\r\n"'\x60<>|]/;
-// Lowercase only: a capitalised dotted name (J.Smith Jr) is not an extension and over-redacts.
-// The last one wins, so 'acme.com Merger Draft.docx' is redacted whole.
-const EXTENSION = /\.[a-z0-9]{1,8}(?![A-Za-z0-9_-])/g;
+const QUOTES = `"'\x60`;
+// An apostrophe is valid in a file name (O'Brien), so it never ends an unquoted path.
+const UNQUOTED_STOP = `\r\n"\x60<>|`;
 const TRAILING = /[\s.,;:)*\]]+$/;
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Replaces each path found by `start`. Segments may contain spaces and dots, so a
- * path runs to the next quote, backtick, <, >, | or line end; it ends earlier only
- * after a file extension in its last segment (after the last \ or /), so a dotted
- * folder name never cuts it short. Over-redaction is accepted; a leak is not. Linear.
+ * Replaces each path found by `start`. A path right after a quote or backtick runs
+ * to the matching closing character or line end. Any other path runs to the next
+ * double quote, backtick, <, >, | or line end, minus trailing punctuation: a file
+ * name may hold spaces, dots and apostrophes, so where it ends cannot be guessed.
+ * Over-redaction is accepted; a leak is not. Linear.
  */
 function replacePaths(text: string, start: RegExp): string {
   let out = '';
@@ -129,13 +129,13 @@ function replacePaths(text: string, start: RegExp): string {
   start.lastIndex = 0;
   for (let match = start.exec(text); match; match = start.exec(text)) {
     const begin = match.index;
-    const stop = text.slice(begin).search(PATH_STOP);
-    const span = stop < 0 ? text.slice(begin) : text.slice(begin, begin + stop);
-    const lastSep = Math.max(span.lastIndexOf('\\'), span.lastIndexOf('/'));
-    const extension = [...span.slice(lastSep + 1).matchAll(EXTENSION)].pop();
-    const length = extension
-      ? lastSep + 1 + extension.index + extension[0].length
-      : span.length - (TRAILING.exec(span.slice(match[0].length))?.[0].length ?? 0);
+    const quote = begin > 0 && QUOTES.includes(text[begin - 1]) ? text[begin - 1] : undefined;
+    const stops = quote ? `\r\n${quote}` : UNQUOTED_STOP;
+    let end = begin + match[0].length;
+    while (end < text.length && !stops.includes(text[end])) end++;
+    const length = quote
+      ? end - begin
+      : end - begin - (TRAILING.exec(text.slice(begin + match[0].length, end))?.[0].length ?? 0);
     out += text.slice(from, begin) + '<local path>';
     from = begin + Math.max(length, match[0].length);
     start.lastIndex = from;
@@ -145,7 +145,7 @@ function replacePaths(text: string, start: RegExp): string {
 
 /** Replaces local paths, then user names. The preview shows this exact output. */
 export function redact(text: string, context: RedactionContext): string {
-  let result = replacePaths(replacePaths(replacePaths(text.replace(FILE_URI, '<local path>'),
+  let result = replacePaths(replacePaths(replacePaths(replacePaths(text, FILE_URI),
     WINDOWS_START), HOME_START), POSIX_START);
   const names = [...new Set(context.userNames.map((name) => name.trim()).filter((name) => name.length > 0))]
     .sort((a, b) => b.length - a.length);

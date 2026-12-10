@@ -443,7 +443,8 @@ for that fingerprint line, failing closed; (5) freeze the preview and ask once;
 (6) re-check the account and the duplicate listing, then comment on the duplicate or create the issue
 with the kind's labels through `GitHubIssueWriter` (§3.11). The VS Code side
 (`src/issueFilingVsCode.ts`) supplies the `github` session (`public_repo`)
-bound to one account, a read-only preview document and a modal. No command
+bound to one account, a read-only preview document, a non-modal
+`Review complete` step and then a modal. No command
 calls it yet.
 
 ## 4. Architecture decisions (42010 §5.7)

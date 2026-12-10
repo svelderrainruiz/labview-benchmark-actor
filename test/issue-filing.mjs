@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { GitHubIssueWriter, GitHubIssueWriteError } = require('../out/githubIssueWriter.js');
 const { fileWithConfirmation, redact, renderPreview, IssueFilingRefusal } = require('../out/issueFiling.js');
-const { signInForFiling, FILING_SCOPES } = require('../out/issueFilingVsCode.js');
+const { signInForFiling, FILING_SCOPES, createVsCodeConfirm, REVIEW_COMPLETE } = require('../out/issueFilingVsCode.js');
 
 const AF = 'labview-benchmark-actor-plugins/actor-framework';
 const IE = 'labview-benchmark-actor-plugins/labview-icon-editor';
@@ -129,25 +129,25 @@ for (const github of [
 // LBA-REQ-133: redaction corpus; the preview shows the redacted text that is sent.
 const ctx = { userNames: ['SergioVelderrain', 'sergio', 'octo-dev'] };
 const corpus = [
-  ['Saved C:\\Users\\SergioVelderrain\\NITraces\\dett.txt ok', 'Saved <local path> ok'],
+  ['Saved C:\\Users\\SergioVelderrain\\NITraces\\dett.txt ok', 'Saved <local path>'],
   ['at c:/users/sergiovelderrain/AppData/x.json.', 'at <local path>.'],
-  ['VI C:\\Program Files\\National Instruments\\LabVIEW 2020\\vi.lib\\a.vi was missing', 'VI <local path> was missing'],
+  ['VI C:\\Program Files\\National Instruments\\LabVIEW 2020\\vi.lib\\a.vi was missing', 'VI <local path>'],
   ['share \\\\fileserver\\team\\SergioVelderrain\\run-1 copied', 'share <local path>'],
-  ['log /home/sergio/work/lba/run.log end', 'log <local path> end'],
+  ['log /home/sergio/work/lba/run.log end', 'log <local path>'],
   ['in (/Users/sergio/x.txt)', 'in (<local path>)'],
-  ['see ~/NITraces/dett.txt now', 'see <local path> now'],
+  ['see ~/NITraces/dett.txt now', 'see <local path>'],
   ['Log at `/opt/acme-secret/project/run.log` failed', 'Log at `<local path>` failed'],
   ['see file:///srv/acme-secret/x.log', 'see <local path>'],
   ['path:/srv/acme-secret/x.log', 'path:<local path>'],
   ['**/srv/acme/x.log**', '**<local path>**'],
   ['C:\\Users\\John Smith', '<local path>'],
-  ['Open C:\\Projects\\Secret Client\\run 1.vi now', 'Open <local path> now'],
+  ['Open C:\\Projects\\Secret Client\\run 1.vi now', 'Open <local path>'],
   ['`C:\\Users\\John Smith\\x` then', '`<local path>` then'],
   ['C:\\Users\\J.Smith Jr\\Documents\\x.vi', '<local path>'],
-  ['C:\\Work\\Acme v1.2 Client\\proj\\run.vi ok', '<local path> ok'],
+  ['C:\\Work\\Acme v1.2 Client\\proj\\run.vi ok', '<local path>'],
   ['C:\\Builds\\release.v3 SecretCo\\a.vi', '<local path>'],
   ['C:\\Users\\J.Smith Jr', '<local path>'],
-  ['C:\\Users\\jdoe\\Desktop\\acme.com Merger Draft.docx failed', '<local path> failed'],
+  ['C:\\Users\\jdoe\\Desktop\\acme.com Merger Draft.docx failed', '<local path>'],
   ['/home/jdoe/budget.v2 Acme Layoffs.xlsx', '<local path>'],
   ['/Users/jdoe/Secret Project/run.vi', '<local path>'],
   ['~/Library/Application Support/SecretCo/x.log', '<local path>'],
@@ -158,9 +158,17 @@ const corpus = [
   ['run-sergio_x and sergiox', 'run-<user>_x and sergiox'],
   ['https://github.com/labview-benchmark-actor-plugins/actor-framework stays', 'https://github.com/labview-benchmark-actor-plugins/actor-framework stays'],
   ['12/09/2026 and 1.5 s/step stay', '12/09/2026 and 1.5 s/step stay'],
-  ['copy //fileserver/team/run.log ok', 'copy <local path> ok'],
-  ['read /secret.txt now', 'read <local path> now'],
-  ['read \\secret.txt\n\\Users\\alice\\x.log now', 'read <local path>\n<local path> now'],
+  ['copy //fileserver/team/run.log ok', 'copy <local path>'],
+  ['read /secret.txt now', 'read <local path>'],
+  ['read \\secret.txt\n\\Users\\alice\\x.log now', 'read <local path>\n<local path>'],
+  ['open "file:///C:/Users/me/Secret Report.txt" ok', 'open "<local path>" ok'],
+  ['open "C:\\Projects\\O\'Brien\\SecretCo\\run.vi" ok', 'open "<local path>" ok'],
+  ['open C:\\Projects\\O\'Brien\\SecretCo\\run.vi', 'open <local path>'],
+  ['see file:///C:/O\'Brien/SecretCo/r.vi', 'see <local path>'],
+  ['open "C:\\Users\\alice\\Desktop\\acme.com Merger Draft" ok', 'open "<local path>" ok'],
+  ['open C:\\Users\\alice\\Desktop\\acme.com Merger Draft', 'open <local path>'],
+  ['open /home/alice/acme.com Merger Draft', 'open <local path>'],
+  ['open "C:\\x\\never closed', 'open "<local path>'],
   ['- C: \\Users\\alice\\x', '- C: <local path>'],
   ['open "C:\\x\\My Report.txt" and \'/home/a/Q3 Report.txt\'', 'open "<local path>" and \'<local path>\''],
   ['see https://host//x and km/h', 'see https://host//x and km/h'],
@@ -277,6 +285,37 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
   assert.equal((await first).outcome, 'filed');
   assert.equal((await fileWithConfirmation(request(), deps(github))).outcome, 'filed', 'the guard is released');
   cases++;
+}
+
+// The modal never opens until the developer marks the scrollable preview as read.
+{
+  let preview;
+  await fileWithConfirmation(request(), deps(fakeGitHub(), { confirm: async (p) => { preview = p; return 'cancel'; } }));
+  for (const [review, modal, expected] of [[REVIEW_COMPLETE, 'button', 'confirm'], [REVIEW_COMPLETE, undefined, 'cancel'],
+    ['Cancel', 'button', 'cancel'], [undefined, 'button', 'cancel']]) {
+    const steps = [];
+    let shown;
+    const api = {
+      EventEmitter: class { event = () => {}; dispose() {} },
+      Uri: { from: (parts) => parts },
+      workspace: {
+        registerTextDocumentContentProvider: (_scheme, provider) => { shown = provider; return { dispose() {} }; },
+        openTextDocument: async (uri) => ({ text: shown.provideTextDocumentContent(uri) }),
+      },
+      window: {
+        showTextDocument: async (doc) => { steps.push(['document', doc.text]); },
+        showInformationMessage: async (message, ...items) => { steps.push(['review', items]); return review; },
+        showWarningMessage: async (message, options, button) => { steps.push(['modal', options.modal]); return modal && button; },
+      },
+    };
+    const decision = await createVsCodeConfirm(api, { subscriptions: [] })(preview);
+    assert.equal(decision, expected);
+    assert.equal(steps[0][0], 'document');
+    assert.ok(steps[0][1].includes(preview.body));
+    assert.deepEqual(steps[1], ['review', [REVIEW_COMPLETE, 'Cancel']]);
+    assert.deepEqual(steps.slice(2), review === REVIEW_COMPLETE ? [['modal', true]] : []);
+    cases++;
+  }
 }
 
 // Operator decision (10 Dec): no valid machine SBOM, no filing, before any GitHub request.

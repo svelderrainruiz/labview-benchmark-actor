@@ -67,9 +67,12 @@ export async function signInForFiling(auth: GitHubAuthentication, fetchImpl: Fet
   };
 }
 
+export const REVIEW_COMPLETE = 'Review complete';
+
 /**
- * Shows the exact preview in a read-only document, then asks for this one
- * issue or comment in a modal. Dismissing the modal cancels.
+ * Shows the exact preview in a read-only document. A non-modal prompt lets the
+ * developer scroll and read all of it; only "Review complete" opens the modal
+ * that asks for this one issue or comment. Dismissing either step cancels.
  */
 export function createVsCodeConfirm(api: typeof vscode, context: Pick<vscode.ExtensionContext, 'subscriptions'>): (preview: FilingPreview) => Promise<FilingDecision> {
   const documents = new Map<string, string>();
@@ -84,6 +87,10 @@ export function createVsCodeConfirm(api: typeof vscode, context: Pick<vscode.Ext
     documents.set(uri.path, renderPreview(preview));
     try {
       await api.window.showTextDocument(await api.workspace.openTextDocument(uri), { preview: true });
+      const reviewed = await api.window.showInformationMessage(
+        `Read the whole preview for ${preview.target}, then choose ${REVIEW_COMPLETE}. Nothing is sent yet.`,
+        REVIEW_COMPLETE, 'Cancel');
+      if (reviewed !== REVIEW_COMPLETE) return 'cancel';
       const button = preview.duplicate ? `Comment on #${preview.duplicate.number}` : `File issue on ${preview.target}`;
       const message = preview.duplicate
         ? `Comment on ${preview.target}#${preview.duplicate.number} as ${preview.account}?`
