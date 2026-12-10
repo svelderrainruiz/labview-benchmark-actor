@@ -6,6 +6,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-10
+
 ### Added
 
 - Post-Stop trace collection on Windows (LBA-REQ-141, ADR-0104; #224). When `%USERPROFILE%\NITraces` exists at Start,
