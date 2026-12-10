@@ -386,7 +386,13 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
     const decision = await deps.confirm(preview);
     if (decision !== 'confirm') return { outcome: 'cancelled', preview };
     if (deps.beforeWrite) await deps.beforeWrite();
+    // Someone may have filed the same fingerprint while the preview was open.
+    const recheck = (await deps.writer.findOpenIssuesWithLine(preview.target, footer))[0];
+    if (recheck?.number !== preview.duplicate?.number) {
+      refuse('the open issues with this fingerprint changed while the preview was open; file again to see a fresh preview.');
+    }
     // A capture Start may rebuild or remove the SBOM while the preview is open; publish only the digest shown.
+    // Checked after every other awaited preflight, so only the write itself follows.
     let sbomNow: { readonly sha256: string } | undefined;
     try {
       sbomNow = await deps.machineSbom();
@@ -395,11 +401,6 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
     }
     if (sbomNow?.sha256 !== preview.machineSbomSha256) {
       refuse('the machine SBOM changed while the preview was open; file again to see a fresh preview.');
-    }
-    // Someone may have filed the same fingerprint while the preview was open.
-    const recheck = (await deps.writer.findOpenIssuesWithLine(preview.target, footer))[0];
-    if (recheck?.number !== preview.duplicate?.number) {
-      refuse('the open issues with this fingerprint changed while the preview was open; file again to see a fresh preview.');
     }
     if (preview.duplicate) {
       const comment = await deps.writer.createComment(preview.target, preview.duplicate.number, { body: preview.body });
