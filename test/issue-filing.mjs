@@ -281,7 +281,7 @@ for (const bad of [{ kind: 'bug' }, { fingerprint: 'ABCDEF0123456789' }, { finge
 const ok = { verdict: 'FAIL', description: 'd' };
 for (const evidence of [undefined, 'text', { ...ok, body: 'whole run dump' }, { ...ok, sbom: { bomFormat: 'CycloneDX' } },
   { verdict: 'FAIL', description: '' }, { verdict: 'FAIL', description: '   ' }, { verdict: '', description: 'd' },
-  { ...ok, description: 'a\nb' }, { ...ok, description: 'x'.repeat(2001) }, { ...ok, verdict: 'x'.repeat(301) },
+  { ...ok, description: 'a\nb' }, { ...ok, description: 'x'.repeat(2001) }, { ...ok, description: '\u{1F600}'.repeat(2001) }, { ...ok, verdict: 'x'.repeat(301) },
   { ...ok, environment: { lba: 'x'.repeat(301) } }, { ...ok, environment: { drs: 'a\nb' } }, { ...ok, stepIds: ['a\nb'] },
   { ...ok, stepIds: Array(51).fill('s') }, { ...ok, times: [{ label: 't', value: '1', extra: 1 }] },
   { ...ok, environment: { labview: '2026', machine: 'name' } }, { ...ok, excerpts: [{ source: 'csv', text: 'x' }] },
@@ -292,6 +292,13 @@ for (const evidence of [undefined, 'text', { ...ok, body: 'whole run dump' }, { 
   const github = fakeGitHub();
   await refused(fileWithConfirmation(request({ evidence }), deps(github)), /evidence|excerpt|decision 7/);
   assert.deepEqual(github.calls, []);
+  cases++;
+}
+{
+  // Limits count code points, as drs-findings-draft@1 does: 2,000 emoji (4,000 UTF-16 units) are within the limit.
+  const outcome = await fileWithConfirmation(request({ evidence: { ...ok, description: '\u{1F600}'.repeat(2000) } }), deps(fakeGitHub()))
+    .then((value) => value, (error) => error);
+  assert.doesNotMatch(String(outcome?.message ?? ''), /evidence description/, 'a description of 2,000 code points is accepted');
   cases++;
 }
 

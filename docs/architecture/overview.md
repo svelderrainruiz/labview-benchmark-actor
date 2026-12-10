@@ -453,7 +453,8 @@ is its first caller.
 classification, then `draftDrsFindings` (`src/drsRuntime.ts`) runs the
 pinned station's read-only `tools/draft-findings.ps1` against the station
 root recorded when that run's review opened
-(`drs-reviewed-station-roots.json` in global storage), validated again. `src/findingDrafts.ts` accepts only exact
+(one record per run under `drs-reviewed-station-roots/` in global storage,
+cleared each time a review of that run starts), validated again. `src/findingDrafts.ts` accepts only exact
 `drs-findings-draft@1` output for the run folder's name, recomputing every
 fingerprint, and maps each draft the developer picks to one decision-7
 evidence record. Marker and timing-gap drafts propose the run's recorded

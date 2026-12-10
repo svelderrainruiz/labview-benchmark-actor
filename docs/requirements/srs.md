@@ -4960,7 +4960,8 @@ progressively.
     whose `capture.json` records no icon editor or actor-framework test or
     benchmark classification is refused before the station runs.
   - **Open Capture in DIAdem Reviewer Station** records, per run folder, the
-    validated station root once the station confirms the review opened. The
+    validated station root once the station confirms the review opened, and
+    clears that run's record before each new review starts. The
     station runs as `draft-findings.ps1 -RunFolder <run> -StationRoot
     <that root>` from the pinned release, never with the current
     `drsStationRoot` setting. A run without a recorded review, or whose root

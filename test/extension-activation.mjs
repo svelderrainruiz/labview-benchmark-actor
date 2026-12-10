@@ -664,6 +664,14 @@ try {
         'the preselected draft is checked and the run\'s plugin repository is proposed first among the allowed targets');
         assert(/1 refused/.test(warnMessages.at(-1)) && outputLines.some((line) => line.includes(fingerprint) && /refused: Issue filing refused: sign in to GitHub/.test(line)),
           'without a VS Code GitHub session the finding is refused, with its fingerprint in Output');
+        // #205: reopening the run clears the earlier review's root before the station starts; this fake station records
+        // no new root, so the earlier one can no longer be used.
+        await capture('latest');
+        assert(drsLaunches.at(-1).request.runFolder === runDirs[1], 'the run is reviewed again');
+        const draftsBeforeReopen = drsFindingsDrafts.length;
+        await fileFindings('latest');
+        assert(drsFindingsDrafts.length === draftsBeforeReopen && /has not been reviewed/.test(warnMessages.at(-1)),
+          'a new review without a recorded root leaves no earlier root usable');
       } finally {
         drsFindingsDraft = async () => ({ status: 'unsupported' });
         writeFileSync(join(runDirs[1], 'capture.json'), '{}');

@@ -177,7 +177,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 function oneLine(value: unknown, field: string, required = false, limit: number = EVIDENCE_LIMITS.lineChars): string | undefined {
   if (value === undefined && !required) return undefined;
-  if (typeof value !== 'string' || /[\r\n]/.test(value) || value.length > limit) {
+  // Code points, as drs-findings-draft@1 counts them, so a draft within its limits is never refused here.
+  if (typeof value !== 'string' || /[\r\n]/.test(value) || [...value].length > limit) {
     refuse(`the evidence ${field} must be one line of at most ${limit} characters.`);
   }
   const trimmed = value.trim();

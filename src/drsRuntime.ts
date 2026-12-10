@@ -411,35 +411,50 @@ export async function draftDrsFindings(
   return { status: 'drafted', drafts: parseFindingDrafts(result.stdout, basename(request.runFolder)), drsVersion: pin.version };
 }
 
-const REVIEWED_ROOTS_FILE = 'drs-reviewed-station-roots.json';
+const REVIEWED_ROOTS_DIR = 'drs-reviewed-station-roots';
 const REVIEW_ROOT_UNAVAILABLE = 'The station root used to review this run is unavailable or now resolves to another folder. '
   + 'Reconnect it, or open the run in DIAdem Reviewer Station again, then file its findings.';
 const sameFolderName = (folder: string): string => (process.platform === 'win32' ? folder.toLowerCase() : folder);
 const reviewedRunKey = async (runFolder: string): Promise<string> => sameFolderName(await realpath(runFolder));
 
-async function reviewedRoots(storageDirectory: string): Promise<Record<string, string>> {
-  try {
-    const value: unknown = JSON.parse(await readFile(join(storageDirectory, REVIEWED_ROOTS_FILE), 'utf8'));
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return {};
-    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-  } catch {
-    return {};
-  }
+/** One record per run, so reviews of different runs from several windows never overwrite each other. */
+async function reviewRecord(storageDirectory: string, runFolder: string): Promise<{ key: string; file: string }> {
+  const key = await reviewedRunKey(runFolder);
+  return { key, file: join(storageDirectory, REVIEWED_ROOTS_DIR, `${digest(Buffer.from(key, 'utf8'))}.json`) };
 }
 
 /** #205: remembers the validated station root a run was last reviewed with, keyed by the run folder's real path. */
 export async function recordReviewedStationRoot(storageDirectory: string, runFolder: string, stationRoot: string): Promise<void> {
-  const roots = { ...await reviewedRoots(storageDirectory), [await reviewedRunKey(runFolder)]: stationRoot };
-  await mkdir(storageDirectory, { recursive: true });
-  const file = join(storageDirectory, REVIEWED_ROOTS_FILE);
+  const { key, file } = await reviewRecord(storageDirectory, runFolder);
+  await mkdir(dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(roots, null, 2)}\n`, 'utf8');
-  await rename(temporary, file);
+  try {
+    await writeFile(temporary, `${JSON.stringify({ runFolder: key, stationRoot })}\n`, 'utf8');
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+/**
+ * #205: forgets the run's recorded review before another review starts, so a review whose record then fails cannot
+ * leave an earlier root usable. Throws when the record exists and cannot be removed.
+ */
+export async function forgetReviewedStationRoot(storageDirectory: string, runFolder: string): Promise<void> {
+  await rm((await reviewRecord(storageDirectory, runFolder)).file, { force: true });
 }
 
 /** #205: the station root recorded when this run was reviewed, or undefined when it never was. */
 export async function reviewedStationRoot(storageDirectory: string, runFolder: string): Promise<string | undefined> {
-  return (await reviewedRoots(storageDirectory))[await reviewedRunKey(runFolder)];
+  const { key, file } = await reviewRecord(storageDirectory, runFolder);
+  try {
+    const value: unknown = JSON.parse(await readFile(file, 'utf8'));
+    if (value === null || typeof value !== 'object') return undefined;
+    const record = value as { runFolder?: unknown; stationRoot?: unknown };
+    return record.runFolder === key && typeof record.stationRoot === 'string' ? record.stationRoot : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export const DETT_EXPORT_HINT = 'Save the DETT trace as a .det and .txt pair in the run\'s NITraces folder: after saving the .det, '

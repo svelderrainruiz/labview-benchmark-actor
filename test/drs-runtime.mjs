@@ -10,7 +10,7 @@ import yazl from 'yazl';
 const require = createRequire(import.meta.url);
 const fsPromises = require('node:fs/promises');
 const {
-  checkDrsTraces, DETT_EXPORT_HINT, detectDrs, draftDrsFindings, drsFailureMessage, recordReviewedStationRoot, resolveDrsSnapshot,
+  checkDrsTraces, DETT_EXPORT_HINT, detectDrs, draftDrsFindings, drsFailureMessage, forgetReviewedStationRoot, recordReviewedStationRoot, resolveDrsSnapshot,
   reviewedStationRoot, runDrs, validateDrsStationRoot,
 } = require('../out/drsRuntime.js');
 const {
@@ -810,8 +810,21 @@ try {
     assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder.toUpperCase()), findingRequest.stationRoot,
       'a differently cased path to the same run finds its root');
   }
-  await writeFile(path.join(findingPaths.storageDirectory, 'drs-reviewed-station-roots.json'), 'not json');
-  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'an unreadable record means not reviewed');
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), path.join(root, 'other station'),
+    'one run\'s record leaves another run\'s record alone');
+  await Promise.all([
+    recordReviewedStationRoot(findingPaths.storageDirectory, runFolder, path.join(root, 'concurrent a')),
+    recordReviewedStationRoot(findingPaths.storageDirectory, capture, path.join(root, 'concurrent b')),
+  ]);
+  assert.deepEqual([await reviewedStationRoot(findingPaths.storageDirectory, runFolder), await reviewedStationRoot(findingPaths.storageDirectory, capture)],
+    [path.join(root, 'concurrent a'), path.join(root, 'concurrent b')], 'reviews of different runs at the same time keep both records');
+  await forgetReviewedStationRoot(findingPaths.storageDirectory, runFolder);
+  await forgetReviewedStationRoot(findingPaths.storageDirectory, runFolder);
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'a forgotten review has no root, and forgetting twice is fine');
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), path.join(root, 'concurrent b'));
+  const records = path.join(findingPaths.storageDirectory, 'drs-reviewed-station-roots');
+  for (const name of await readdir(records)) await writeFile(path.join(records, name), 'not json');
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), undefined, 'an unreadable record means not reviewed');
   await assert.rejects(() => draftDrsFindings(findingPaths, { ...findingRequest, expectUtcOffset: '5:00' }, noProcess), /UTC offset/);
   let findingArgs;
   const drafted = await draftDrsFindings(findingPaths, { ...findingRequest, expectUtcOffset: '-05:00' }, async (command, argv) => {
