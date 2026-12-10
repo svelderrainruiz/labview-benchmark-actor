@@ -95,6 +95,7 @@ import {
   windowsSamplerScript,
   x11DisplayForCapture,
 } from './capturePlatform';
+import { runClassificationSetting } from './runClassification';
 
 // Re-exported: these moved into vscode-free modules shared with the local-model loop CLI (#134 slice 4).
 export { assembleCaptureFromDir, AssembleCaptureExtras, frameFilesInSequence, readResourceSamples } from './captureAssemble';
@@ -1605,6 +1606,10 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
   captureMetadata.workload = workload;
   if (frameIntervalSeconds !== undefined) captureMetadata.frameIntervalSeconds = frameIntervalSeconds;
   if (maxFps !== undefined) captureMetadata.framesPerSecond = maxFps;
+  // Only a workspace-level value classifies a run; a User-settings value would classify every workspace.
+  const classificationSetting = vscode.workspace.getConfiguration('labviewBenchmarkActor').inspect<string>('runClassification');
+  captureMetadata.runClassification = runClassificationSetting(classificationSetting?.workspaceValue);
+  output.appendLine(`Run classification: ${captureMetadata.runClassification} (labviewBenchmarkActor.runClassification in workspace settings; only a test or benchmark classification can be filed as an issue).`);
   writeFileSync(
     path.join(dir, 'capture-meta.json'),
     `${JSON.stringify(captureMetadata, null, 2)}\n`,

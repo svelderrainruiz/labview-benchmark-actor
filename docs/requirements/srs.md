@@ -187,6 +187,9 @@ progressively.
 | LBA-REQ-128 | The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written. | A TDMS stop was only named in a warning and the Output channel, and its code reached only `tdms.json` at Stop. A live capture showed TDMS commits stalling while frames continued, with no stop event, so `capture-status.json` still read as a healthy capture to an agent polling it (#182). | `capture-status.json` gets an optional `tdms` object in the capturing beacons and the final `stopped` or `failed` beacon, with `state` (`writing`, `stalled` or `stopped`), `code` (the stop code, such as `TDMS_LOW_SPACE`, or `TDMS_START` when the sink could not start; null otherwise), `reason`, `framesWritten`, `lastFrameAt`, `stallThresholdMs` and `updatedAt`; a stop rewrites the capturing beacon at once with its code; frames that TDMS could take but does not hand over, while no TDMS frame has been committed for longer than `stallThresholdMs` (20 s, `TDMS_STALL_MS`), mark it `stalled` once, with an Output line and a rewrite, and its next commit marks it `writing` again; frames are seen as they arrive, so a PNG write that never completes does not hide a stall, and a frame the ring defers is not awaited as an offer; the first frame of each second of a stream to arrive is awaited with its arrival until it or a later frame of that second is offered or its second is taken, and a frame of a second already taken is not; the stall is measured from the oldest awaited frame's arrival or the last commit, whichever is later, and the wait ends only when none is awaited or in flight and none was skipped or deferred since the last commit; the ring's capacity bounds the frames awaited; every capturing rewrite reads TDMS as it is then, none is written once Stop starts and no stall or writing-again line is told then; the stop beacon's `framesWritten` and `lastFrameAt` (the capture time of the last frame) match `tdms.json`, recovered frames included; the schema id does not change and a capture without TDMS has no `tdms`. | Test (T-128) |
 | LBA-REQ-129 | The extension shall guide the developer, when a capture stops, to save the manual DETT and NI I/O Trace files into the run's `NITraces` folder, check them with the pinned station's read-only trace check, and gate **Open Capture in DIAdem Reviewer Station** on the check's verdict. | Both 3.0.0 release checks went wrong at the manual trace step: the traces were saved in the wrong places (#191, #193), and a missing DETT `.txt` export surfaced only when the station refused the run (#194). The station's `drs-trace-check@1` (DRS-REQ-024) judges a run's traces read-only (#196; ADR-0100). | On Windows, Stop creates the run's `NITraces` folder and shows a guide with Copy NITraces path, Reveal in File Explorer, Show steps (a before-capture NI I/O Trace Call history depth step, then the DETT and NI I/O Trace save steps) and Check traces; while it is open, each set of trace files whose names and sizes stay stable is checked once, with capture-recorded UTC offsets when present (ADR-0102), never a reviewer-timezone fallback; **Check Traces for Capture** checks the latest or a picked run; before DIAdem, a `fail` keeps DIAdem closed and shows each fail with its fix, any other `warn` asks with Open anyway, and a `pass` or the lone `no-traces` warn opens; a pinned station without `tools/check-traces.ps1` is named and DIAdem opens as before; Output and the status bar get the verdict, the aggregates and each finding with its fix, and no path or trace content. | Test (T-129) |
 | LBA-REQ-130 | The extension shall create issues and comments only on `labview-benchmark-actor-plugins/labview-icon-editor`, `labview-benchmark-actor-plugins/actor-framework`, `labview-benchmark-actor-plugins/diadem-reviewer-station` and `svelderrainruiz/labview-benchmark-actor`, and refuse every other target, including every `ni` repository, before sending any GitHub request that writes. | The plugins copies are frozen, permanent issue homes; a finding or report must never reach ni (#203, epic #202 decision 1; ADR-0101). | Exact case-insensitive owner/name matching; before each issue or comment POST resolve the current target with GET and require the same `full_name`; refuse malformed targets, foreign forks, renames, transfers and failed resolution with zero writes; disable redirects on writes too; read-only ni access remains possible. | Host-free fake-transport tests (T-130). |
+| LBA-REQ-131 | The extension shall create an issue or comment, as the GitHub account signed in to VS Code, only after showing the developer its target, title, labels, body and every attachment and receiving the developer's explicit confirmation for that issue or comment. | Issues on the public copies are permanent and carry the developer's name (#204, epic #202 decision 2; ADR-0105). | Read-only preview document, a non-modal review-complete step, then one modal per issue; cancel or dismissal writes nothing; a frozen preview is what is written; the only credential is the VS Code `github` session (`public_repo`), prompting sign-in when absent, never a token from settings, environment, disk or the gh CLI; a changed account after preview refuses with zero writes. | Host-free fake-auth and fake-transport tests (T-131). |
+| LBA-REQ-132 | The extension shall offer a comment on the open issue of the target repository that contains the visible line `LBA fingerprint: <fingerprint>`, instead of a new issue, whenever one exists; each issue it files ends with that line. | A finding or report already open is commented on, not filed again (#204, decision 3; ADR-0105). | 16 lowercase hex digits; a bounded scan of every open issue (pull requests excluded) for the exact whole line; a match offers only the comment or cancel; closed issues do not block; any failure or more than 1,000 open issues refuses before the preview; a duplicate that changed while the preview was open refuses with zero writes. | Host-free tests (T-132). |
+| LBA-REQ-133 | The extension shall put in a filed issue or attachment only the evidence fields of operator decision 7, with local paths and user names redacted and screenshots limited to LabVIEW and icon editor or actor-framework windows, and only for runs whose capture recorded an icon editor or actor-framework test or benchmark run at Start, and only when a valid SBOM exists for the run's machine; any other run is refused for public repositories. | All four targets are public; decision 7 is a scoped exception to the metadata-only rule, and filing needs the machine's SBOM (operator, 10 Dec; ADR-0105). | Windows drive, UNC, forward-slash, drive-relative and home paths, POSIX absolute paths (from the path start to the line end), the OS user names and the GitHub login are replaced before preview; any run whose capture did not record a matching IE/AF test or benchmark classification at Start is refused before any request; the body is built only from decision 7's structured fields, with free text and unknown fields refused, one-line fields escaped to plain text, and titles over 256 and bodies over 65,536 characters refused; attachments are refused while #221 holds; no valid machine SBOM refuses before any request, and only its SHA-256 is public. | Host-free redaction corpus and refusal tests (T-133); machine-SBOM provider and native acceptance pending. |
 | LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; DRS v0.3.0 pinned (#216); VMware acceptance pending. |
 
 ---
@@ -4820,6 +4823,10 @@ progressively.
     resolves it anew; an earlier success cannot authorize an edited preview
     target or a target whose remote name changed. Redirects are disabled on
     GET and POST; no write retry follows a redirect or uncertain outcome.
+  - GitHub drops labels silently when the account lacks push access. An
+    issue with labels is therefore refused before the POST unless the
+    resolution reports `permissions.push`. A created issue that lacks a
+    requested label is reported by number as an error and never re-filed.
   - Each allowed repository actually receives the intended fake issue/comment
     POST after a successful GET in host-free tests; refusals send zero writes.
     Reads of `ni/actor-framework` remain possible with no POST/PATCH/PUT to ni.
@@ -4828,6 +4835,111 @@ progressively.
 - Change Guidance: Keep this slice to the reusable boundary (ADR-0101). Preview/confirmation, account
   identity, evidence handling, dedup and filing commands are later issues;
   this requirement does not claim their UI or live acceptance.
+
+### LBA-REQ-131: Every issue is previewed and confirmed, and filed as the VS Code GitHub account
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall create an issue or comment, as the GitHub
+  account signed in to VS Code, only after showing the developer its target,
+  title, labels, body and every attachment and receiving the developer's
+  explicit confirmation for that issue or comment.
+- Rationale: Issues on the public copies are permanent and carry the
+  developer's name (#204, epic #202 operator decision 2; ADR-0105).
+- Acceptance Criteria:
+  - `fileWithConfirmation` builds one frozen preview and calls the confirm step
+    once per issue or comment; only `confirm` writes, and it writes the frozen
+    preview's target, title, labels and body, not the caller's request.
+  - The VS Code confirm step shows the preview in a read-only document, waits
+    for a non-modal `Review complete` so the whole preview can be scrolled,
+    then asks in a modal whose only action names the target or `#n`;
+    dismissing either step cancels. Confirmations run one at a time and name
+    the fingerprint.
+  - The only credential is `vscode.authentication.getSession('github',
+    ['public_repo'], { createIfNone: true })`. A missing or declined session
+    refuses with zero requests; no token is read from settings, environment,
+    disk or the gh CLI.
+  - Every request and a check after confirmation use the account shown in the
+    preview; a different account refuses with zero writes.
+  - Every field of the request is copied before the first await, so editing
+    the caller's request at any later point changes nothing written.
+- Verification: `test/issue-filing.mjs` (T-131), fake auth and fake transport.
+- Change Guidance: The pipeline has no command yet; #205 and #208 call it.
+
+### LBA-REQ-132: A finding or report already open is commented on, not filed again
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall offer a comment on the open issue of the
+  target repository that contains the visible line
+  `LBA fingerprint: <fingerprint>`, instead of a new issue, whenever one
+  exists; each issue it files ends with that line.
+- Rationale: Operator decision 3 (#204; ADR-0105).
+- Acceptance Criteria:
+  - The fingerprint is 16 lowercase hex digits; a body that already has a
+    fingerprint line is refused.
+  - The search lists every open issue of the target (`state=open`, 100 per page,
+    at most 10 pages), skips pull requests and matches the exact whole line.
+    The REST list is used instead of the search index, which lags new issues.
+  - A match previews and offers only the comment on the lowest-numbered match,
+    or cancel. Closed issues do not block a new issue.
+  - A failed or malformed listing, or more than 1,000 open issues, refuses
+    before the preview with a one-line reason (fail closed).
+  - The listing is repeated after confirmation; if the duplicate changed while
+    the preview was open, filing is refused with zero writes. A second filing
+    of the same target and fingerprint while one is open is refused.
+- Verification: `test/issue-filing.mjs` (T-132).
+
+### LBA-REQ-133: Public evidence is limited, redacted and previewed, and needs the machine's SBOM
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall put in a filed issue or attachment only the
+  evidence fields of operator decision 7, with local paths and user names
+  redacted and screenshots limited to LabVIEW and icon editor or
+  actor-framework windows, and only for runs whose capture recorded an icon
+  editor or actor-framework test or benchmark run at Start, and only when a
+  valid SBOM exists for the run's machine;
+  any other run is refused for public repositories.
+- Rationale: All four targets are public, so decision 7 is a scoped exception
+  to the metadata-only rule. On 10 Dec the operator decided that filing is
+  refused until a valid SBOM exists for the run's machine, the SBOM stays
+  local, and public issues get only a reviewed summary and its digest (ops #78).
+- Acceptance Criteria:
+  - Capture Start records `labviewBenchmarkActor.runClassification` (default
+    `none`; otherwise an icon editor or actor-framework test or benchmark
+    run) in `capture-meta.json`, which assembly copies into `capture.json`.
+    Filing reads that recorded value for the run (operator, 10 Dec) and
+    refuses before any request when it is missing, unreadable, `none` or
+    unknown, or differs from the request's subject and purpose. The request's
+    subject and purpose are shown in the preview.
+  - The body is built only from decision 7's fields: verdict and one-line
+    description (required), step and NI test IDs, labelled times and
+    durations, the LabVIEW, OS and commit environment, and at most 5 DETT or
+    NI I/O Trace excerpts of at most 40 lines and 4,000 characters each.
+    Free text, unknown fields and over-limit values are refused.
+  - Title, body and run ID are redacted before the preview: `file://` URIs,
+    Windows drive, forward-slash, drive-relative and UNC paths, `~` and
+    POSIX absolute paths, also inside Markdown code, become
+    `<local path>`, as do drive-relative `C:dir` and `~user/` paths. Each
+    path is redacted to the line end, because spaces, quotes, apostrophes,
+    backticks, `|` and extension-like text can be part of a name.
+  - Every field but the fenced excerpts is escaped so it renders as plain
+    text: no image, link, HTML, mention or issue reference (`@` and `#`
+    become fullwidth `＠` and `＃`). A body over
+    GitHub's 65,536 characters, or a title over its 256, is refused before
+    any request. A root or drive followed by spaces starts a path when a
+    later separator is attached to a name (`/ Secret Client/x`), and so
+    does `scheme:///` with an empty host. The OS user names and the GitHub login become
+    `<user>`.
+  - Attachments and screenshots are refused while #221 holds, so the preview
+    lists none and none can be uploaded.
+  - Without a machine-SBOM check, or when it fails or returns anything but a
+    lowercase SHA-256, filing is refused before any request. The body carries
+    only `LBA machine SBOM: sha256:<digest>`.
+- Verification: `test/issue-filing.mjs` (T-133), redaction corpus and refusals.
+- Change Guidance: The machine-SBOM provider comes from the ecosystem
+  installer work; screenshot transport from #221. Neither is claimed here.
 
 ### LBA-REQ-141: Post-Stop NI trace inbox attachment
 
@@ -5120,4 +5232,7 @@ progressively.
 | LBA-REQ-128 | Actor / run-result (TDMS stop/stall status) | T-128 |
 | LBA-REQ-129 | DIAdem Reviewer Station entry (trace guide and check) | T-129 |
 | LBA-REQ-130 | Issue-filing boundary (exact four-repository write targets) | T-130 |
+| LBA-REQ-131 | Issue filing (preview, confirmation and VS Code identity) | T-131 |
+| LBA-REQ-132 | Issue filing (fingerprint dedup) | T-132 |
+| LBA-REQ-133 | Issue filing (public evidence, redaction and machine SBOM) | T-133 |
 | LBA-REQ-141 | Trace inbox boundary (partial; collection transaction and Windows lifecycle, native acceptance pending) | T-141 |

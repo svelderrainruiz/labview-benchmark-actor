@@ -318,6 +318,25 @@
           "minimum": 1,
           "markdownDescription": "The most frames per second that Capture LabVIEW Launch takes: at least 1, with no upper limit; fractions such as `12.5` or `1.3` are allowed. The capture takes as many frames as this computer can grab and encode, up to this rate, and never adds copies of a frame to make up the rate; a maximum above what this computer takes in lets the computer set the rate. Lower it so the capture leaves more CPU, RAM and drive to the workload it measures. The Output channel reports the rate each capture achieved. On Ubuntu Wayland, GNOME records at this rate rounded up, and the frames are taken from its video at this rate."
         },
+        "labviewBenchmarkActor.runClassification": {
+          "type": "string",
+          "default": "none",
+          "enum": [
+            "none",
+            "labview-icon-editor-test",
+            "labview-icon-editor-benchmark",
+            "actor-framework-test",
+            "actor-framework-benchmark"
+          ],
+          "enumDescriptions": [
+            "Not for filing: no finding of this capture can be filed as a public issue.",
+            "A test run of the LabVIEW icon editor.",
+            "A benchmark run of the LabVIEW icon editor.",
+            "A test run of the Actor Framework.",
+            "A benchmark run of the Actor Framework."
+          ],
+          "markdownDescription": "What the captures of this workspace are for. Each capture records this value in its `capture.json` when it starts; changing it later does not change a recorded capture. A finding can be filed as a public GitHub issue only when its capture recorded an icon editor or Actor Framework test or benchmark run that matches the filing. Set it in the workspace settings: a value in User or folder settings is ignored, and the capture records `none`."
+        },
         "labviewBenchmarkActor.captureStorageRoot": {
           "type": "string",
           "default": "",
@@ -441,7 +460,7 @@
     "release:check-components": "node scripts/release-components.mjs",
     "ci:local:quick": "node scripts/local-continuous-kpi.mjs --quick",
     "ci:local": "node scripts/local-continuous-kpi.mjs",
-    "test": "npm run compile && node test/approvals.mjs && node test/approvals-helper.mjs && node test/extension-activation.mjs && node test/trace-inbox.mjs && node test/trace-collect.mjs && node test/trace-lifecycle.mjs && node test/frame-source-watch.mjs && node test/frame-grab-times.mjs && node test/capture-tdms.mjs && node test/viewer-render.mjs && node test/viewer-plain-render.mjs && node test/panels-render.mjs && node test/active-capture-mcp.mjs && node test/correlated-capture.mjs && node test/local-model-loop.mjs && node test/local-model-loop-reference.mjs && node test/mcp-server.mjs && node test/ollama-mcp-bridge.mjs && node test/human-task-runner.mjs && node test/process-command.mjs && node test/lbabus-path.mjs && node test/local-kpi-core.mjs && node test/branch-coverage.mjs && node test/experiment-governance.mjs && node test/release-risk.mjs && node test/release-components.mjs && node test/drs-pin.mjs && node test/drs-runtime.mjs && node test/drs-trace-check-real.mjs && node test/github-issue-writer.mjs && node test/verify-reviewer-infrastructure.mjs && node test/normalize-vsix.mjs && node test/verify-published-vsix.mjs && node test/wiki-submission.mjs && node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md",
+    "test": "npm run compile && node test/approvals.mjs && node test/approvals-helper.mjs && node test/extension-activation.mjs && node test/trace-inbox.mjs && node test/trace-collect.mjs && node test/trace-lifecycle.mjs && node test/frame-source-watch.mjs && node test/frame-grab-times.mjs && node test/capture-tdms.mjs && node test/viewer-render.mjs && node test/viewer-plain-render.mjs && node test/panels-render.mjs && node test/active-capture-mcp.mjs && node test/correlated-capture.mjs && node test/local-model-loop.mjs && node test/local-model-loop-reference.mjs && node test/mcp-server.mjs && node test/ollama-mcp-bridge.mjs && node test/human-task-runner.mjs && node test/process-command.mjs && node test/lbabus-path.mjs && node test/local-kpi-core.mjs && node test/branch-coverage.mjs && node test/experiment-governance.mjs && node test/release-risk.mjs && node test/release-components.mjs && node test/drs-pin.mjs && node test/drs-runtime.mjs && node test/drs-trace-check-real.mjs && node test/github-issue-writer.mjs && node test/issue-filing.mjs && node test/verify-reviewer-infrastructure.mjs && node test/normalize-vsix.mjs && node test/verify-published-vsix.mjs && node test/wiki-submission.mjs && node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md",
     "approve": "node scripts/approve.mjs",
     "package": "vsce package --out labview-benchmark-actor.vsix && node scripts/normalize-vsix.mjs labview-benchmark-actor.vsix",
     "test:coverage": "node scripts/coverage.mjs",

@@ -137,6 +137,9 @@
 | LBA-REQ-128 | A capture's TDMS writer that stops or stalls is in capture-status.json | Proven | §3.3 Actor / run-result | — | T-128 | 8 |
 | LBA-REQ-129 | The developer is guided to save the traces, which are checked before DIAdem | Planned | §3.10 DIAdem Reviewer Station entry | ADR-0100 | T-129 | 9 |
 | LBA-REQ-130 | Issues are filed only on the four allowlisted repositories | Proven | §3.11 Issue-filing boundary | ADR-0101 | T-130 | 4 |
+| LBA-REQ-131 | Every issue is previewed and confirmed, and filed as the VS Code GitHub account | Planned | §3.13 Issue-filing pipeline | ADR-0105 | T-131 | 5 |
+| LBA-REQ-132 | A finding or report already open is commented on, not filed again | Planned | §3.13 Issue-filing pipeline | ADR-0105 | T-132 | 5 |
+| LBA-REQ-133 | Public evidence is limited, redacted and previewed, and needs the machine's SBOM | Planned | §3.13 Issue-filing pipeline | ADR-0105 | T-133 | 4 |
 | LBA-REQ-141 | Post-Stop NI trace inbox attachment | Planned | §3.12 Trace inbox boundary | ADR-0102, ADR-0103, ADR-0104 | T-141 | 18 |
 
-_Generated for 131 requirements._
+_Generated for 134 requirements._
