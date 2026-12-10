@@ -5124,11 +5124,12 @@ progressively.
     is not Pro is refused), then for each copy
     `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name
     <copy folder name> --output <work file> --timeout 120`, with
-    `VIPM_NONINTERACTIVE=1`, no shell, and each call killed 30 s after its
+    `VIPM_NONINTERACTIVE=1`, no shell, and each call killed with an uncatchable signal 30 s after its
     CLI timeout. The per-copy documents are combined into one: each copy's
     product is a component the `lba-machine` platform depends on, identical
     packages are listed once, a bom-ref two copies use for different content
-    is renamed in the later copy, and the VIPM tools are kept. The file is
+    is renamed in the later copy (a still later copy with that same content
+    reuses the renamed bom-ref), and the VIPM tools are kept. The file is
     written to a work folder and renamed into place. The whole delete,
     generate, publish and hash sequence runs while the process listens on a
     named pipe (an abstract socket on Linux) derived from the file. Listening

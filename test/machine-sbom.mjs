@@ -416,6 +416,16 @@ try {
       { ref: 'pkg:vipm/src', dependsOn: [shared['bom-ref']] },
       { ref: 'copy-1:pkg:vipm/src', dependsOn: [] },
     ]);
+    // After a bom-ref collision, identical later packages reuse the renamed reference: A, B, B gives two components.
+    const pkg = (version) => ({ type: 'library', name: 'clash', version, 'bom-ref': 'pkg:vipm/clash' });
+    const abb = combineCycloneDx(['a', 'b', 'c'].map((name, i) => ({ name, bom: {
+      metadata: { component: { type: 'application', name, 'bom-ref': name } },
+      components: [pkg(i === 0 ? '1' : '2')], dependencies: [{ ref: name, dependsOn: ['pkg:vipm/clash'] }],
+    } })), 't', 'urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79');
+    assert.deepEqual(abb.components.map((c) => c['bom-ref']), ['a', 'pkg:vipm/clash', 'b', 'copy-1:pkg:vipm/clash', 'c']);
+    assert.deepEqual(abb.dependencies.slice(1), [
+      { ref: 'a', dependsOn: ['pkg:vipm/clash'] }, { ref: 'b', dependsOn: ['copy-1:pkg:vipm/clash'] }, { ref: 'c', dependsOn: ['copy-1:pkg:vipm/clash'] },
+    ]);
     cases++;
   }
 
@@ -448,6 +458,10 @@ try {
     const slow = await node(['-e', 'setTimeout(() => {}, 60000)'], 500);
     assert.equal(slow.timedOut, true);
     assert.equal(slow.code, null);
+    // A CLI that catches SIGTERM and exits 0 must still time out (the kill signal is uncatchable).
+    const stubborn = await node(['-e', 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => {}, 60000)'], 500);
+    assert.equal(stubborn.timedOut, true);
+    assert.equal(stubborn.code, null);
     assert.deepEqual(await vipmRunner(join(root, 'no-such-vipm'))(['about'], 30_000), { code: null, stdout: '', timedOut: false });
     cases++;
   }

@@ -118,7 +118,8 @@ export type VipmRunner = (args: readonly string[], timeoutMs: number) => Promise
 /** Runs `command` without a shell, non-interactively, killed at the timeout (VIPM can hang after GUI use). */
 export const vipmRunner = (command: string): VipmRunner => (args, timeoutMs) => new Promise((resolve) => {
   execFile(command, [...args], {
-    timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8',
+    // SIGKILL cannot be caught, so a CLI that handles SIGTERM and exits 0 is still reported as timed out.
+    timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8',
     env: { ...process.env, VIPM_NONINTERACTIVE: '1' },
   }, (error, stdout) => {
     const failure = error as (NodeJS.ErrnoException & { code?: number | string; killed?: boolean; signal?: string }) | null;
@@ -330,6 +331,8 @@ const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: un
 export function combineCycloneDx(parts: readonly { readonly name: string; readonly bom: Record<string, unknown> }[], timestamp: string, serialNumber: string): Record<string, unknown> {
   const components: Record<string, unknown>[] = [];
   const byRef = new Map<string, string>();
+  // A renamed bom-ref per (original bom-ref, content), so a later copy with the same package reuses it.
+  const renamedByContent = new Map<string, string>();
   const anonymous = new Set<string>();
   const dependencies = new Map<string, Set<string>>();
   const toolComponents: unknown[] = [];
@@ -355,9 +358,16 @@ export function combineCycloneDx(parts: readonly { readonly name: string; readon
       rename.set(ref, ref);
       return ref;
     }
+    const key = `${ref}\0${content}`;
+    const reused = distinct ? undefined : renamedByContent.get(key);
+    if (reused !== undefined) {
+      rename.set(ref, reused);
+      return reused;
+    }
     let renamed = `${prefix}:${ref}`;
     for (let n = 2; byRef.has(renamed); n += 1) renamed = `${prefix}-${n}:${ref}`;
     byRef.set(renamed, content);
+    if (!distinct) renamedByContent.set(key, renamed);
     components.push({ ...component, 'bom-ref': renamed });
     rename.set(ref, renamed);
     return renamed;
