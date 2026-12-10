@@ -217,7 +217,7 @@
         "items": {
           "type": "string"
         },
-        "markdownDescription": "Absolute folders of this machine's icon editor and Actor Framework plugins copies. At every capture Start, LBA rebuilds the machine SBOM `%LOCALAPPDATA%\\VITechnologies\\ecosystem\\sbom\\machine.cdx.json` (CycloneDX 1.5) from each copy's `runner_dependencies.vipc` with the VIPM CLI, which needs VIPM Pro. The SBOM stays on this machine; a filed issue carries only its SHA-256. When the list is empty, VIPM is not Pro or the VIPM CLI fails, the capture still starts but the SBOM is absent, and no finding can be filed as an issue until a later Start writes it.",
+        "markdownDescription": "Absolute folders of this machine's icon editor and Actor Framework plugins copies. At every capture Start, LBA rebuilds the machine SBOM `%LOCALAPPDATA%\\VITechnologies\\ecosystem\\sbom\\machine.cdx.json` (CycloneDX 1.5) from each copy's `runner_dependencies.vipc` with the VIPM CLI, which needs VIPM Pro. The SBOM stays on this machine; a filed issue carries only its SHA-256. When the list is empty, the copies come from the ecosystem installer's `%ProgramData%\\VITechnologies\\ecosystem\\filing.json`; its inventory `sbom\\inventory.cdx.json`, this LBA version and the pinned DRS are added too. When no copies are found, VIPM is not Pro or the VIPM CLI fails, the capture still starts but the SBOM is absent, and no finding can be filed as an issue until a later Start writes it.",
         "scope": "machine",
         "type": "array"
       },
