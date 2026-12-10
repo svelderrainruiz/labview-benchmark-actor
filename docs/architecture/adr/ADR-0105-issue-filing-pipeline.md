@@ -44,7 +44,7 @@ transport is unresolved (#221).
   each line, everything from the first path start to the line end (minus
   trailing punctuation) becomes `<local path>`. A path starts at a `file://`
   URI, a drive letter followed by anything but a space or colon (`C:\x`,
-  `C:/x`, drive-relative `C:dir`), a UNC share (`\\host` or `//host`, never
+  `C:/x`, drive-relative `C:dir`), a UNC share (`\\host` or two or more slashes such as `//host` or `///home`, never
   `scheme://host`), `~` or `~user` then a separator, or a `/` or `\` not
   inside a word, number or URL. A file name may hold spaces, dots,
   apostrophes, quotes, backticks, `|` and extension-like text

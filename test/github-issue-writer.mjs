@@ -143,6 +143,32 @@ for (const operation of operations) {
   }
 }
 
+// GitHub drops labels silently without push access: refuse before the write, and never report a label-less issue as filed.
+{
+  const labelled = { ...issue, labels: ['found-by-lba', 'timing-gap'] };
+  for (const resolved of [{ full_name: targets[1] }, { full_name: targets[1], permissions: { push: false, triage: true } },
+    { full_name: targets[1], permissions: null }]) {
+    calls.length = 0;
+    const writer = new GitHubIssueWriter(fakeTransport(() => response(200, resolved)));
+    await rejects(() => writer.createIssue(targets[1], labelled), 'resolution', /no push access.*No write was sent/);
+    assert.deepEqual(writes(), []);
+    cases++;
+  }
+  for (const labels of [undefined, [], [{ name: 'found-by-lba' }], ['found-by-lba', 'timing-gap']]) {
+    calls.length = 0;
+    const transport = fakeTransport(() => response(200, { full_name: targets[1], permissions: { push: true } }),
+      () => response(201, { ...receipt, labels }));
+    await rejects(() => new GitHubIssueWriter(transport).createIssue(targets[1], labelled), 'write', /#7 was created without the labels .*do not file it again/);
+    assert.equal(writes().length, 1, 'a label-less issue is never re-filed automatically');
+    cases++;
+  }
+  calls.length = 0;
+  const transport = fakeTransport(() => response(200, { full_name: targets[1], permissions: { push: true } }),
+    () => response(201, { ...receipt, labels: [{ name: 'Found-By-LBA' }, { name: 'timing-gap' }] }));
+  assert.deepEqual(await new GitHubIssueWriter(transport).createIssue(targets[1], labelled), { number: 7, htmlUrl: receipt.html_url });
+  cases++;
+}
+
 // A caller-owned read client still reads ni; the writer does not install a global request filter.
 calls.length = 0;
 const reader = fakeTransport(() => response(200, { full_name: 'ni/actor-framework' }));

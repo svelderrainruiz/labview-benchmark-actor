@@ -4823,6 +4823,10 @@ progressively.
     resolves it anew; an earlier success cannot authorize an edited preview
     target or a target whose remote name changed. Redirects are disabled on
     GET and POST; no write retry follows a redirect or uncertain outcome.
+  - GitHub drops labels silently when the account lacks push access. An
+    issue with labels is therefore refused before the POST unless the
+    resolution reports `permissions.push`. A created issue that lacks a
+    requested label is reported by number as an error and never re-filed.
   - Each allowed repository actually receives the intended fake issue/comment
     POST after a successful GET in host-free tests; refusals send zero writes.
     Reads of `ni/actor-framework` remain possible with no POST/PATCH/PUT to ni.

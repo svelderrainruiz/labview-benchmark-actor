@@ -24,10 +24,11 @@ function fakeGitHub({ open = [], listFails = false, pages } = {}) {
       if (pages) return response(200, pages(Number(searchParams.get('page'))));
       return response(200, Number(searchParams.get('page')) === 1 ? open : []);
     }
-    if (request.method === 'GET') return response(200, { full_name: pathname.replace('/repos/', '') });
+    if (request.method === 'GET') return response(200, { full_name: pathname.replace('/repos/', ''), permissions: { push: true } });
     return response(201, pathname.endsWith('/comments')
       ? { id: 5, html_url: 'https://github.com/x/y/issues/9#issuecomment-5' }
-      : { number: 42, html_url: 'https://github.com/x/y/issues/42' });
+      : { number: 42, html_url: 'https://github.com/x/y/issues/42',
+        labels: (JSON.parse(request.body).labels ?? []).map((name) => ({ name })) });
   };
   return { calls, writer: new GitHubIssueWriter(transport), writes: () => calls.filter((c) => c.method === 'POST') };
 }
@@ -181,6 +182,8 @@ const corpus = [
   ['open /home/alice/Budget|SecretClient/report.txt', 'open <local path>'],
   ['open C:\\a\\b`c\\d.txt', 'open <local path>'],
   ['see https://host//x and km/h', 'see https://host//x and km/h'],
+  ['log ///home/alice/SecretClient/run.log', 'log <local path>'],
+  ['log ////srv/SecretClient', 'log <local path>'],
 ];
 {
   // Linear: trailing punctuation is trimmed by a backward scan, not a regex retried at every position.

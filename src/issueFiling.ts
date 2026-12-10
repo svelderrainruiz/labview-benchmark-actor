@@ -105,13 +105,13 @@ export class IssueFilingRefusal extends Error {}
 const LINE_BREAK = /\r\n|\r|\n/;
 const GITHUB_BODY_LIMIT = 65536;
 // Where a path starts: a file URI; a drive, absolute or drive-relative (C:x); a UNC
-// share (\\host or //host, never scheme://host); '~' or '~user' then a separator; or
+// share (\\host, or //host and ///path, never scheme://host); '~' or '~user' then a separator; or
 // a '/' or '\' that is not inside a word, number or URL.
 const PATH_START = new RegExp([
   String.raw`\bfile:\/{2,}`,
   String.raw`(?<![A-Za-z0-9])[A-Za-z]:(?=[^\s:])`,
   String.raw`\\\\(?=\S)`,
-  String.raw`(?<![A-Za-z0-9:/])\/\/(?=[^\s/])`,
+  String.raw`(?<![A-Za-z0-9:/])\/{2,}(?=[^\s/])`,
   String.raw`(?<![A-Za-z0-9])~[A-Za-z0-9._-]*[\\/]`,
   String.raw`(?<![A-Za-z0-9\\/])[\\/](?=[^\s\\/])`,
 ].join('|'), 'gi');

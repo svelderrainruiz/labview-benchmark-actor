@@ -87,8 +87,16 @@ export class GitHubIssueWriter {
       throw new GitHubIssueWriteError('Issue filing refused: labels must be plain lowercase label names.', 'request');
     }
     const payload = labels.length ? { title: issue.title, body: issue.body, labels: [...labels] } : { title: issue.title, body: issue.body };
-    const result = await this.write(target, '/issues', JSON.stringify(payload));
+    const result = await this.write(target, '/issues', JSON.stringify(payload), labels.length > 0);
     if (!isPositiveInteger(result.number)) throw this.invalidWriteResponse();
+    // GitHub silently drops labels the account may not apply; never report that as a clean filing.
+    const applied = Array.isArray(result.labels)
+      ? result.labels.map((label) => (isObject(label) && typeof label.name === 'string' ? label.name.toLowerCase() : '')) : [];
+    const missing = labels.filter((label) => !applied.includes(label));
+    if (missing.length) {
+      throw new GitHubIssueWriteError(
+        `Issue #${result.number} was created without the labels ${missing.join(', ')}; add them on GitHub and do not file it again.`, 'write');
+    }
     return { number: result.number, htmlUrl: result.html_url };
   }
 
@@ -165,7 +173,7 @@ export class GitHubIssueWriter {
     }
   }
 
-  private async write(requested: string, suffix: string, body: string): Promise<Record<string, unknown> & { html_url: string }> {
+  private async write(requested: string, suffix: string, body: string, needsLabels = false): Promise<Record<string, unknown> & { html_url: string }> {
     const target = checkedTarget(requested);
     const repoUrl = `https://api.github.com/repos/${target}`;
     const resolved = await this.request(repoUrl, 'GET');
@@ -174,6 +182,11 @@ export class GitHubIssueWriter {
     }
     if (resolved.full_name.toLowerCase() !== target) {
       throw new GitHubIssueWriteError('Issue filing refused: resolved repository differs from the requested target. No write was sent.', 'resolution');
+    }
+    // GitHub applies labels on a new issue only with push access and drops them silently otherwise.
+    if (needsLabels && !(isObject(resolved.permissions) && resolved.permissions.push === true)) {
+      throw new GitHubIssueWriteError(
+        'Issue filing refused: the signed-in account has no push access to the target, so GitHub would drop the required labels. No write was sent.', 'resolution');
     }
     // Redirects are disabled on POST too, including a rename after the GET.
     const result = await this.request(`${repoUrl}${suffix}`, 'POST', body);
