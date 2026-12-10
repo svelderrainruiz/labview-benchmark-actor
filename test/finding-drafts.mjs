@@ -87,6 +87,8 @@ const bad = [
   ['timing gap with verdict', line([{ ...gap, verdict: 'fail' }])],
   ['trace check without verdict', line([(({ verdict, ...rest }) => rest)(trace)])],
   ['trace check pass', line([{ ...trace, verdict: 'pass' }])],
+  ['kind as an array', line([{ ...gap, kind: ['timing-gap'] }])],
+  ['evidence kind as an array', line([{ ...gap, evidence: [{ ...gap.evidence[0], kind: [gap.evidence[0].kind] }] }])],
   ['locator of another kind', line([{ ...gap, locator: 'station-marker:0', fingerprint: findingFingerprint(RUN, 'timing-gap', 'station-marker:0') }])],
   ['DRS as proposed target', line([{ ...gap, proposed_target: DRS }])],
   ['ni as proposed target', line([{ ...gap, proposed_target: 'ni/labview-icon-editor' }])],

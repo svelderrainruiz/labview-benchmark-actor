@@ -79,7 +79,7 @@ function text(value: unknown, field: string, min: number, max: number, pattern?:
 function checkEvidence(value: unknown): FindingDraftEvidence {
   if (!isRecord(value)) return outside('evidence item');
   exactKeys(value, EVIDENCE_KEYS, EVIDENCE_KEYS.slice(0, 4), 'evidence');
-  if (!Object.prototype.hasOwnProperty.call(LOCATORS, value.kind as string)) outside('evidence kind');
+  if (typeof value.kind !== 'string' || !Object.prototype.hasOwnProperty.call(LOCATORS, value.kind)) outside('evidence kind');
   if (typeof value.relative_time_s !== 'number' || !Number.isFinite(value.relative_time_s)) outside('relative time');
   if (typeof value.duration_s !== 'number' || !Number.isFinite(value.duration_s) || value.duration_s < 0) outside('duration');
   text(value.absolute_time, 'absolute time', 0, 64, ABSOLUTE_TIME);
@@ -96,7 +96,7 @@ function checkDraft(value: unknown, runId: string): FindingDraft {
   const draftRunId = text(value.run_id, 'run ID', 0, 64, RUN_ID);
   if (draftRunId.toLowerCase() !== runId.toLowerCase()) outside('a draft for another run');
   const kind = value.kind as FindingDraftKind;
-  if (!Object.prototype.hasOwnProperty.call(LOCATORS, kind)) outside('kind');
+  if (typeof kind !== 'string' || !Object.prototype.hasOwnProperty.call(LOCATORS, kind)) outside('kind');
   const locator = text(value.locator, 'locator', 1, 200, LOCATORS[kind]);
   if (value.preselected !== (kind !== 'marker')) outside('preselection');
   if (kind === 'trace-check' ? value.verdict !== 'fail' && value.verdict !== 'warn' : value.verdict !== undefined) outside('verdict');

@@ -636,7 +636,10 @@ try {
         const review = drsLaunches.findLast((launch) => launch.request.runFolder === runDirs[1]);
         const reviewRoot = join(drsTestRoot, 'reviewed-station');
         mkdirSync(reviewRoot, { recursive: true });
+        // The station reports the root under the real platform, as the review was opened under it.
+        restoreFindings();
         await review.request.reviewed(reviewRoot);
+        setPlatform('win32');
         await fileFindings('latest');
         const asked = drsFindingsDrafts.at(-1)?.request;
         assert(asked?.runFolder === runDirs[1] && asked.stationRoot === reviewRoot && asked.stationRoot !== configStore.drsStationRoot
