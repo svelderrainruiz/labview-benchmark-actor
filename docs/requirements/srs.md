@@ -4896,8 +4896,9 @@ progressively.
   - The developer's declaration of the run (subject `labview-icon-editor` or
     `actor-framework`, purpose `test` or `benchmark`) is shown in the preview;
     anything else is refused before any request.
-  - Title, body and run ID are redacted before the preview: Windows drive,
-    forward-slash and UNC paths, `~` and POSIX absolute paths become
+  - Title, body and run ID are redacted before the preview: `file://` URIs,
+    Windows drive, forward-slash and UNC paths (spaces included), `~` and
+    POSIX absolute paths, also inside Markdown code, become
     `<local path>`; the OS user names and the GitHub login become `<user>`.
   - Attachments and screenshots are refused while #221 holds, so the preview
     lists none and none can be uploaded.

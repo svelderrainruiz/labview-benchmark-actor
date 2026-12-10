@@ -78,20 +78,26 @@ export type FilingResult =
 
 export class IssueFilingRefusal extends Error {}
 
-const PATH_CHARS = String.raw`[^\\/\s"'<>|*?:,;()\[\]]`;
+const PATH_CHARS = String.raw`[^\\/\s"'\x60<>|*?:,;()\[\]]`;
 // The last segment never ends in '.', so a sentence's full stop survives.
-const LAST_SEGMENT = String.raw`(?:${PATH_CHARS}*[^\\/\s"'<>|*?:,;()\[\].])?`;
-const SEGMENT_WITH_SPACES = String.raw`[^\\/\t\r\n"'<>|*?:]+`;
-// Intermediate segments may contain spaces (C:\Program Files\...); the last one may not.
+const LAST_SEGMENT = String.raw`(?:${PATH_CHARS}*[^\\/\s"'\x60<>|*?:,;()\[\].])?`;
+const FILE_URI = /\bfile:\/{2,}[^\s"'\x60<>|]*/gi;
+// Windows segments may contain spaces (C:\Users\John Smith). The path ends after the
+// first file extension, otherwise at a quote, backtick, <, >, | or end of line, so a
+// path without an extension over-redacts the rest of its line rather than leaking it.
+const WIN_BODY = String.raw`[^\r\n"'\x60<>|]`;
 const WINDOWS_PATH = new RegExp(
-  String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+)[\\/](?:${SEGMENT_WITH_SPACES}[\\/])*${LAST_SEGMENT}`, 'g');
+  String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+)[\\/]` +
+  String.raw`(?:${WIN_BODY}*?\.[A-Za-z0-9]{1,8}(?=[\s.,;:)\]]|$)|${WIN_BODY}*[^\r\n"'\x60<>|.,;:\s)])?`, 'gm');
 const HOME_PATH = new RegExp(String.raw`~[\\/](?:${PATH_CHARS}+[\\/])*${LAST_SEGMENT}`, 'g');
-const POSIX_PATH = new RegExp(String.raw`(?<=^|[\s"'(=\[,;])/(?:${PATH_CHARS}+/)+${LAST_SEGMENT}`, 'gm');
+// Any '/' not inside a word, number or URL ('//' of scheme://host never matches).
+const POSIX_PATH = new RegExp(String.raw`(?<![A-Za-z0-9/])/(?:${PATH_CHARS}+/)+${LAST_SEGMENT}`, 'g');
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Replaces local paths, then user names. The preview shows this exact output. */
 export function redact(text: string, context: RedactionContext): string {
-  let result = text.replace(WINDOWS_PATH, '<local path>').replace(HOME_PATH, '<local path>').replace(POSIX_PATH, '<local path>');
+  let result = text.replace(FILE_URI, '<local path>').replace(WINDOWS_PATH, '<local path>')
+    .replace(HOME_PATH, '<local path>').replace(POSIX_PATH, '<local path>');
   const names = [...new Set(context.userNames.map((name) => name.trim()).filter((name) => name.length > 0))]
     .sort((a, b) => b.length - a.length);
   for (const name of names) {

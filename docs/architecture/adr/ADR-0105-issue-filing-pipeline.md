@@ -27,8 +27,11 @@ transport is unresolved (#221).
   a fingerprint or SBOM line; and a missing, failing or malformed machine-SBOM
   digest (`deps.machineSbom`, lowercase SHA-256). No provider means refusal.
 - Redaction runs before the preview, so the preview shows what is sent:
-  drive-letter (either slash), UNC, `~` and POSIX absolute paths become
-  `<local path>`; OS user names and the GitHub login become `<user>` at any
+  `file://` URIs, drive-letter (either slash), UNC, `~` and POSIX absolute
+  paths (also inside Markdown code or after `:`) become `<local path>`. A
+  Windows path may contain spaces and ends after its first file extension,
+  otherwise at a quote, backtick, `<`, `>`, `|` or the end of the line. OS
+  user names and the GitHub login become `<user>` at any
   non-alphanumeric boundary. Over-redaction is accepted; a leak is not.
 - The body ends with `LBA machine SBOM: sha256:<digest>` and
   `LBA fingerprint: <fingerprint>`. Labels come from the kind:
