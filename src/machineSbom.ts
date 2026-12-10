@@ -107,6 +107,17 @@ export function machineSbomProvider(record: unknown, ...file: [] | [string | und
   };
 }
 
+/** The `machineSbom` record a finished run's capture Start wrote (`capture.json` `meta.machineSbom`), or undefined. */
+export function readRecordedMachineSbom(runFolder: string): unknown {
+  try {
+    const record: unknown = JSON.parse(readFileSync(path.join(runFolder, 'capture.json'), 'utf8'));
+    const meta = isObject(record) ? record.meta : undefined;
+    return isObject(meta) ? meta.machineSbom : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface VipmRun {
   /** Exit code, or null when the process did not exit by itself (killed at the timeout, or could not start). */
   readonly code: number | null;

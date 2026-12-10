@@ -11,6 +11,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 - `labviewBenchmarkActor.runClassification` (#204, LBA-REQ-133): each capture records what it is for in
   `capture.json` at Start (default `none`, not for filing). A finding can be filed as a public issue only when its
   capture recorded a matching icon editor or Actor Framework test or benchmark run.
+- **File Findings from Run** (#205, LBA-REQ-134; Windows): the pinned DIAdem Reviewer Station (v0.3.0 or later)
+  drafts a run's findings read-only; you choose which to file and in which allowlisted repository, and each is
+  previewed and confirmed on its own, or added as a comment to the open issue with the same fingerprint. Filing needs the
+  machine SBOM that the run's capture Start recorded (#242).
 - Machine SBOM at capture Start (#242, LBA-REQ-142). Every capture Start rebuilds
   `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`, one CycloneDX 1.5 document for the machine, from the
   `runner_dependencies.vipc` of each plugins copy listed in the new `labviewBenchmarkActor.machineSbomCopies` setting,

@@ -1,11 +1,12 @@
-import { createHash } from 'node:crypto';
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileRunner, type ClipRunner } from './captureClip';
 import { frameFilesInSequence } from './captureAssemble';
 import { captureIdOf } from './captureMarkers';
 import { installPinnedDrs } from './drsPin';
+import { FINDINGS_SCRIPT, parseFindingDrafts, type DraftedFindings } from './findingDrafts';
 import { TDMS_OWNER_FILE } from './tdms';
 import { NITRACES_DIR, parseTraceCheck, TRACE_CHECK_SCRIPT, traceCheckFailure, type TraceCheck } from './traceCheck';
 
@@ -24,7 +25,12 @@ type DrsRequest = {
    */
   beforeLaunch?: () => Promise<boolean>;
 } & (
-  { kind: 'capture'; runFolder: string }
+  {
+    kind: 'capture';
+    runFolder: string;
+    /** #205: called with the validated station root once the station confirms the review opened. */
+    reviewed?: (stationRoot: string) => Promise<void>;
+  }
   | { kind: 'requirements'; snapshot: unknown }
 );
 
@@ -329,6 +335,7 @@ export async function runDrs(
   if (![expected, `${expected}\n`, `${expected}\r\n`].includes(result.stdout) || result.stderr.trim()) {
     throw new Error('The station did not return its one-line open confirmation. Check the DRS entrypoint and its local diagnostics.');
   }
+  if (request.kind === 'capture') await request.reviewed?.(stationRoot);
   return expected;
 }
 
@@ -364,6 +371,122 @@ export async function checkDrsTraces(
     throw new Error('The station trace check wrote a cause beside its result. Reinstall the pinned station release.');
   }
   return { status: 'checked', check: parseTraceCheck(result.stdout) };
+}
+
+/**
+ * LBA-REQ-134: asks the pinned station for the finished run's finding drafts (DRS-REQ-027). It only reads the run and
+ * its converted artifacts under the validated station root. A pinned station without `tools/draft-findings.ps1`
+ * cannot draft findings, and the result says so; a refusal gives the station's cause without paths. DRS names a run by its
+ * folder's name (`run-<uuid>`), so every draft must belong to that name. #205: it runs only against the station
+ * root recorded when this run was reviewed, and refuses when that root is unavailable or now resolves elsewhere.
+ */
+export async function draftDrsFindings(
+  paths: DrsPaths,
+  request: { stationRoot: unknown; captureDirectories: readonly string[]; captureRoots: readonly string[]; runFolder: string; expectUtcOffset?: string },
+  run: ClipRunner = execFileRunner,
+): Promise<DraftedFindings> {
+  if (request.expectUtcOffset !== undefined && !/^[+-]\d{2}:\d{2}$/.test(request.expectUtcOffset)) {
+    throw new Error('The expected UTC offset must be +hh:mm or -hh:mm.');
+  }
+  const { pin, installationRoot: root } = await installPinnedDrs(paths.packageDirectory, join(paths.storageDirectory, 'drs-packages'));
+  const script = join(root, 'tools', FINDINGS_SCRIPT);
+  if (!await stat(script).then((info) => info.isFile(), () => false)) return { status: 'unsupported' };
+  if (typeof request.stationRoot !== 'string' || !await stat(request.stationRoot).then((info) => info.isDirectory(), () => false)) {
+    throw new Error(REVIEW_ROOT_UNAVAILABLE);
+  }
+  const stationRoot = await validateDrsStationRoot(request.stationRoot, [...new Set([...request.captureDirectories, request.runFolder])], request.captureRoots);
+  if (sameFolderName(stationRoot) !== sameFolderName(request.stationRoot)) throw new Error(REVIEW_ROOT_UNAVAILABLE);
+  const offset = request.expectUtcOffset === undefined ? [] : [`-ExpectUtcOffset:${request.expectUtcOffset}`];
+  let result: { stdout: string; stderr: string };
+  try {
+    result = await run('powershell.exe', [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+      '-File', script, '-RunFolder', request.runFolder, '-StationRoot', stationRoot, ...offset,
+    ]);
+  } catch (error) {
+    const known = { runFolder: request.runFolder, others: [stationRoot, root, paths.storageDirectory, paths.packageDirectory] };
+    throw new Error(traceCheckFailure(error, known).replace(/\bstation trace check\b/g, 'station findings draft'));
+  }
+  if (result.stderr.trim()) throw new Error('The station findings draft wrote a cause beside its result. Reinstall the pinned station release.');
+  return { status: 'drafted', drafts: parseFindingDrafts(result.stdout, basename(request.runFolder)), drsVersion: pin.version };
+}
+
+const REVIEWED_ROOTS_DIR = 'drs-reviewed-station-roots';
+const REVIEW_ROOT_UNAVAILABLE = 'The station root used to review this run is unavailable or now resolves to another folder. '
+  + 'Reconnect it, or open the run in DIAdem Reviewer Station again, then file its findings.';
+const sameFolderName = (folder: string): string => (process.platform === 'win32' ? folder.toLowerCase() : folder);
+const reviewedRunKey = async (runFolder: string): Promise<string> => sameFolderName(await realpath(runFolder));
+
+/** One record per run, so reviews of different runs from several windows never overwrite each other. */
+async function reviewRecord(storageDirectory: string, runFolder: string): Promise<{ key: string; file: string }> {
+  const key = await reviewedRunKey(runFolder);
+  return { key, file: join(storageDirectory, REVIEWED_ROOTS_DIR, `${digest(Buffer.from(key, 'utf8'))}.json`) };
+}
+
+type ReviewRecord = { runFolder: string; review: string; stationRoot?: string };
+
+async function readReviewRecord(file: string, key: string): Promise<ReviewRecord | undefined> {
+  try {
+    const value: unknown = JSON.parse(await readFile(file, 'utf8'));
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const keys = Object.keys(value).sort().join();
+    if (keys !== 'review,runFolder' && keys !== 'review,runFolder,stationRoot') return undefined;
+    const record = value as { runFolder: unknown; review: unknown; stationRoot?: unknown };
+    if (record.runFolder !== key || typeof record.review !== 'string' || record.review === '') return undefined;
+    if (record.stationRoot !== undefined && (typeof record.stationRoot !== 'string' || record.stationRoot === '')) return undefined;
+    return record as ReviewRecord;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeReviewRecord(file: string, record: ReviewRecord): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(record)}\n`, 'utf8');
+    // Windows refuses a rename onto a file another writer is replacing at the same moment; retry briefly.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await rename(temporary, file);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt >= 10 || !(code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) throw error;
+        await new Promise((settle) => setTimeout(settle, 10 * attempt));
+      }
+    }
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+/**
+ * #205: starts a review of the run by replacing its record with a new review identity and no root, so neither a
+ * review whose record then fails nor an earlier review that finishes later can leave its root usable. Returns the
+ * identity to record the root with; throws when the record cannot be replaced.
+ */
+export async function forgetReviewedStationRoot(storageDirectory: string, runFolder: string): Promise<string> {
+  const { key, file } = await reviewRecord(storageDirectory, runFolder);
+  const review = randomUUID();
+  await writeReviewRecord(file, { runFolder: key, review });
+  return review;
+}
+
+/**
+ * #205: remembers the validated station root of review `review`, keyed by the run folder's real path, only while
+ * that review is still the run's latest one.
+ */
+export async function recordReviewedStationRoot(storageDirectory: string, runFolder: string, stationRoot: string, review: string): Promise<void> {
+  const { key, file } = await reviewRecord(storageDirectory, runFolder);
+  if ((await readReviewRecord(file, key))?.review !== review) return;
+  await writeReviewRecord(file, { runFolder: key, review, stationRoot });
+}
+
+/** #205: the station root recorded by the run's latest review, or undefined when that review recorded none. */
+export async function reviewedStationRoot(storageDirectory: string, runFolder: string): Promise<string | undefined> {
+  const { key, file } = await reviewRecord(storageDirectory, runFolder);
+  return (await readReviewRecord(file, key))?.stationRoot;
 }
 
 export const DETT_EXPORT_HINT = 'Save the DETT trace as a .det and .txt pair in the run\'s NITraces folder: after saving the .det, '

@@ -46,12 +46,13 @@ export interface FilingEvidence {
   readonly niTestIds?: readonly string[];
   readonly times?: readonly FilingLabelledValue[];
   readonly durations?: readonly FilingLabelledValue[];
-  readonly environment?: { readonly labview?: string; readonly os?: string; readonly commit?: string };
+  /** LabVIEW, OS and commit of the run; the LBA and DRS releases that found and drafted it. */
+  readonly environment?: { readonly labview?: string; readonly os?: string; readonly commit?: string; readonly lba?: string; readonly drs?: string };
   readonly excerpts?: readonly { readonly source: 'dett' | 'ni-io-trace'; readonly text: string }[];
 }
 
 export const EVIDENCE_LIMITS = Object.freeze({
-  lineChars: 300, listItems: 50, excerpts: 5, excerptLines: 40, excerptChars: 4000,
+  lineChars: 300, descriptionChars: 2000, listItems: 50, excerpts: 5, excerptLines: 40, excerptChars: 4000,
 });
 
 export interface RedactionContext {
@@ -174,10 +175,11 @@ const KEYS = (value: object) => Object.keys(value);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function oneLine(value: unknown, field: string, required = false): string | undefined {
+function oneLine(value: unknown, field: string, required = false, limit: number = EVIDENCE_LIMITS.lineChars): string | undefined {
   if (value === undefined && !required) return undefined;
-  if (typeof value !== 'string' || /[\r\n]/.test(value) || value.length > EVIDENCE_LIMITS.lineChars) {
-    refuse(`the evidence ${field} must be one line of at most ${EVIDENCE_LIMITS.lineChars} characters.`);
+  // Code points, as drs-findings-draft@1 counts them, so a draft within its limits is never refused here.
+  if (typeof value !== 'string' || /[\r\n]/.test(value) || [...value].length > limit) {
+    refuse(`the evidence ${field} must be one line of at most ${limit} characters.`);
   }
   const trimmed = value.trim();
   if (required && !trimmed) refuse(`the evidence ${field} is empty.`);
@@ -209,11 +211,13 @@ function snapshotEvidence(value: unknown): FilingEvidence {
   let environment: FilingEvidence['environment'];
   if (value.environment !== undefined) {
     if (!isRecord(value.environment)) refuse('the evidence environment is invalid.');
-    onlyKeys(value.environment, ['labview', 'os', 'commit'], 'evidence environment');
+    onlyKeys(value.environment, ['labview', 'os', 'commit', 'lba', 'drs'], 'evidence environment');
     environment = {
       labview: oneLine(value.environment.labview, 'LabVIEW version'),
       os: oneLine(value.environment.os, 'OS'),
       commit: oneLine(value.environment.commit, 'commit'),
+      lba: oneLine(value.environment.lba, 'LBA version'),
+      drs: oneLine(value.environment.drs, 'DRS version'),
     };
   }
   const excerpts = list(value.excerpts, 'excerpts', (entry) => {
@@ -230,7 +234,7 @@ function snapshotEvidence(value: unknown): FilingEvidence {
   if (excerpts.length > EVIDENCE_LIMITS.excerpts) refuse(`at most ${EVIDENCE_LIMITS.excerpts} excerpts are allowed.`);
   return {
     verdict: oneLine(value.verdict, 'verdict', true)!,
-    description: oneLine(value.description, 'description', true)!,
+    description: oneLine(value.description, 'description', true, EVIDENCE_LIMITS.descriptionChars)!,
     stepIds: list(value.stepIds, 'step IDs', (entry) => oneLine(entry, 'step ID', true)!),
     niTestIds: list(value.niTestIds, 'NI test IDs', (entry) => oneLine(entry, 'NI test ID', true)!),
     times: list(value.times, 'times', labelled('time')),
@@ -256,7 +260,8 @@ function renderEvidence(kind: FilingKind, runId: string, evidence: FilingEvidenc
   if (evidence.stepIds?.length) lines.push(`**Steps:** ${evidence.stepIds.map(field).join(', ')}`);
   if (evidence.niTestIds?.length) lines.push(`**NI tests:** ${evidence.niTestIds.map(field).join(', ')}`);
   const env = evidence.environment;
-  const envParts = [env?.labview && `LabVIEW ${field(env.labview)}`, env?.os && `OS ${field(env.os)}`, env?.commit && `commit ${field(env.commit)}`].filter(Boolean);
+  const envParts = [env?.labview && `LabVIEW ${field(env.labview)}`, env?.os && `OS ${field(env.os)}`, env?.commit && `commit ${field(env.commit)}`,
+    env?.lba && `LBA ${field(env.lba)}`, env?.drs && `DRS ${field(env.drs)}`].filter(Boolean);
   if (envParts.length) lines.push(`**Environment:** ${envParts.join('; ')}`);
   for (const [heading, entries] of [['Times', evidence.times], ['Durations', evidence.durations]] as const) {
     if (entries?.length) lines.push('', `**${heading}:**`, ...entries.map((entry) => `- ${field(entry.label)}: ${field(entry.value)}`));
@@ -321,7 +326,7 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
   const redaction = { userNames: [...userNames, account] };
   const title = redact(snap.title, redaction).trim();
   if (!title) refuse('the title is empty.');
-  if (title.length > GITHUB_TITLE_LIMIT) refuse(`the title is longer than GitHub's ${GITHUB_TITLE_LIMIT} characters.`);
+  if ([...title].length > GITHUB_TITLE_LIMIT) refuse(`the title is longer than GitHub's ${GITHUB_TITLE_LIMIT} characters.`);
   const runId = redact(snap.run.id, redaction);
   const redactedBody = renderEvidence(snap.kind, snap.run.id, snap.evidence, (text) => redact(text, redaction));
   if (redactedBody.split(LINE_BREAK).some((line) => {

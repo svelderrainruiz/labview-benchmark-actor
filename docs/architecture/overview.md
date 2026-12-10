@@ -446,8 +446,23 @@ for that fingerprint line, failing closed; (5) freeze the preview and ask once;
 with the kind's labels through `GitHubIssueWriter` (§3.11). The VS Code side
 (`src/issueFilingVsCode.ts`) supplies the `github` session (`public_repo`)
 bound to one account, a read-only preview document, a non-modal
-`Review complete` step and then a modal. No command
-calls it yet.
+`Review complete` step and then a modal. **File Findings from Run** (§3.14)
+is its first caller.
+
+### 3.14 Findings-draft view — addresses LBA-REQ-134
+
+**File Findings from Run** (`src/extension.ts`) reads the run's recorded
+classification, then `draftDrsFindings` (`src/drsRuntime.ts`) runs the
+pinned station's read-only `tools/draft-findings.ps1` against the station
+root recorded when that run's review opened
+(one record per run under `drs-reviewed-station-roots/` in global storage,
+cleared each time a review of that run starts), validated again. `src/findingDrafts.ts` accepts only exact
+`drs-findings-draft@1` output for the run folder's name, recomputing every
+fingerprint, and maps each draft the developer picks to one decision-7
+evidence record. Marker and timing-gap drafts propose the run's recorded
+subject repository; the developer may pick any of the four §3.11 targets.
+Each draft then goes through the §3.13 pipeline on its own, so every issue or
+comment has its own preview and confirmation. DRS never writes to GitHub.
 
 ## 4. Architecture decisions (42010 §5.7)
 

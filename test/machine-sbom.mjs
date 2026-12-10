@@ -10,7 +10,7 @@ import { dirname, join, sep } from 'node:path';
 const require = createRequire(import.meta.url);
 const {
   checkMachineSbom, machineSbomProvider, machineSbomPath, regenerateMachineSbom, MachineSbomRefusal, MACHINE_SBOM_DISPLAY_PATH,
-  MACHINE_SBOM_MAX_BYTES, combineCycloneDx, vipmRunner,
+  MACHINE_SBOM_MAX_BYTES, combineCycloneDx, readRecordedMachineSbom, vipmRunner,
 } = require('../out/machineSbom.js');
 const { fileWithConfirmation, IssueFilingRefusal } = require('../out/issueFiling.js');
 
@@ -116,6 +116,19 @@ try {
     [{ status: 'present' }, /record has no valid digest/],
   ]) {
     await refuses(machineSbomProvider(record, sbomFile), reason);
+    cases++;
+  }
+  {
+    // File Findings from Run (#205) passes the provider the record its run's capture.json carries.
+    const run = join(root, 'run-recorded');
+    mkdirSync(run, { recursive: true });
+    assert.equal(readRecordedMachineSbom(run), undefined, 'a run without capture.json has no record');
+    writeFileSync(join(run, 'capture.json'), JSON.stringify({ meta: { machineSbom: recorded } }));
+    assert.deepEqual(await machineSbomProvider(readRecordedMachineSbom(run), sbomFile)(), { sha256: recorded.sha256 });
+    for (const body of ['not json', '{}', '{"meta":null}', '{"meta":{}}']) {
+      writeFileSync(join(run, 'capture.json'), body);
+      await refuses(machineSbomProvider(readRecordedMachineSbom(run), sbomFile), /this run recorded no machine SBOM/);
+    }
     cases++;
   }
   {

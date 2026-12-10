@@ -9,6 +9,7 @@ labviewBenchmarkActor.openFrameCorrelator,command,Open Benchmark Frame Correlato
 labviewBenchmarkActor.openCaptureInDIAdem,command,Open Capture in DIAdem Reviewer Station,LBA-REQ-119;LBA-REQ-129,
 labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem,command,Review Ecosystem Requirements in DIAdem,LBA-REQ-120,
 labviewBenchmarkActor.checkTracesForCapture,command,Check Traces for Capture,LBA-REQ-129,
+labviewBenchmarkActor.fileFindingsFromRun,command,File Findings from Run,LBA-REQ-134,T-134
 labviewBenchmarkActor.openCrossPlaneTrend,command,Open Cross-Plane Benchmark Trend,,
 labviewBenchmarkActor.openResourceProfile,command,Open Benchmark Resource Profile,LBA-REQ-011,
 labviewBenchmarkActor.openCrossPlaneResource,command,Open Cross-Plane Resource Agreement,,
