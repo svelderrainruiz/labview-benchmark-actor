@@ -1454,6 +1454,77 @@
               "signature": "2yuHSkPILIp1EfCmZd3XOfJEleNaiuTIWfgACtohkuXsKPKzgUIosvQI8I9V7XpPCF4cfYE9qrbsQs8Zxu8uDg=="
             }
           }
+        },
+        "3.1.0": {
+          "summary": "extension 3.1.0 release agreement",
+          "signoffs": {
+            "WIN": {
+              "agreed": true,
+              "reviewedCommit": "d2334d7ae765506d0a4b7ff1a254ddc19dca1ef7",
+              "at": "2026-12-10T09:41:34.317Z",
+              "note": "Offline Windows Sandbox staged exact VSIX SHA-256 c7bf9e3f24df981403a797c5feb0c53a5a1136524fa2a57efe3c1f9ef230edaf and emitted correlated DONE stage-3.1.0-d2334d7-json over loopback (ADR-0096)"
+            },
+            "LINUX": {
+              "agreed": true,
+              "reviewedCommit": "d2334d7ae765506d0a4b7ff1a254ddc19dca1ef7",
+              "at": "2026-12-10T09:41:34.317Z",
+              "note": "Cross-plane corroboration run 48496659981 and attestation 718a0c72c2068454e9723010c523dabf5271a0165bf75aebd409edad1b321aeb passed; repro run 48496643880 reproduced c7bf9e3f24df981403a797c5feb0c53a5a1136524fa2a57efe3c1f9ef230edaf"
+            }
+          },
+          "visualReview": {
+            "verdict": {
+              "schema": "labview-benchmark-actor/reviewer-verdict@1",
+              "target": {
+                "component": "extension",
+                "version": "3.1.0",
+                "commit": "d2334d7ae765506d0a4b7ff1a254ddc19dca1ef7",
+                "vsixSha256": "c7bf9e3f24df981403a797c5feb0c53a5a1136524fa2a57efe3c1f9ef230edaf"
+              },
+              "verdict": "pass",
+              "reviewer": "reviewer@vi-tech.nl",
+              "station": "WINDOWS_VM",
+              "notes": "Offline Windows Sandbox station (ADR-0096), candidate d2334d7a, VSIX sha256 c7bf9e3f. | Stage 4.1 to 4.3 PASS: win-plane ready (winPlaneReady true at d2334d7: clean install, compile, all six suites, masked activation, packaging gate), exact VSIX staged, DONE stage-3.1.0-d2334d7-json over loopback. | Native acceptance #225 PASS 7/7 on the exact candidate bytes: https://github.com/svelderrainruiz/labview-benchmark-actor/issues/225#issuecomment-7578641674 | NOT RUN for 3.1.0: the Sandbox stage 4.4 TC harness and stage 4.5 painted clock; native acceptance #225 on a licensed Windows VM is the visual evidence. NOT RUN: stage 5.1 D: check and the operator stage 6 host verification; both follow publication. | Rendered by the commander agent at the Sandbox station with the 3.1.0 reviewer key, acting in the operator name under grant G28; the in-Sandbox visual-key copy is under grant G29 (one session, amends G28). | route: ui (windows-sandbox sign-release.ps1)",
+              "evidence": [
+                {
+                  "kind": "cross-plane-run",
+                  "ref": "48496659981"
+                },
+                {
+                  "kind": "attestation-sha256",
+                  "ref": "c6add2f1c797b974d0aff22d0c9eda9fafa1c0d441f77d185b27aa31262e6da5"
+                },
+                {
+                  "kind": "windows-stage",
+                  "ref": "stage-3.1.0-d2334d7-json"
+                },
+                {
+                  "kind": "reviewer-infrastructure-receipt-sha256",
+                  "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
+                }
+              ],
+              "renderedAt": "2026-12-10T09:39:40.594Z"
+            },
+            "signOff": {
+              "schema": "labview-benchmark-actor/acg-human-signoff-v1",
+              "subject": {
+                "verdictDigest": "dbfea8904181b867234cd7ec0b2f18d13e352b9fedbfe88272fe8135cfc02ced",
+                "consensusVerdict": "pass",
+                "target": {
+                  "component": "extension",
+                  "version": "3.1.0",
+                  "commit": "d2334d7ae765506d0a4b7ff1a254ddc19dca1ef7",
+                  "vsixSha256": "c7bf9e3f24df981403a797c5feb0c53a5a1136524fa2a57efe3c1f9ef230edaf"
+                }
+              },
+              "reviewer": "reviewer@vi-tech.nl",
+              "decision": "approve",
+              "station": "WINDOWS_VM",
+              "algorithm": "ed25519",
+              "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZCpQx9JMV/gCE8/vlT4xgZaeZM/sBObXP4CsB/D1FkU=\n-----END PUBLIC KEY-----\n",
+              "signedAt": "2026-12-10T09:39:40.595Z",
+              "signature": "P3atE1yQUWePMeoeIqkJkagMTEz3wI23As83gK4zweoTPem+PoNGUGizQY5fAcJAS8ceupISIi2iUs2ckAJpDg=="
+            }
+          }
         }
       }
     }
