@@ -79,25 +79,48 @@ export type FilingResult =
 export class IssueFilingRefusal extends Error {}
 
 const PATH_CHARS = String.raw`[^\\/\s"'\x60<>|*?:,;()\[\]]`;
-// The last segment never ends in '.', so a sentence's full stop survives.
-const LAST_SEGMENT = String.raw`(?:${PATH_CHARS}*[^\\/\s"'\x60<>|*?:,;()\[\].])?`;
 const FILE_URI = /\bfile:\/{2,}[^\s"'\x60<>|]*/gi;
-// Windows segments may contain spaces (C:\Users\John Smith). The path ends after the
-// first file extension, otherwise at a quote, backtick, <, >, | or end of line, so a
-// path without an extension over-redacts the rest of its line rather than leaking it.
-const WIN_BODY = String.raw`[^\r\n"'\x60<>|]`;
-const WINDOWS_PATH = new RegExp(
-  String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+)[\\/]` +
-  String.raw`(?:${WIN_BODY}*?\.[A-Za-z0-9]{1,8}(?=[\s.,;:)\]]|$)|${WIN_BODY}*[^\r\n"'\x60<>|.,;:\s)])?`, 'gm');
-const HOME_PATH = new RegExp(String.raw`~[\\/](?:${PATH_CHARS}+[\\/])*${LAST_SEGMENT}`, 'g');
-// Any '/' not inside a word, number or URL ('//' of scheme://host never matches).
-const POSIX_PATH = new RegExp(String.raw`(?<![A-Za-z0-9/])/(?:${PATH_CHARS}+/)+${LAST_SEGMENT}`, 'g');
+// Where a path starts. Windows drive or UNC; '~'; or a '/' that is not inside a word,
+// number or URL ('//' of scheme://host never starts one) followed by a full segment.
+const WINDOWS_START = new RegExp(String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+)[\\/]`, 'g');
+const HOME_START = /~[\\/]/g;
+const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9/])/${PATH_CHARS}+/`, 'g');
+const PATH_STOP = /[\r\n"'\x60<>|]/;
+// Lowercase only: a capitalised dotted name (J.Smith Jr) is not an extension and over-redacts.
+const EXTENSION = /\.[a-z0-9]{1,8}(?![A-Za-z0-9_-])/;
+const TRAILING = /[\s.,;:)*\]]+$/;
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Replaces each path found by `start`. Segments may contain spaces and dots, so a
+ * path runs to the next quote, backtick, <, >, | or line end; it ends earlier only
+ * after a file extension in its last segment (after the last \ or /), so a dotted
+ * folder name never cuts it short. Over-redaction is accepted; a leak is not. Linear.
+ */
+function replacePaths(text: string, start: RegExp): string {
+  let out = '';
+  let from = 0;
+  start.lastIndex = 0;
+  for (let match = start.exec(text); match; match = start.exec(text)) {
+    const begin = match.index;
+    const stop = text.slice(begin).search(PATH_STOP);
+    const span = stop < 0 ? text.slice(begin) : text.slice(begin, begin + stop);
+    const lastSep = Math.max(span.lastIndexOf('\\'), span.lastIndexOf('/'));
+    const extension = EXTENSION.exec(span.slice(lastSep + 1));
+    const length = extension
+      ? lastSep + 1 + extension.index + extension[0].length
+      : span.length - (TRAILING.exec(span.slice(match[0].length))?.[0].length ?? 0);
+    out += text.slice(from, begin) + '<local path>';
+    from = begin + Math.max(length, match[0].length);
+    start.lastIndex = from;
+  }
+  return out + text.slice(from);
+}
 
 /** Replaces local paths, then user names. The preview shows this exact output. */
 export function redact(text: string, context: RedactionContext): string {
-  let result = text.replace(FILE_URI, '<local path>').replace(WINDOWS_PATH, '<local path>')
-    .replace(HOME_PATH, '<local path>').replace(POSIX_PATH, '<local path>');
+  let result = replacePaths(replacePaths(replacePaths(text.replace(FILE_URI, '<local path>'),
+    WINDOWS_START), HOME_START), POSIX_START);
   const names = [...new Set(context.userNames.map((name) => name.trim()).filter((name) => name.length > 0))]
     .sort((a, b) => b.length - a.length);
   for (const name of names) {

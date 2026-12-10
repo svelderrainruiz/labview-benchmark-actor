@@ -29,8 +29,9 @@ transport is unresolved (#221).
 - Redaction runs before the preview, so the preview shows what is sent:
   `file://` URIs, drive-letter (either slash), UNC, `~` and POSIX absolute
   paths (also inside Markdown code or after `:`) become `<local path>`. A
-  Windows path may contain spaces and ends after its first file extension,
-  otherwise at a quote, backtick, `<`, `>`, `|` or the end of the line. OS
+  path may contain spaces and dots; it runs to the next quote, backtick, `<`,
+  `>`, `|` or line end, and ends earlier only after a lowercase file
+  extension in its last segment (after the last `\` or `/`). OS
   user names and the GitHub login become `<user>` at any
   non-alphanumeric boundary. Over-redaction is accepted; a leak is not.
 - The body ends with `LBA machine SBOM: sha256:<digest>` and
