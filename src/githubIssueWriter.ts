@@ -82,8 +82,10 @@ export class GitHubIssueWriter {
     if (!issue || typeof issue.title !== 'string' || !issue.title.trim() || typeof issue.body !== 'string') {
       throw new GitHubIssueWriteError('Issue filing refused: an issue needs a title and a text body.', 'request');
     }
-    const labels = issue.labels ?? [];
-    if (!Array.isArray(labels) || !labels.every((label) => typeof label === 'string' && /^[a-z0-9-]+$/.test(label))) {
+    // Snapshot first: what is validated, sent and checked against the response is one array the caller cannot change.
+    const requested: unknown = issue.labels ?? [];
+    const labels: readonly unknown[] = Array.isArray(requested) ? [...requested] : [];
+    if (!Array.isArray(requested) || !labels.every((label) => typeof label === 'string' && /^[a-z0-9-]+$/.test(label))) {
       throw new GitHubIssueWriteError('Issue filing refused: labels must be plain lowercase label names.', 'request');
     }
     const payload = labels.length ? { title: issue.title, body: issue.body, labels: [...labels] } : { title: issue.title, body: issue.body };
@@ -92,7 +94,7 @@ export class GitHubIssueWriter {
     // GitHub silently drops labels the account may not apply; never report that as a clean filing.
     const applied = Array.isArray(result.labels)
       ? result.labels.map((label) => (isObject(label) && typeof label.name === 'string' ? label.name.toLowerCase() : '')) : [];
-    const missing = labels.filter((label) => !applied.includes(label));
+    const missing = (labels as readonly string[]).filter((label) => !applied.includes(label));
     if (missing.length) {
       throw new GitHubIssueWriteError(
         `Issue #${result.number} was created without the labels ${missing.join(', ')}; add them on GitHub and do not file it again.`, 'write');
@@ -135,7 +137,7 @@ export class GitHubIssueWriter {
         if (item.pull_request !== undefined) continue;
         const body = item.body === null ? '' : item.body;
         if (typeof body !== 'string') throw failed();
-        if (body.split(/\r?\n/).some((candidate) => candidate.trim() === line.trim())) {
+        if (body.split(/\r\n|\r|\n/).some((candidate) => candidate.trim() === line.trim())) {
           matches.push({ number: item.number, htmlUrl: item.html_url });
         }
       }

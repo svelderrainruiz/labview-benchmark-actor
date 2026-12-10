@@ -167,6 +167,13 @@ for (const operation of operations) {
     () => response(201, { ...receipt, labels: [{ name: 'Found-By-LBA' }, { name: 'timing-gap' }] }));
   assert.deepEqual(await new GitHubIssueWriter(transport).createIssue(targets[1], labelled), { number: 7, htmlUrl: receipt.html_url });
   cases++;
+  // The response is checked against the labels sent, even if the caller empties its array while the POST is pending.
+  calls.length = 0;
+  const mutable = { ...issue, labels: ['found-by-lba'] };
+  const racing = fakeTransport(() => response(200, { full_name: targets[1], permissions: { push: true } }),
+    () => { mutable.labels.length = 0; return response(201, { ...receipt, labels: [] }); });
+  await rejects(() => new GitHubIssueWriter(racing).createIssue(targets[1], mutable), 'write', /#7 was created without the labels found-by-lba/);
+  cases++;
 }
 
 // A caller-owned read client still reads ni; the writer does not install a global request filter.

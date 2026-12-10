@@ -108,6 +108,14 @@ for (const decision of ['cancel', undefined, 'yes', true]) {
   cases++;
 }
 {
+  // A CR-only body (old Mac line ends) still matches the footer line.
+  const github = fakeGitHub({ open: [{ number: 5, state: 'open', html_url: 'u5', body: `evidence\rLBA fingerprint: ${FP}\r` }] });
+  const result = await fileWithConfirmation(request(), deps(github));
+  assert.equal(result.outcome, 'commented');
+  assert.deepEqual(github.writes().map((c) => c.url), [`https://api.github.com/repos/${AF}/issues/5/comments`]);
+  cases++;
+}
+{
   // Closed issues are not listed (state=open) and a near-miss line does not match.
   const github = fakeGitHub({ open: [{ number: 4, state: 'open', html_url: 'u4', body: `LBA fingerprint: ${FP}0` }] });
   assert.equal((await fileWithConfirmation(request(), deps(github))).outcome, 'filed');
