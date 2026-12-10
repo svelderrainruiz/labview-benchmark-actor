@@ -6,6 +6,7 @@ import { execFileRunner, type ClipRunner } from './captureClip';
 import { frameFilesInSequence } from './captureAssemble';
 import { captureIdOf } from './captureMarkers';
 import { installPinnedDrs } from './drsPin';
+import { FINDINGS_SCRIPT, parseFindingDrafts, type DraftedFindings } from './findingDrafts';
 import { TDMS_OWNER_FILE } from './tdms';
 import { NITRACES_DIR, parseTraceCheck, TRACE_CHECK_SCRIPT, traceCheckFailure, type TraceCheck } from './traceCheck';
 
@@ -364,6 +365,39 @@ export async function checkDrsTraces(
     throw new Error('The station trace check wrote a cause beside its result. Reinstall the pinned station release.');
   }
   return { status: 'checked', check: parseTraceCheck(result.stdout) };
+}
+
+/**
+ * LBA-REQ-134: asks the pinned station for the finished run's finding drafts (DRS-REQ-027). It only reads the run and
+ * its converted artifacts under the validated station root. A pinned station without `tools/draft-findings.ps1`
+ * cannot draft findings, and the result says so; a refusal gives the station's cause without paths. DRS names a run by its
+ * folder's name (un-<uuid>), so every draft must belong to that name.
+ */
+export async function draftDrsFindings(
+  paths: DrsPaths,
+  request: { stationRoot: unknown; captureDirectories: readonly string[]; captureRoots: readonly string[]; runFolder: string; expectUtcOffset?: string },
+  run: ClipRunner = execFileRunner,
+): Promise<DraftedFindings> {
+  if (request.expectUtcOffset !== undefined && !/^[+-]\d{2}:\d{2}$/.test(request.expectUtcOffset)) {
+    throw new Error('The expected UTC offset must be +hh:mm or -hh:mm.');
+  }
+  const { pin, installationRoot: root } = await installPinnedDrs(paths.packageDirectory, join(paths.storageDirectory, 'drs-packages'));
+  const script = join(root, 'tools', FINDINGS_SCRIPT);
+  if (!await stat(script).then((info) => info.isFile(), () => false)) return { status: 'unsupported' };
+  const stationRoot = await validateDrsStationRoot(request.stationRoot, [...new Set([...request.captureDirectories, request.runFolder])], request.captureRoots);
+  const offset = request.expectUtcOffset === undefined ? [] : [`-ExpectUtcOffset:${request.expectUtcOffset}`];
+  let result: { stdout: string; stderr: string };
+  try {
+    result = await run('powershell.exe', [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+      '-File', script, '-RunFolder', request.runFolder, '-StationRoot', stationRoot, ...offset,
+    ]);
+  } catch (error) {
+    const known = { runFolder: request.runFolder, others: [stationRoot, root, paths.storageDirectory, paths.packageDirectory] };
+    throw new Error(traceCheckFailure(error, known).replace(/\bstation trace check\b/g, 'station findings draft'));
+  }
+  if (result.stderr.trim()) throw new Error('The station findings draft wrote a cause beside its result. Reinstall the pinned station release.');
+  return { status: 'drafted', drafts: parseFindingDrafts(result.stdout, basename(request.runFolder)), drsVersion: pin.version };
 }
 
 export const DETT_EXPORT_HINT = 'Save the DETT trace as a .det and .txt pair in the run\'s NITraces folder: after saving the .det, '

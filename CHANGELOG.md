@@ -11,6 +11,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 - `labviewBenchmarkActor.runClassification` (#204, LBA-REQ-133): each capture records what it is for in
   `capture.json` at Start (default `none`, not for filing). A finding can be filed as a public issue only when its
   capture recorded a matching icon editor or Actor Framework test or benchmark run.
+- **File Findings from Run** (#205, LBA-REQ-134; Windows): the pinned DIAdem Reviewer Station (v0.3.0 or later)
+  drafts a run's findings read-only; you choose which to file and in which allowlisted repository, and each is
+  previewed and confirmed on its own, or added as a comment to the open issue with the same fingerprint. Filing stays
+  refused until the machine SBOM (#242) is in place.
 
 ## [3.1.0] - 2026-12-10
 

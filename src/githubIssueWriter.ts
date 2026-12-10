@@ -1,5 +1,5 @@
 // LBA-REQ-130: this is a write policy, not a restriction on ordinary GitHub reads.
-const WRITE_TARGETS = Object.freeze([
+export const WRITE_TARGETS = Object.freeze([
   'labview-benchmark-actor-plugins/labview-icon-editor',
   'labview-benchmark-actor-plugins/actor-framework',
   'labview-benchmark-actor-plugins/diadem-reviewer-station',

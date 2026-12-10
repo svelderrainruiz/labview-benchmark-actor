@@ -43,6 +43,10 @@
       "title": "LabVIEW Benchmark Actor: Check Traces for Capture"
     },
     {
+      "command": "labviewBenchmarkActor.fileFindingsFromRun",
+      "title": "LabVIEW Benchmark Actor: File Findings from Run"
+    },
+    {
       "command": "labviewBenchmarkActor.openCrossPlaneTrend",
       "title": "LabVIEW Benchmark Actor: Open Cross-Plane Benchmark Trend"
     },
@@ -341,6 +345,10 @@
       },
       {
         "command": "labviewBenchmarkActor.checkTracesForCapture",
+        "when": "isWindows"
+      },
+      {
+        "command": "labviewBenchmarkActor.fileFindingsFromRun",
         "when": "isWindows"
       }
     ]

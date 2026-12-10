@@ -9,7 +9,7 @@ import yazl from 'yazl';
 
 const require = createRequire(import.meta.url);
 const fsPromises = require('node:fs/promises');
-const { checkDrsTraces, DETT_EXPORT_HINT, detectDrs, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
+const { checkDrsTraces, DETT_EXPORT_HINT, detectDrs, draftDrsFindings, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
 const {
   captureUtcOffset, hasNoTraces, listTraceFiles, MAX_CAUSE_LENGTH, parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_STEPS, traceCheckFailure,
   traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceRunKey, traceSetIdentity, traceStatusText, TRUNCATED_MARKER, utcOffsetText,
@@ -757,7 +757,54 @@ try {
     });
   }).then(() => 'resolved', (error) => error.message);
   assert.equal(stationFailure, 'The folder <run folder> under <path> is not a finished LBA run. Select a finished run.');
+
+  // T-134 (LBA-REQ-134): the pinned station's findings draft entry.
+  await mkdir(runFolder, { recursive: true });
+  const findingRequest = {
+    stationRoot: path.join(root, 'review output'), captureDirectories: [], captureRoots: [], runFolder,
+  };
+  assert.deepEqual(await draftDrsFindings(tracePaths, findingRequest, noProcess), { status: 'unsupported' },
+    'a pinned station without tools/draft-findings.ps1 cannot draft findings');
+  const findingPackage = path.join(root, 'finding package');
+  await mkdir(findingPackage);
+  const findingZip = new yazl.ZipFile();
+  for (const name of [
+    'diadem-support.json', 'diadem-support.schema.json', 'diadem/launch.vbs', 'diadem/review.vbs',
+    'diadem/requirements.vbs', 'tools/diadem-registration.ps1', 'tools/drs-entry.mjs', 'tools/drs-entry.ps1',
+    'tools/open-review.ps1', 'tools/open-requirements.ps1', 'src/diadem-support.mjs', 'tools/check-traces.ps1',
+    'tools/draft-findings.ps1',
+  ]) {
+    findingZip.addBuffer(Buffer.from('Package-only fixture; no DIAdem, capture or trace data.'), name);
+  }
+  findingZip.end();
+  const findingBytes = await buffer(findingZip.outputStream);
+  await writeFile(path.join(findingPackage, 'diadem-reviewer-station-v0.3.0.zip'), findingBytes);
+  await writeFile(path.join(findingPackage, 'drs-pin.json'), JSON.stringify({
+    repository: 'https://github.com/labview-benchmark-actor-plugins/diadem-reviewer-station',
+    version: 'v0.3.0', archive: 'diadem-reviewer-station-v0.3.0.zip', sha256: hash(findingBytes),
+  }));
+  const findingPaths = { packageDirectory: findingPackage, storageDirectory: path.join(root, 'finding storage') };
+  await assert.rejects(() => draftDrsFindings(findingPaths, { ...findingRequest, stationRoot: 'relative' }, noProcess), /absolute/,
+    'the station root is validated before the station runs');
+  await assert.rejects(() => draftDrsFindings(findingPaths, { ...findingRequest, expectUtcOffset: '5:00' }, noProcess), /UTC offset/);
+  let findingArgs;
+  const drafted = await draftDrsFindings(findingPaths, { ...findingRequest, expectUtcOffset: '-05:00' }, async (command, argv) => {
+    findingArgs = { command, argv };
+    return { stdout: '{"code":0,"drafts":[]}\r\n', stderr: '' };
+  });
+  assert.deepEqual(drafted, { status: 'drafted', drafts: [], drsVersion: 'v0.3.0' });
+  assert.equal(findingArgs.command, 'powershell.exe');
+  assert.match(findingArgs.argv[6], /[\\/]tools[\\/]draft-findings\.ps1$/);
+  assert.deepEqual(findingArgs.argv.slice(7), ['-RunFolder', runFolder, '-StationRoot', findingRequest.stationRoot, '-ExpectUtcOffset:-05:00'],
+    'the run folder, the validated station root and the whole offset are passed');
+  await assert.rejects(() => draftDrsFindings(findingPaths, findingRequest, async () => ({ stdout: '{"code":0,"drafts":[]}', stderr: 'x' })), /beside its result/);
+  await assert.rejects(() => draftDrsFindings(findingPaths, findingRequest, async () => ({ stdout: '{"code":0,"drafts":[{}]}', stderr: '' })),
+    /outside drs-findings-draft@1/);
+  const draftFailure = await draftDrsFindings(findingPaths, findingRequest, async () => {
+    throw Object.assign(new Error('Command failed'), { code: 4, stderr: `The run ${runFolder} was not converted. Open it in DIAdem first.\r\n` });
+  }).then(() => 'resolved', (error) => error.message);
+  assert.equal(draftFailure, 'The run <run folder> was not converted. Open it in DIAdem first.', 'a refusal gives the station\'s cause without paths');
 } finally {
   await rm(root, { recursive: true, force: true });
 }
-console.log('T-118/T-119/T-120/T-129 DRS runtime: PASS');
+console.log('T-118/T-119/T-120/T-129/T-134 DRS runtime: PASS');

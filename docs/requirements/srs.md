@@ -190,6 +190,7 @@ progressively.
 | LBA-REQ-131 | The extension shall create an issue or comment, as the GitHub account signed in to VS Code, only after showing the developer its target, title, labels, body and every attachment and receiving the developer's explicit confirmation for that issue or comment. | Issues on the public copies are permanent and carry the developer's name (#204, epic #202 decision 2; ADR-0105). | Read-only preview document, a non-modal review-complete step, then one modal per issue; cancel or dismissal writes nothing; a frozen preview is what is written; the only credential is the VS Code `github` session (`public_repo`), prompting sign-in when absent, never a token from settings, environment, disk or the gh CLI; a changed account after preview refuses with zero writes. | Host-free fake-auth and fake-transport tests (T-131). |
 | LBA-REQ-132 | The extension shall offer a comment on the open issue of the target repository that contains the visible line `LBA fingerprint: <fingerprint>`, instead of a new issue, whenever one exists; each issue it files ends with that line. | A finding or report already open is commented on, not filed again (#204, decision 3; ADR-0105). | 16 lowercase hex digits; a bounded scan of every open issue (pull requests excluded) for the exact whole line; a match offers only the comment or cancel; closed issues do not block; any failure or more than 1,000 open issues refuses before the preview; a duplicate that changed while the preview was open refuses with zero writes. | Host-free tests (T-132). |
 | LBA-REQ-133 | The extension shall put in a filed issue or attachment only the evidence fields of operator decision 7, with local paths and user names redacted and screenshots limited to LabVIEW and icon editor or actor-framework windows, and only for runs whose capture recorded an icon editor or actor-framework test or benchmark run at Start, and only when a valid SBOM exists for the run's machine; any other run is refused for public repositories. | All four targets are public; decision 7 is a scoped exception to the metadata-only rule, and filing needs the machine's SBOM (operator, 10 Dec; ADR-0105). | Windows drive, UNC, forward-slash, drive-relative and home paths, POSIX absolute paths (from the path start to the line end), the OS user names and the GitHub login are replaced before preview; any run whose capture did not record a matching IE/AF test or benchmark classification at Start is refused before any request; the body is built only from decision 7's structured fields, with free text and unknown fields refused, one-line fields escaped to plain text, and titles over 256 and bodies over 65,536 characters refused; attachments are refused while #221 holds; no valid machine SBOM refuses before any request, and only its SHA-256 is public. | Host-free redaction corpus and refusal tests (T-133); machine-SBOM provider and native acceptance pending. |
+| LBA-REQ-134 | The extension shall file a finished run's findings only from the pinned station's `drs-findings-draft@1` drafts for that run, after the developer chooses each finding and its target repository, and only through the LBA-REQ-131 to LBA-REQ-133 pipeline. |
 | LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; DRS v0.3.0 pinned (#216); VMware acceptance pending. |
 
 ---
@@ -4941,6 +4942,54 @@ progressively.
 - Change Guidance: The machine-SBOM provider comes from the ecosystem
   installer work; screenshot transport from #221. Neither is claimed here.
 
+### LBA-REQ-134: Findings drafts from the pinned station are chosen and filed one by one
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall file a finished run's findings only from the
+  pinned station's `drs-findings-draft@1` drafts for that run, after the
+  developer chooses each finding and its target repository, and only through
+  the LBA-REQ-131 to LBA-REQ-133 pipeline.
+- Rationale: DRS v0.3.0 drafts markers, timing gaps and failed or warned trace
+  checks read-only (`tools/draft-findings.ps1`), with stable fingerprints.
+  LBA owns the GitHub side (#204), so findings reach a public repository only
+  after the developer picks them and confirms each preview (#205, epic #233).
+- Acceptance Criteria:
+  - **File Findings from Run** (Windows) takes the latest completed capture,
+    one the developer picks, or a programmatic `"latest"` or run ID. A run
+    whose `capture.json` records no icon editor or actor-framework test or
+    benchmark classification is refused before the station runs.
+  - The station runs as `draft-findings.ps1 -RunFolder <run> -StationRoot
+    <validated root>` from the pinned release. A release without that script
+    says so and files nothing; a station refusal, a non-zero exit or any
+    stderr output files nothing and shows the cause without local paths.
+  - The output is accepted only when it is exactly `drs-findings-draft@1`:
+    known keys only, every draft for the run folder's name (`run-<uuid>`),
+    each fingerprint equal to the first 16 hex digits of SHA-256 of
+    `drs-finding/v1|<run>|<kind>|<locator>` (DRS's vectors are a fixture),
+    no duplicate fingerprints, and every length within the schema. Anything
+    else is refused and nothing is filed.
+  - The drafts are offered in a multi-select list with DRS's preselection
+    (timing gaps and trace checks on, markers off). Each chosen draft then
+    offers the four allowlisted repositories; marker and timing-gap drafts
+    propose the run's recorded subject, trace-check drafts DRS's proposal.
+    Escape skips that draft; a target outside the allowlist is refused.
+  - Each chosen draft becomes one evidence record (verdict, description,
+    step and NI test IDs, times from capture start and UTC, durations,
+    environment with the LBA and DRS versions, and trace excerpts only for
+    trace checks) and goes through LBA-REQ-131 to LBA-REQ-133: preview and
+    confirmation, fingerprint search (an open match gets a comment),
+    redaction, and the machine-SBOM gate. Until the #242 provider is wired
+    the gate refuses every draft.
+  - The Output channel lists each draft's outcome (filed, commented,
+    cancelled, skipped or refused with its cause) under a one-line summary.
+- Verification: `test/finding-drafts.mjs` (T-134), `test/drs-runtime.mjs`
+  and `test/extension-activation.mjs`.
+- Change Guidance: DRS proposes LBA for marker and timing drafts because it
+  reads a run subject that LBA does not record; `defaultTarget` corrects
+  this from `meta.runClassification`. Attachments and screenshots remain
+  with #221.
+
 ### LBA-REQ-141: Post-Stop NI trace inbox attachment
 
 - Status: Planned
@@ -5235,4 +5284,5 @@ progressively.
 | LBA-REQ-131 | Issue filing (preview, confirmation and VS Code identity) | T-131 |
 | LBA-REQ-132 | Issue filing (fingerprint dedup) | T-132 |
 | LBA-REQ-133 | Issue filing (public evidence, redaction and machine SBOM) | T-133 |
+| LBA-REQ-134 | Issue filing (findings drafts from the pinned station) | T-134 |
 | LBA-REQ-141 | Trace inbox boundary (partial; collection transaction and Windows lifecycle, native acceptance pending) | T-141 |
