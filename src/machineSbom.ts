@@ -68,7 +68,6 @@ export function checkMachineSbom(file: string | undefined): MachineSbomCheck {
       ? `${MACHINE_SBOM_DISPLAY_PATH} does not exist; a capture Start with VIPM Pro writes it`
       : `${MACHINE_SBOM_DISPLAY_PATH} could not be read (${code ?? 'error'})`);
   }
-  if (bytes.length > MACHINE_SBOM_MAX_BYTES) return refuse(`${MACHINE_SBOM_DISPLAY_PATH} is larger than 64 MiB`);
   let document: unknown;
   try {
     document = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
@@ -100,18 +99,21 @@ export interface VipmRun {
 }
 export type VipmRunner = (args: readonly string[], timeoutMs: number) => Promise<VipmRun>;
 
-/** Runs `vipm` from PATH without a shell, non-interactively, killed at the timeout (VIPM can hang after GUI use). */
-export const runVipm: VipmRunner = (args, timeoutMs) => new Promise((resolve) => {
-  execFile('vipm', [...args], {
+/** Runs `command` without a shell, non-interactively, killed at the timeout (VIPM can hang after GUI use). */
+export const vipmRunner = (command: string): VipmRunner => (args, timeoutMs) => new Promise((resolve) => {
+  execFile(command, [...args], {
     timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8',
     env: { ...process.env, VIPM_NONINTERACTIVE: '1' },
   }, (error, stdout) => {
     const failure = error as (NodeJS.ErrnoException & { code?: number | string; killed?: boolean; signal?: string }) | null;
     const timedOut = Boolean(failure && failure.killed && failure.signal);
     const code = !failure ? 0 : typeof failure.code === 'number' && !timedOut ? failure.code : null;
-    resolve({ code, stdout: String(stdout ?? ''), timedOut });
+    resolve({ code, stdout, timedOut });
   });
 });
+
+/** The VIPM CLI from PATH. */
+export const runVipm: VipmRunner = vipmRunner('vipm');
 
 /** What capture Start records about the machine SBOM in capture-meta.json; never a path or user name. */
 export interface MachineSbomRecord {
@@ -332,11 +334,9 @@ export function combineCycloneDx(parts: readonly { readonly name: string; readon
       return true;
     });
   };
-  const tools = toolComponents.length > 0 || legacyTools.length === 0
-    ? { components: unique([...toolComponents, ...legacyTools.map((tool) => (isObject(tool)
-      ? { type: 'application', name: String(tool.name ?? 'unknown'), ...(tool.version ? { version: tool.version } : {}), ...(tool.vendor ? { publisher: tool.vendor } : {}) }
-      : tool))]) }
-    : unique(legacyTools);
+  const tools = { components: unique([...toolComponents, ...legacyTools.map((tool) => (isObject(tool)
+    ? { type: 'application', name: String(tool.name ?? 'unknown'), ...(tool.version ? { version: tool.version } : {}), ...(tool.vendor ? { publisher: tool.vendor } : {}) }
+    : tool))]) };
   return {
     $schema: 'http://cyclonedx.org/schema/bom-1.5.schema.json',
     bomFormat: 'CycloneDX',
