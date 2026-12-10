@@ -4849,7 +4849,8 @@ progressively.
   - The VS Code confirm step shows the preview in a read-only document, waits
     for a non-modal `Review complete` so the whole preview can be scrolled,
     then asks in a modal whose only action names the target or `#n`;
-    dismissing either step cancels.
+    dismissing either step cancels. Confirmations run one at a time and name
+    the fingerprint.
   - The only credential is `vscode.authentication.getSession('github',
     ['public_repo'], { createIfNone: true })`. A missing or declined session
     refuses with zero requests; no token is read from settings, environment,
@@ -4911,9 +4912,10 @@ progressively.
   - Title, body and run ID are redacted before the preview: `file://` URIs,
     Windows drive, forward-slash, drive-relative and UNC paths, `~` and
     POSIX absolute paths, also inside Markdown code, become
-    `<local path>`. A quoted path runs to its closing quote; an unquoted one
-    runs to the line end, because spaces, apostrophes and extension-like text
-    can be part of a name. The OS user names and the GitHub login become
+    `<local path>`, as do drive-relative `C:dir\x` and `~user/` paths. A
+    path in double quotes or backticks runs to its closing character; any
+    other runs to the line end, because spaces, apostrophes and
+    extension-like text can be part of a name. The OS user names and the GitHub login become
     `<user>`.
   - Attachments and screenshots are refused while #221 holds, so the preview
     lists none and none can be uploaded.

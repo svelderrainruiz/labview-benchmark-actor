@@ -103,25 +103,30 @@ export type FilingResult =
 export class IssueFilingRefusal extends Error {}
 
 const PATH_CHARS = String.raw`[^\\/\s"'\x60<>|*?:,;()\[\]]`;
+// Any character a first segment may start with, brackets and parentheses included.
+const SEGMENT = String.raw`[^\\/\s"'\x60<>|]`;
+const LINE_BREAK = /\r\n|\r|\n/;
 const FILE_URI = /\bfile:\/{2,}/gi;
-// Where a path starts: a drive; a UNC share (\\host\ or //host/, never scheme://host);
-// '~'; or a '/' or drive-relative '\' that is not inside a word, number or URL.
+// Where a path starts: a drive, absolute or drive-relative (C:dir\x); a UNC share
+// (\\host\ or //host/, never scheme://host); '~' or '~user'; or a '/' or '\' that is
+// not inside a word, number or URL.
 const WINDOWS_START = new RegExp(
-  String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+|(?<![A-Za-z0-9:/])//${PATH_CHARS}+)[\\/]`, 'g');
-const HOME_START = /~[\\/]/g;
-const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9\\/])[\\/]${PATH_CHARS}+`, 'g');
-const QUOTES = `"'\x60`;
-// An apostrophe is valid in a file name (O'Brien), so it never ends an unquoted path.
+  String.raw`(?:(?<![A-Za-z0-9])[A-Za-z]:${PATH_CHARS}*|\\\\${PATH_CHARS}+|(?<![A-Za-z0-9:/])//${PATH_CHARS}+)[\\/]`, 'g');
+const HOME_START = /(?<![A-Za-z0-9])~[A-Za-z0-9._-]*[\\/]/g;
+const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9\\/])[\\/]${SEGMENT}+`, 'g');
+// An apostrophe is valid in a file name (O'Brien), so it never ends a path, and a
+// single quote never opens a quoted one.
+const QUOTES = `"\x60`;
 const UNQUOTED_STOP = `\r\n"\x60<>|`;
-const TRAILING = /[\s.,;:)*\]]+$/;
+const TRAILING = ` \t.,;:)*]`;
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Replaces each path found by `start`. A path right after a quote or backtick runs
- * to the matching closing character or line end. Any other path runs to the next
- * double quote, backtick, <, >, | or line end, minus trailing punctuation: a file
- * name may hold spaces, dots and apostrophes, so where it ends cannot be guessed.
- * Over-redaction is accepted; a leak is not. Linear.
+ * Replaces each path found by `start`. A path right after a double quote or
+ * backtick runs to the matching closing character or line end. Any other path
+ * runs to the next double quote, backtick, <, >, | or line end, minus trailing
+ * punctuation: a file name may hold spaces, dots and apostrophes, so where it
+ * ends cannot be guessed. Over-redaction is accepted; a leak is not. Linear.
  */
 function replacePaths(text: string, start: RegExp): string {
   let out = '';
@@ -131,13 +136,12 @@ function replacePaths(text: string, start: RegExp): string {
     const begin = match.index;
     const quote = begin > 0 && QUOTES.includes(text[begin - 1]) ? text[begin - 1] : undefined;
     const stops = quote ? `\r\n${quote}` : UNQUOTED_STOP;
-    let end = begin + match[0].length;
+    const minimum = begin + match[0].length;
+    let end = minimum;
     while (end < text.length && !stops.includes(text[end])) end++;
-    const length = quote
-      ? end - begin
-      : end - begin - (TRAILING.exec(text.slice(begin + match[0].length, end))?.[0].length ?? 0);
+    if (!quote) while (end > minimum && TRAILING.includes(text[end - 1])) end--;
     out += text.slice(from, begin) + '<local path>';
-    from = begin + Math.max(length, match[0].length);
+    from = end;
     start.lastIndex = from;
   }
   return out + text.slice(from);
@@ -211,7 +215,7 @@ function snapshotEvidence(value: unknown): FilingEvidence {
     if (entry.source !== 'dett' && entry.source !== 'ni-io-trace') refuse('an excerpt must come from DETT or NI I/O Trace.');
     const text = entry.text;
     if (typeof text !== 'string' || !text.trim() || text.length > EVIDENCE_LIMITS.excerptChars
-      || text.split(/\r?\n/).length > EVIDENCE_LIMITS.excerptLines) {
+      || text.split(LINE_BREAK).length > EVIDENCE_LIMITS.excerptLines) {
       refuse(`an excerpt must be 1 to ${EVIDENCE_LIMITS.excerptLines} lines and at most ${EVIDENCE_LIMITS.excerptChars} characters.`);
     }
     return { source: entry.source, text: text.replace(/\s+$/, '') } as const;
@@ -307,7 +311,7 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
   if (!title) refuse('the title is empty.');
   const runId = redact(snap.run.id, redaction);
   const redactedBody = redact(renderEvidence(snap.kind, runId, snap.evidence), redaction);
-  if (redactedBody.split(/\r?\n/).some((line) => {
+  if (redactedBody.split(LINE_BREAK).some((line) => {
     const trimmed = line.trim();
     return trimmed.startsWith(FINGERPRINT_PREFIX.trim()) || trimmed.startsWith(SBOM_PREFIX.trim());
   })) {
@@ -315,7 +319,7 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
   }
 
   const key = `${snap.target.toLowerCase()}#${snap.fingerprint}`;
-  if (inFlight.has(key)) refuse('this finding is already being filed; finish or cancel that preview first.');
+  if (inFlight.has(key)) refuse('this finding is already being filed; finish or cancel that preview first (its Review complete prompt may be in the notification centre).');
   inFlight.add(key);
   try {
     if (typeof deps.machineSbom !== 'function') refuse('no valid SBOM exists for this machine.');

@@ -40,10 +40,13 @@ transport is unresolved (#221).
   `file://` URIs, drive-letter (either slash), UNC (`\\host\` or
   `//host/`), `~`, POSIX absolute and drive-relative `\` paths, single-segment ones such as
   `/secret.txt` included (also inside Markdown code or after `:`), become
-  `<local path>`. A path right after a quote or backtick runs to the matching
+  `<local path>`; drive-relative `C:dir\x`, `~user/` and a first segment
+  starting with a bracket or parenthesis are paths too. A path right after a
+  double quote or backtick runs to the matching
   closing character or line end. Any other path runs to the next `"`,
   backtick, `<`, `>`, `|` or line end, minus trailing punctuation: a file
-  name may hold spaces, dots, apostrophes and extension-like text
+  name may hold spaces, dots, apostrophes and extension-like text, so a single
+  quote neither opens nor closes a path
   (`acme.com Merger Draft`), so its end cannot be guessed and the rest of the
   line is redacted with it. OS
   user names and the GitHub login become `<user>` at any
@@ -70,7 +73,9 @@ transport is unresolved (#221).
   `createVsCodeConfirm` shows the preview in a read-only virtual document,
   waits for a non-modal `Review complete` (so the developer can scroll the
   whole payload), and only then asks in a modal whose single action names the
-  target or `#n`. Dismissing either step cancels.
+  target or `#n`. Dismissing either step cancels. Confirmations run one at a
+  time, so a later preview cannot replace the one whose prompt is open, and
+  both prompts name the fingerprint. Excerpt lines count CR, LF and CRLF.
 
 ## Consequences and verification
 

@@ -170,9 +170,21 @@ const corpus = [
   ['open /home/alice/acme.com Merger Draft', 'open <local path>'],
   ['open "C:\\x\\never closed', 'open "<local path>'],
   ['- C: \\Users\\alice\\x', '- C: <local path>'],
-  ['open "C:\\x\\My Report.txt" and \'/home/a/Q3 Report.txt\'', 'open "<local path>" and \'<local path>\''],
+  ['open "C:\\x\\My Report.txt" and \'/home/a/Q3 Report.txt\'', 'open "<local path>" and \'<local path>'],
+  ['\'/home/alice/O\'Brien Merger Draft.docx\' sent', '\'<local path>'],
+  ['open C:SecretClient\\run.vi ok', 'open <local path>'],
+  ['open ~alice/SecretClient/run.vi', 'open <local path>'],
+  ['open /[SecretClient]/run.vi and /(SecretClient)/run.log', 'open <local path>'],
+  ['Verdict: FAIL at 12:00:01 and a:b', 'Verdict: FAIL at 12:00:01 and a:b'],
   ['see https://host//x and km/h', 'see https://host//x and km/h'],
 ];
+{
+  // Linear: trailing punctuation is trimmed by a backward scan, not a regex retried at every position.
+  const started = Date.now();
+  assert.equal(redact('/a' + ' '.repeat(400000) + 'b', ctx), '<local path>');
+  assert.ok(Date.now() - started < 1000, 'redaction stays linear');
+  cases++;
+}
 for (const [input, expected] of corpus) {
   assert.equal(redact(input, ctx), expected, input);
   cases++;
@@ -245,6 +257,7 @@ for (const evidence of [undefined, 'text', { ...ok, body: 'whole run dump' }, { 
   { ...ok, environment: { labview: '2026', machine: 'name' } }, { ...ok, excerpts: [{ source: 'csv', text: 'x' }] },
   { ...ok, excerpts: [{ source: 'dett', text: Array(41).fill('l').join('\n') }] },
   { ...ok, excerpts: [{ source: 'dett', text: 'x'.repeat(4001) }] },
+  { ...ok, excerpts: [{ source: 'dett', text: Array(41).fill('l').join('\r') }] },
   { ...ok, excerpts: Array(6).fill({ source: 'dett', text: 'x' }) }]) {
   const github = fakeGitHub();
   await refused(fileWithConfirmation(request({ evidence }), deps(github)), /evidence|excerpt|decision 7/);
@@ -314,6 +327,40 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
     assert.ok(steps[0][1].includes(preview.body));
     assert.deepEqual(steps[1], ['review', [REVIEW_COMPLETE, 'Cancel']]);
     assert.deepEqual(steps.slice(2), review === REVIEW_COMPLETE ? [['modal', true]] : []);
+    cases++;
+  }
+  // Two previews: the second document opens only after the first prompt is answered.
+  {
+    const steps = [];
+    let shown;
+    const answers = [];
+    const api = {
+      EventEmitter: class { event = () => {}; dispose() {} },
+      Uri: { from: (parts) => parts },
+      workspace: {
+        registerTextDocumentContentProvider: (_scheme, provider) => { shown = provider; return { dispose() {} }; },
+        openTextDocument: async (uri) => ({ text: shown.provideTextDocumentContent(uri) }),
+      },
+      window: {
+        showTextDocument: async (doc) => { steps.push(doc.text.includes('MARK-B') ? 'doc-b' : 'doc-a'); },
+        showInformationMessage: (message) => new Promise((resolve) => answers.push({ message, resolve })),
+        showWarningMessage: async () => undefined,
+      },
+    };
+    const confirm = createVsCodeConfirm(api, { subscriptions: [] });
+    const first = confirm({ ...preview, fingerprint: 'a'.repeat(16) });
+    const second = confirm({ ...preview, fingerprint: 'b'.repeat(16), body: `${preview.body}\nMARK-B` });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(steps, ['doc-a']);
+    assert.equal(answers.length, 1);
+    assert.match(answers[0].message, /a{16}/);
+    answers[0].resolve('Cancel');
+    assert.equal(await first, 'cancel');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(steps, ['doc-a', 'doc-b']);
+    assert.match(answers[1].message, /b{16}/);
+    answers[1].resolve(undefined);
+    assert.equal(await second, 'cancel');
     cases++;
   }
 }

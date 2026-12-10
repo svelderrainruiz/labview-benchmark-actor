@@ -73,6 +73,8 @@ export const REVIEW_COMPLETE = 'Review complete';
  * Shows the exact preview in a read-only document. A non-modal prompt lets the
  * developer scroll and read all of it; only "Review complete" opens the modal
  * that asks for this one issue or comment. Dismissing either step cancels.
+ * Confirmations run one at a time, so a later preview never replaces the one
+ * whose prompt is open; both prompts name the fingerprint.
  */
 export function createVsCodeConfirm(api: typeof vscode, context: Pick<vscode.ExtensionContext, 'subscriptions'>): (preview: FilingPreview) => Promise<FilingDecision> {
   const documents = new Map<string, string>();
@@ -82,13 +84,14 @@ export function createVsCodeConfirm(api: typeof vscode, context: Pick<vscode.Ext
     provideTextDocumentContent: (uri) => documents.get(uri.path) ?? '',
   }));
   let sequence = 0;
-  return async (preview) => {
-    const uri = api.Uri.from({ scheme: PREVIEW_SCHEME, path: `/preview-${++sequence}.md` });
+  let queue: Promise<unknown> = Promise.resolve();
+  const confirmOne = async (preview: FilingPreview): Promise<FilingDecision> => {
+    const uri = api.Uri.from({ scheme: PREVIEW_SCHEME, path: `/preview-${++sequence}-${preview.fingerprint}.md` });
     documents.set(uri.path, renderPreview(preview));
     try {
       await api.window.showTextDocument(await api.workspace.openTextDocument(uri), { preview: true });
       const reviewed = await api.window.showInformationMessage(
-        `Read the whole preview for ${preview.target}, then choose ${REVIEW_COMPLETE}. Nothing is sent yet.`,
+        `Read the whole preview ${preview.fingerprint} for ${preview.target}, then choose ${REVIEW_COMPLETE}. Nothing is sent yet.`,
         REVIEW_COMPLETE, 'Cancel');
       if (reviewed !== REVIEW_COMPLETE) return 'cancel';
       const button = preview.duplicate ? `Comment on #${preview.duplicate.number}` : `File issue on ${preview.target}`;
@@ -97,11 +100,16 @@ export function createVsCodeConfirm(api: typeof vscode, context: Pick<vscode.Ext
         : `File this issue on ${preview.target} as ${preview.account}?`;
       const choice = await api.window.showWarningMessage(message, {
         modal: true,
-        detail: 'The text in the preview is sent exactly as shown and is public. Cancel files nothing.',
+        detail: `Fingerprint ${preview.fingerprint}. The text in the preview is sent exactly as shown and is public. Cancel files nothing.`,
       }, button);
       return choice === button ? 'confirm' : 'cancel';
     } finally {
       documents.delete(uri.path);
     }
+  };
+  return (preview) => {
+    const result = queue.then(() => confirmOne(preview));
+    queue = result.catch(() => undefined);
+    return result;
   };
 }
