@@ -4866,7 +4866,9 @@ progressively.
   - Every field of the request is copied before the first await, so editing
     the caller's request at any later point changes nothing written.
 - Verification: `test/issue-filing.mjs` (T-131), fake auth and fake transport.
-- Change Guidance: The pipeline has no command yet; #205 and #208 call it.
+- Change Guidance: File Findings from Run (#205, LBA-REQ-134) calls the pipeline
+  and can write publicly; #208 will call it too. Native end-to-end filing is not
+  yet accepted.
 
 ### LBA-REQ-132: A finding or report already open is commented on, not filed again
 
