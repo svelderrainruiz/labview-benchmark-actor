@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { WRITE_TARGETS } from './githubIssueWriter';
+import { GitHubIssueWriteError, WRITE_TARGETS } from './githubIssueWriter';
 import type { FilingEvidence, FilingKind, FilingLabelledValue, FilingRequest, FilingResult, RunPurpose, RunSubject } from './issueFiling';
 import { RUN_CLASSIFICATIONS } from './runClassification';
 
@@ -231,7 +231,8 @@ export interface FindingOutcome {
   readonly fingerprint: string;
   readonly title: string;
   readonly target?: string;
-  readonly outcome: 'filed' | 'commented' | 'cancelled' | 'skipped' | 'refused';
+  /** `unconfirmed`: the write was sent but its result is unknown, so the issue or comment may exist on GitHub. */
+  readonly outcome: 'filed' | 'commented' | 'cancelled' | 'skipped' | 'refused' | 'unconfirmed';
   readonly url?: string;
   readonly cause?: string;
 }
@@ -283,13 +284,14 @@ export async function fileFindingsFromRun(deps: FileFindingsDependencies): Promi
       else if (result.outcome === 'commented') outcomes.push({ ...base, target, outcome: 'commented', url: result.comment.htmlUrl });
       else outcomes.push({ ...base, target, outcome: 'cancelled' });
     } catch (error) {
-      outcomes.push({ ...base, target, outcome: 'refused', cause: error instanceof Error ? error.message : String(error) });
+      const unconfirmed = error instanceof GitHubIssueWriteError && error.kind === 'write';
+      outcomes.push({ ...base, target, outcome: unconfirmed ? 'unconfirmed' : 'refused', cause: error instanceof Error ? error.message : String(error) });
     }
   }
   return { status: 'done', outcomes };
 }
 
-const COUNTED = ['filed', 'commented', 'cancelled', 'skipped', 'refused'] as const;
+const COUNTED = ['filed', 'commented', 'unconfirmed', 'cancelled', 'skipped', 'refused'] as const;
 
 /** The lines Output shows for one run of the command; the first is also the notification. No path is included. */
 export function findingsResultLines(result: FileFindingsResult): string[] {

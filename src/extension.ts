@@ -3420,7 +3420,7 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
       output.show(true);
       const summary = findingsResultLines(result)[0];
       const informational = result.status === 'no-findings' || result.status === 'nothing-selected'
-        || (result.status === 'done' && result.outcomes.every((item) => item.outcome !== 'refused'));
+        || (result.status === 'done' && result.outcomes.every((item) => item.outcome !== 'refused' && item.outcome !== 'unconfirmed'));
       void (informational
         ? vscode.window.showInformationMessage(summary) : vscode.window.showWarningMessage(summary));
     } catch (error) {

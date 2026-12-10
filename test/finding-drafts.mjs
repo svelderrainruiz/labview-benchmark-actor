@@ -10,7 +10,7 @@ const {
   defaultTarget, draftFilingRequest, fileFindingsFromRun, findingFingerprint, findingsResultLines, parseFindingDrafts,
 } = require('../out/findingDrafts.js');
 const { fileWithConfirmation } = require('../out/issueFiling.js');
-const { WRITE_TARGETS } = require('../out/githubIssueWriter.js');
+const { GitHubIssueWriteError, WRITE_TARGETS } = require('../out/githubIssueWriter.js');
 
 let cases = 0;
 const LBA = 'svelderrainruiz/labview-benchmark-actor';
@@ -268,6 +268,16 @@ for (const pick of [() => [], () => undefined, () => [{ ...gap }]]) {
   assert.deepEqual(result.outcomes.map((o) => [o.target, o.outcome]), [[AF, 'refused'], [LBA, 'refused']]);
   assert.match(result.outcomes[0].cause, /no valid SBOM/);
   assert.deepEqual(writer.calls, []);
+  cases++;
+}
+{
+  // A write whose result is unknown may have filed the issue: it is reported as unconfirmed, never as refused.
+  const { deps } = scenario({ recorded: 'actor-framework-benchmark' });
+  deps.file = async () => { throw new GitHubIssueWriteError('GitHub issue creation did not return HTTP 201. Check GitHub before retrying.', 'write'); };
+  const result = await fileFindingsFromRun(deps);
+  assert.deepEqual(result.outcomes.map((o) => o.outcome), ['unconfirmed', 'unconfirmed']);
+  assert.match(findingsResultLines(result)[0], /^Findings: 2 unconfirmed\.$/);
+  assert.match(findingsResultLines(result)[1], /unconfirmed: .*Check GitHub before retrying/);
   cases++;
 }
 

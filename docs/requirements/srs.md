@@ -4969,7 +4969,7 @@ progressively.
     is missing or now resolves to another folder, is refused before the
     station runs; LBA never recovers the root from TDMS metadata. A release without that script
     says so and files nothing; a station refusal, a non-zero exit or any
-    stderr output files nothing and shows the cause without local paths.
+    non-blank stderr output files nothing and shows the cause without local paths.
   - The output is accepted only when it is exactly `drs-findings-draft@1`:
     known keys only, every draft for the run folder's name (`run-<uuid>`),
     each fingerprint equal to the first 16 hex digits of SHA-256 of
@@ -4989,7 +4989,9 @@ progressively.
     redaction, and the machine-SBOM gate. Until the #242 provider is wired
     the gate refuses every draft.
   - The Output channel lists each draft's outcome (filed, commented,
-    cancelled, skipped or refused with its cause) under a one-line summary.
+    cancelled, skipped, refused with its cause, or unconfirmed when a write
+    was sent but its result is unknown, so the developer checks GitHub
+    before retrying) under a one-line summary.
 - Verification: `test/finding-drafts.mjs` (T-134), `test/drs-runtime.mjs`
   and `test/extension-activation.mjs`.
 - Change Guidance: DRS proposes LBA for marker and timing drafts because it
