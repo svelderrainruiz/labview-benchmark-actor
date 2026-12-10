@@ -353,8 +353,19 @@ try {
     const proc = spawn(process.execPath, ['--input-type=module', '-e', script, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
     let stdout = '';
     proc.stdout.on('data', (chunk) => { stdout += chunk; });
-    const line = () => new Promise((resolve) => { const poll = () => (stdout.includes('\n') ? resolve(stdout) : setTimeout(poll, 20)); poll(); });
-    const exit = new Promise((resolve) => proc.on('exit', (code) => resolve({ code, stdout })));
+    let exited = false;
+    const exit = new Promise((resolve) => proc.on('exit', (code) => { exited = true; resolve({ code, stdout }); }));
+    // Fails instead of hanging if the child dies or never answers.
+    const line = (timeoutMs = 30000) => new Promise((resolve, reject) => {
+      const deadline = Date.now() + timeoutMs;
+      const poll = () => {
+        if (stdout.includes('\n')) resolve(stdout);
+        else if (exited) reject(new Error(`child exited before printing a line: ${JSON.stringify(stdout)}`));
+        else if (Date.now() > deadline) { proc.kill('SIGKILL'); reject(new Error(`child printed no line within ${timeoutMs} ms`)); }
+        else setTimeout(poll, 20);
+      };
+      poll();
+    });
     return { proc, line, exit };
   };
   const moduleUrl = JSON.stringify(new URL('../out/machineSbom.js', import.meta.url).href);
