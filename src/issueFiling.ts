@@ -142,9 +142,12 @@ function replacePaths(text: string): string {
   }).reduce((out, line, index) => out + (index > 0 ? breaks[index - 1] : '') + line, '');
 }
 
-/** Backslash-escapes Markdown, HTML, issue references and mentions so a field renders as plain text. */
+/**
+ * Renders a field as plain text. GitHub links mentions and issue references after
+ * Markdown drops escapes, so '@' and '#' become fullwidth; the rest is backslash-escaped.
+ */
 function escapeMarkdown(text: string): string {
-  return text.replace(/[\\`*_{}[\]()<>#!|~&@]/g, '\\$&');
+  return text.replace(/@/g, '\uFF20').replace(/#/g, '\uFF03').replace(/[\\`*_{}[\]()<>!|~&]/g, '\\$&');
 }
 /** Replaces local paths, then user names. The preview shows this exact output. */
 export function redact(text: string, context: RedactionContext): string {

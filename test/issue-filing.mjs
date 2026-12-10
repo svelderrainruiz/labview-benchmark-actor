@@ -395,7 +395,8 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
     description: '![desktop](https://example.com/desktop.png) <img src=x> @someone #12 *x*',
     times: [{ label: '[a](b)', value: '1 s' }] } }), deps(github));
   const sent = JSON.parse(github.writes()[0].body).body;
-  assert.ok(sent.includes('**Description:** \\!\\[desktop\\]\\(https://example.com/desktop.png\\) \\<img src=x\\> \\@someone \\#12 \\*x\\*'), sent);
+  assert.ok(sent.includes('**Description:** \\!\\[desktop\\]\\(https://example.com/desktop.png\\) \\<img src=x\\> ＠someone ＃12 \\*x\\*'), sent);
+  assert.doesNotMatch(sent.split('LBA machine SBOM')[0], /@|#/);
   assert.ok(sent.includes('- \\[a\\]\\(b\\): 1 s'));
   cases++;
 }

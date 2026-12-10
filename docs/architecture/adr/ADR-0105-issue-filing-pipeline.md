@@ -36,8 +36,9 @@ transport is unresolved (#221).
   (`dett` or `ni-io-trace`, at most 40 lines and 4,000 characters each,
   fenced longer than any backtick run inside). Unknown keys at any level are
   refused (`EVIDENCE_LIMITS`). Each field is redacted on its own; every field
-  but the fenced excerpts is then backslash-escaped (Markdown, HTML, `@` and
-  `#`), so it renders as plain text and embeds no image, link, tag, mention
+  but the fenced excerpts is then made plain text: `@` and `#` become the
+  fullwidth `＠` and `＃` (a backslash does not stop GitHub's mention and
+  reference linking) and Markdown and HTML are backslash-escaped, so it renders as plain text and embeds no image, link, tag, mention
   or issue reference. A title over GitHub's 256 characters is refused. A body, footer included, over GitHub's 65,536
   characters is refused before any request.
 - Redaction runs before the preview, so the preview shows what is sent. In

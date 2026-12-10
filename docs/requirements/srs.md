@@ -4920,7 +4920,8 @@ progressively.
     path is redacted to the line end, because spaces, quotes, apostrophes,
     backticks, `|` and extension-like text can be part of a name.
   - Every field but the fenced excerpts is escaped so it renders as plain
-    text: no image, link, HTML, mention or issue reference. A body over
+    text: no image, link, HTML, mention or issue reference (`@` and `#`
+    become fullwidth `＠` and `＃`). A body over
     GitHub's 65,536 characters, or a title over its 256, is refused before
     any request. A root or drive followed by spaces starts a path when a
     later separator is attached to a name (`/ Secret Client/x`), and so
