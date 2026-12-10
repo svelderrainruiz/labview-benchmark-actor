@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { execFile, spawn, spawnSync, ChildProcess } from 'node:child_process';
 import { readFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, watch, utimesSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { freemem } from 'node:os';
+import { freemem, homedir, userInfo } from 'node:os';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import * as path from 'node:path';
@@ -32,7 +32,10 @@ import { CaptureTdmsSink, TDMS_RAM_RESERVE_BYTES, tdmsFailureLines, tdmsStartFai
 import { ffmpegMetadataFilterHelpText, ffmpegRunnable, ffmpegVersionText, resolveFfmpegCommand } from './captureHost';
 import { type FrameClockState, frameGrabMaxAgeMs, FrameGrabStamper, FrameGrabTimesReader } from './frameGrabTimes';
 import { registerHumanTasks } from './humanTasks';
-import { checkDrsTraces, detectDrs, type DrsPaths, drsFailureMessage, runDrs } from './drsRuntime';
+import {
+  checkDrsTraces, detectDrs, draftDrsFindings, type DrsPaths, drsFailureMessage, forgetReviewedStationRoot, recordReviewedStationRoot, reviewedStationRoot,
+  runDrs,
+} from './drsRuntime';
 import {
   captureUtcOffset,
   hasNoTraces,
@@ -95,7 +98,11 @@ import {
   windowsSamplerScript,
   x11DisplayForCapture,
 } from './capturePlatform';
-import { runClassificationSetting } from './runClassification';
+import { readRecordedRunClassification, runClassificationSetting } from './runClassification';
+import { fileFindingsFromRun, findingsResultLines } from './findingDrafts';
+import { GitHubIssueWriter } from './githubIssueWriter';
+import { fileWithConfirmation } from './issueFiling';
+import { createVsCodeConfirm, type FilingIdentity, signInForFiling } from './issueFilingVsCode';
 
 // Re-exported: these moved into vscode-free modules shared with the local-model loop CLI (#134 slice 4).
 export { assembleCaptureFromDir, AssembleCaptureExtras, frameFilesInSequence, readResourceSamples } from './captureAssemble';
@@ -3273,7 +3280,19 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
         if (!await traceAttachmentAllows(context, output, capture, 'launch')) return;
         const traces = traceLaunchGate(context, output, capture);
         if (!await traces.settle()) return;
-        const opened = await runDrs(paths, { ...options, kind, runFolder: capture.dir, beforeLaunch: traces.settle });
+        let review: string;
+        try {
+          review = await forgetReviewedStationRoot(paths.storageDirectory, capture.dir);
+        } catch {
+          throw new Error('DIAdem was not started: the record of this run\'s previous review could not be cleared, so findings could later be drafted against the wrong station root. Check the extension\'s global storage folder, then retry.');
+        }
+        const opened = await runDrs(paths, {
+          ...options, kind, runFolder: capture.dir, beforeLaunch: traces.settle,
+          // #205: File Findings from Run drafts only against the station root of this review.
+          reviewed: (stationRoot) => recordReviewedStationRoot(paths.storageDirectory, capture.dir, stationRoot, review).catch(() => {
+            output.appendLine('[DIAdem] The review opened, but its station root could not be recorded, so File Findings from Run will ask you to open the run again.');
+          }),
+        });
         if (opened === undefined) return;
         message = opened;
       } else {
@@ -3317,10 +3336,105 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
     }
   }
 
+  /**
+   * LBA-REQ-134: drafts the run's findings with the pinned station and files the chosen ones, each after its own
+   * preview and confirmation. Sign-in is asked for only once a draft and its target are chosen.
+   */
+  // One preview provider for every run of the command: its sequence keeps preview URIs unique, so VS Code never shows
+  // a cached preview from an earlier run, and its queue shows one preview at a time across concurrent runs.
+  let findingsConfirm: ReturnType<typeof createVsCodeConfirm> | undefined;
+  async function fileFindings(runId?: unknown): Promise<void> {
+    if (process.platform !== 'win32') {
+      void vscode.window.showWarningMessage('File Findings from Run needs Windows, where the DIAdem Reviewer Station runs.');
+      return;
+    }
+    let root: string;
+    try {
+      root = capturesRoot(context);
+    } catch {
+      const message = `${CAPTURE_STORAGE_ROOT_SETTING} is not an absolute folder path. Set it to one, or leave it empty for the extension's storage.`;
+      output.appendLine(`[Findings] ${message}`);
+      void vscode.window.showWarningMessage(message);
+      return;
+    }
+    let label = '[Findings]';
+    try {
+      const capture = await pickCapture(root, runId, 'Run whose findings to file');
+      if (!capture) return;
+      label = `[Findings] run ${capture.runId}`;
+      const recordedRun = async () => readRecordedRunClassification(capture.dir);
+      let identity: Promise<FilingIdentity> | undefined;
+      const result = await fileFindingsFromRun({
+        // DRS's run_id and fingerprints use the run folder's name, run-<uuid>.
+        runId: path.basename(capture.dir),
+        recordedRun,
+        lbaVersion: extensionVersion(context),
+        draft: async () => {
+          const stationRoot = await reviewedStationRoot(paths.storageDirectory, capture.dir);
+          if (stationRoot === undefined) {
+            throw new Error('This run has not been reviewed in DIAdem Reviewer Station from this VS Code. Open it there first '
+              + '(Open Capture in DIAdem Reviewer Station); findings are drafted only against the station root of that review.');
+          }
+          const expectUtcOffset = captureUtcOffset(capture.dir);
+          return draftDrsFindings(paths, {
+            stationRoot,
+            captureDirectories: activeCapture ? [activeCapture.dir] : [],
+            captureRoots: [...new Set([
+              root, path.join(context.globalStorageUri.fsPath, 'captures'),
+              ...(activeCapture ? [path.dirname(activeCapture.dir)] : []),
+            ])],
+            runFolder: capture.dir,
+            ...(expectUtcOffset === undefined ? {} : { expectUtcOffset }),
+          });
+        },
+        ui: {
+          pickDrafts: async (drafts) => (await vscode.window.showQuickPick(drafts.map((draft) => ({
+            label: draft.title,
+            description: `${draft.kind}${draft.verdict ? ` (${draft.verdict})` : ''}`,
+            detail: [draft.evidence[0]?.absolute_time, draft.evidence[0]?.step_id, `fingerprint ${draft.fingerprint}`].filter(Boolean).join(' · '),
+            picked: draft.preselected,
+            draft,
+          })), { canPickMany: true, placeHolder: 'Findings to file (each is previewed and confirmed on its own)', ignoreFocusOut: true }))?.map((item) => item.draft),
+          pickTarget: async (draft, targets, proposed) => (await vscode.window.showQuickPick(
+            [proposed, ...targets.filter((target) => target !== proposed)].map((target) => ({
+              label: target, description: target === proposed ? 'proposed' : '',
+            })),
+            { placeHolder: `Repository for "${draft.title}" (Escape skips this finding)`, ignoreFocusOut: true },
+          ))?.label,
+        },
+        file: async (request) => {
+          identity ??= signInForFiling(vscode.authentication, (url, init) => fetch(url, init));
+          const signedIn = await identity;
+          findingsConfirm ??= createVsCodeConfirm(vscode, context);
+          return fileWithConfirmation(request, {
+            writer: new GitHubIssueWriter(signedIn.transport),
+            account: signedIn.account,
+            redaction: { userNames: [userInfo().username, path.basename(homedir())].filter(Boolean) },
+            confirm: findingsConfirm,
+            recordedRun,
+            beforeWrite: () => signedIn.assertUnchanged(),
+          });
+        },
+      });
+      for (const line of findingsResultLines(result)) output.appendLine(`${label}: ${line}`);
+      output.show(true);
+      const summary = findingsResultLines(result)[0];
+      const informational = result.status === 'no-findings' || result.status === 'nothing-selected'
+        || (result.status === 'done' && result.outcomes.every((item) => item.outcome !== 'refused' && item.outcome !== 'unconfirmed'));
+      void (informational
+        ? vscode.window.showInformationMessage(summary) : vscode.window.showWarningMessage(summary));
+    } catch (error) {
+      const message = traceCheckFailure(error, { runFolder: root, others: [paths.packageDirectory, paths.storageDirectory] });
+      output.appendLine(`${label}: nothing was filed. ${message}`);
+      void vscode.window.showWarningMessage(`Nothing was filed. ${message}`);
+    }
+  }
+
   context.subscriptions.push(
     vscode.commands.registerCommand('labviewBenchmarkActor.openCaptureInDIAdem', (runId?: unknown) => open('capture', runId)),
     vscode.commands.registerCommand('labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem', () => open('requirements')),
     vscode.commands.registerCommand('labviewBenchmarkActor.checkTracesForCapture', (runId?: unknown) => checkTraces(runId)),
+    vscode.commands.registerCommand('labviewBenchmarkActor.fileFindingsFromRun', (runId?: unknown) => fileFindings(runId)),
     // LBA-REQ-141: internal (the pending-traces status bar item); not contributed to the Command Palette.
     vscode.commands.registerCommand('labviewBenchmarkActor.showPendingTraces', async () => {
       // A run this window no longer holds is not resumed, but its waiting or dismissed guide is shown again, as verified

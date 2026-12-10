@@ -157,6 +157,7 @@ Code:
 | `LabVIEW Benchmark Actor: Open Capture in DIAdem Reviewer Station` | Open a finished local capture in the pinned station on a supported, licensed Windows DIAdem host. |
 | `LabVIEW Benchmark Actor: Review Ecosystem Requirements in DIAdem` | Review a local snapshot or the checksum-verified latest public ecosystem release in the pinned station. |
 | `LabVIEW Benchmark Actor: Check Traces for Capture` | Check a capture's saved DETT and NI I/O Trace files with the pinned station's read-only trace check (Windows). |
+| `LabVIEW Benchmark Actor: File Findings from Run` | Draft a classified run's findings with the pinned station, choose which to file and where, and file each after its own preview and confirmation (Windows). |
 | `LabVIEW Benchmark Actor: Open Cross-Plane Benchmark Trend` | Inspect Linux/Windows benchmark agreement. |
 | `LabVIEW Benchmark Actor: Open Benchmark Resource Profile` | Inspect CPU, RAM, and disk correlation for a run. |
 | `LabVIEW Benchmark Actor: Open Cross-Plane Resource Agreement` | Inspect resource-metric agreement across planes. |

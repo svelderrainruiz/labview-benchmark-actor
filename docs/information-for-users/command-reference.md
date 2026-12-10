@@ -36,6 +36,7 @@
 | **Open Capture in DIAdem Reviewer Station** | `openCaptureInDIAdem` | Open the latest completed capture, or choose one when several exist, in the pinned station. A programmatic call may pass `"latest"` or a run ID to open it without the picker. |
 | **Review Ecosystem Requirements in DIAdem** | `reviewEcosystemRequirementsInDIAdem` | Open a local or verified public requirements snapshot in the pinned station. |
 | **Check Traces for Capture** | `checkTracesForCapture` | Check the saved DETT and NI I/O Trace files of the latest completed capture, or of one you choose, with the pinned station's read-only trace check. A programmatic call may pass `"latest"` or a run ID. |
+| **File Findings from Run** | `fileFindingsFromRun` | Let the pinned station draft the findings of the latest completed capture, or of one you choose, pick which to file and where, and file each after its own preview and confirmation. Needs a run classification recorded at Start, a review of the run opened with **Open Capture in DIAdem Reviewer Station** (its station root is reused), and the machine SBOM. A programmatic call may pass `"latest"` or a run ID. |
 
 The first two commands are hidden unless activation detects a supported 64-bit Windows DIAdem
 registration. **Check Traces for Capture** shows on Windows and needs no DIAdem. Install Node.js

@@ -12,6 +12,7 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFil
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, posix, relative as relativePath, resolve as resolvePath, sep, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { silentHelper, unstartableHelper, volumeHelper, VOLUME_REFUSAL } from './helpers/trace-helper-fake.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -377,6 +378,9 @@ let drsPrepare;
 // LBA-REQ-129: the fake station trace check. By default the fake station cannot check traces, as DRS v0.1.0 could not.
 let drsTraceCheck = async () => ({ status: 'unsupported' });
 const drsTraceChecks = [];
+// LBA-REQ-134: the fake station findings draft.
+let drsFindingsDraft = async () => ({ status: 'unsupported' });
+const drsFindingsDrafts = [];
 // LBA-REQ-141: the fake trace collector (the real one runs a Windows PowerShell helper on the trace inbox).
 let traceCollector = async () => ({ status: 'io-error', message: 'no trace collection expected' });
 const traceCollections = [];
@@ -425,6 +429,10 @@ Module._load = function patchedLoad(request, parent, isMain) {
         drsTraceChecks.push({ paths, request });
         return drsTraceCheck(paths, request);
       },
+      draftDrsFindings: async (paths, request) => {
+        drsFindingsDrafts.push({ paths, request });
+        return drsFindingsDraft(paths, request);
+      },
     };
   }
   return originalLoad.call(this, request, parent, isMain);
@@ -468,6 +476,7 @@ try {
     'labviewBenchmarkActor.openCaptureInDIAdem',
     'labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem',
     'labviewBenchmarkActor.checkTracesForCapture',
+    'labviewBenchmarkActor.fileFindingsFromRun',
     'labviewBenchmarkActor.openCrossPlaneTrend',
     'labviewBenchmarkActor.openResourceProfile',
     'labviewBenchmarkActor.openCrossPlaneResource',
@@ -606,6 +615,73 @@ try {
     assert(drsLaunches.length === launched && /not found/.test(warnMessages.at(-1)), 'cancellation and an unknown run never launch a different capture');
     await requirements();
     assert(drsLaunches.at(-1).request.snapshot === configStore.requirementsSnapshot, 'requirements entry preserves the local snapshot setting');
+    // T-134 (LBA-REQ-134): File Findings from Run checks the recorded classification before the station drafts,
+    // offers the drafts with DRS's preselection and the run's plugin repository first, and files through the pipeline.
+    {
+      const fileFindings = commands.find((r) => r.id === 'labviewBenchmarkActor.fileFindingsFromRun').handler;
+      const restoreFindings = setPlatform('win32');
+      try {
+        const draftsBefore = drsFindingsDrafts.length;
+        await fileFindings('latest');
+        assert(drsFindingsDrafts.length === draftsBefore && /runClassification/.test(warnMessages.at(-1)),
+          'an unclassified run is refused before the station drafts anything');
+        const latestFile = join(runDirs[1], 'capture.json');
+        writeFileSync(latestFile, JSON.stringify({ meta: { runClassification: 'labview-icon-editor-test' } }));
+        utimesSync(latestFile, 2, 2);
+        const draftsBeforeReview = drsFindingsDrafts.length;
+        await fileFindings('latest');
+        assert(drsFindingsDrafts.length === draftsBeforeReview && /has not been reviewed/.test(warnMessages.at(-1)),
+          'a run never reviewed in the station is refused before drafting');
+        // #205: the root the station confirmed for this run's review is the one the draft uses, not today's setting.
+        // Opened, recorded and read under the same platform, as in a real host (the record key folds case on Windows).
+        await capture('latest');
+        const review = drsLaunches.at(-1);
+        assert(review.request.runFolder === runDirs[1], 'the run is opened for review');
+        const reviewRoot = join(drsTestRoot, 'reviewed-station');
+        mkdirSync(reviewRoot, { recursive: true });
+        await review.request.reviewed(reviewRoot);
+        await fileFindings('latest');
+        const asked = drsFindingsDrafts.at(-1)?.request;
+        assert(asked?.runFolder === runDirs[1] && asked.stationRoot === reviewRoot && asked.stationRoot !== configStore.drsStationRoot
+          && /cannot draft findings/.test(warnMessages.at(-1)), 'a station without the draft entry says so and files nothing');
+        const runId = `run-${runIds[1]}`;
+        const locator = 'group:0|channel:1|sample:4';
+        const fingerprint = createHash('sha256').update(`drs-finding/v1|${runId}|timing-gap|${locator}`).digest('hex').slice(0, 16);
+        const draft = {
+          schema: 'drs-findings-draft@1', run_id: runId, kind: 'timing-gap', title: 'Timing gap in group 0, channel 1',
+          body_markdown: 'A sampled interval exceeded twice the median interval for this channel.',
+          proposed_target: 'svelderrainruiz/labview-benchmark-actor', preselected: true, locator, fingerprint,
+          evidence: [{ kind: 'timing-gap', relative_time_s: 1.5, absolute_time: '2026-12-10T12:00:01.500000000Z', duration_s: 0.2 }],
+          environment: { labview: '2025 Q3 64-bit', os: 'Windows', commit: '' },
+        };
+        drsFindingsDraft = async () => ({ status: 'drafted', drafts: [draft], drsVersion: 'v0.3.0' });
+        quickPickQueue.push(() => []);
+        await fileFindings('latest');
+        assert(/no finding was selected/.test(infoMessages.at(-1)), 'deselecting every draft files nothing');
+        let offered;
+        let targets;
+        quickPickQueue.push((items) => { offered = items; return items.filter((item) => item.picked); }, (items) => { targets = items; return items[0]; });
+        await fileFindings('latest');
+        assert(offered?.length === 1 && offered[0].picked === true && targets?.[0].label === 'labview-benchmark-actor-plugins/labview-icon-editor'
+          && targets[0].description === 'proposed' && targets.length === 4,
+        'the preselected draft is checked and the run\'s plugin repository is proposed first among the allowed targets');
+        assert(/1 refused/.test(warnMessages.at(-1)) && outputLines.some((line) => line.includes(fingerprint) && /refused: Issue filing refused: sign in to GitHub/.test(line)),
+          'without a VS Code GitHub session the finding is refused, with its fingerprint in Output');
+        // #205: reopening the run clears the earlier review's root before the station starts; this fake station records
+        // no new root, so the earlier one can no longer be used.
+        await capture('latest');
+        assert(drsLaunches.at(-1).request.runFolder === runDirs[1], 'the run is reviewed again');
+        const draftsBeforeReopen = drsFindingsDrafts.length;
+        await fileFindings('latest');
+        assert(drsFindingsDrafts.length === draftsBeforeReopen && /has not been reviewed/.test(warnMessages.at(-1)),
+          'a new review without a recorded root leaves no earlier root usable');
+      } finally {
+        drsFindingsDraft = async () => ({ status: 'unsupported' });
+        writeFileSync(join(runDirs[1], 'capture.json'), '{}');
+        utimesSync(join(runDirs[1], 'capture.json'), 2, 2);
+        restoreFindings();
+      }
+    }
     drsLaunchError = new Error('Station refused the request');
     await capture(runIds[0]);
     assert(/Station refused the request/.test(warnMessages.at(-1)), 'station refusal is surfaced to the user');

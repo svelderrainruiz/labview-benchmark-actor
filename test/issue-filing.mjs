@@ -267,13 +267,13 @@ for (const bad of [{ kind: 'bug' }, { fingerprint: 'ABCDEF0123456789' }, { finge
   await fileWithConfirmation(request({ evidence: {
     verdict: 'FAIL', description: 'Gap after step 3', stepIds: ['IE-P3 s2.4'], niTestIds: ['NI-17'],
     times: [{ label: 'start', value: '12:00:01.250' }], durations: [{ label: 'gap', value: '1.2 s' }],
-    environment: { labview: '2026 Q3 64-bit', os: 'Windows 11', commit: 'abc1234' },
+    environment: { labview: '2026 Q3 64-bit', os: 'Windows 11', commit: 'abc1234', lba: '3.2.0', drs: 'v0.3.0' },
     excerpts: [{ source: 'dett', text: 'VI C:\\Users\\SergioVelderrain\\a.vi\n```inner```' }],
   } }), deps(github, { confirm: async (p) => { preview = p; return 'confirm'; } }));
   const sent = JSON.parse(github.writes()[0].body).body;
   assert.equal(sent, preview.body);
   for (const part of ['**Steps:** IE-P3 s2.4', '**NI tests:** NI-17', '- start: 12:00:01.250', '- gap: 1.2 s',
-    '**Environment:** LabVIEW 2026 Q3 64-bit; OS Windows 11; commit abc1234', '**DETT excerpt:**',
+    '**Environment:** LabVIEW 2026 Q3 64-bit; OS Windows 11; commit abc1234; LBA 3\.2\.0; DRS v0\.3\.0', '**DETT excerpt:**',
     '````text\nVI <local path>\n```inner```\n````']) assert.ok(sent.includes(part), part);
   assert.doesNotMatch(sent, /SergioVelderrain/);
   cases++;
@@ -281,7 +281,8 @@ for (const bad of [{ kind: 'bug' }, { fingerprint: 'ABCDEF0123456789' }, { finge
 const ok = { verdict: 'FAIL', description: 'd' };
 for (const evidence of [undefined, 'text', { ...ok, body: 'whole run dump' }, { ...ok, sbom: { bomFormat: 'CycloneDX' } },
   { verdict: 'FAIL', description: '' }, { verdict: 'FAIL', description: '   ' }, { verdict: '', description: 'd' },
-  { ...ok, description: 'a\nb' }, { ...ok, description: 'x'.repeat(301) }, { ...ok, stepIds: ['a\nb'] },
+  { ...ok, description: 'a\nb' }, { ...ok, description: 'x'.repeat(2001) }, { ...ok, description: '\u{1F600}'.repeat(2001) }, { ...ok, verdict: 'x'.repeat(301) },
+  { ...ok, environment: { lba: 'x'.repeat(301) } }, { ...ok, environment: { drs: 'a\nb' } }, { ...ok, stepIds: ['a\nb'] },
   { ...ok, stepIds: Array(51).fill('s') }, { ...ok, times: [{ label: 't', value: '1', extra: 1 }] },
   { ...ok, environment: { labview: '2026', machine: 'name' } }, { ...ok, excerpts: [{ source: 'csv', text: 'x' }] },
   { ...ok, excerpts: [{ source: 'dett', text: Array(41).fill('l').join('\n') }] },
@@ -291,6 +292,13 @@ for (const evidence of [undefined, 'text', { ...ok, body: 'whole run dump' }, { 
   const github = fakeGitHub();
   await refused(fileWithConfirmation(request({ evidence }), deps(github)), /evidence|excerpt|decision 7/);
   assert.deepEqual(github.calls, []);
+  cases++;
+}
+{
+  // Limits count code points, as drs-findings-draft@1 does: 2,000 emoji (4,000 UTF-16 units) are within the limit.
+  const outcome = await fileWithConfirmation(request({ evidence: { ...ok, description: '\u{1F600}'.repeat(2000) } }), deps(fakeGitHub()))
+    .then((value) => value, (error) => error);
+  assert.doesNotMatch(String(outcome?.message ?? ''), /evidence description/, 'a description of 2,000 code points is accepted');
   cases++;
 }
 
@@ -425,6 +433,9 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
 {
   const github = fakeGitHub();
   await refused(fileWithConfirmation(request({ title: 'x'.repeat(257) }), deps(github)), /longer than GitHub's 256 characters/);
+  await refused(fileWithConfirmation(request({ title: '\u{1F600}'.repeat(257) }), deps(github)), /longer than GitHub's 256 characters/);
+  const emojiTitle = await fileWithConfirmation(request({ title: '\u{1F600}'.repeat(129) }), deps(fakeGitHub())).then((value) => value, (error) => error);
+  assert.doesNotMatch(String(emojiTitle?.message ?? ''), /longer than GitHub/, 'the title limit counts code points, as drs-findings-draft@1 does');
   assert.deepEqual(github.calls, []);
   const ok = fakeGitHub();
   assert.equal((await fileWithConfirmation(request({ title: 'x'.repeat(256) }), deps(ok))).outcome, 'filed');
