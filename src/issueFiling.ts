@@ -112,7 +112,7 @@ const PATH_START = new RegExp([
   String.raw`\bfile:\/{2,}`,
   String.raw`(?<![A-Za-z0-9])[A-Za-z]:(?=[^\s:])`,
   String.raw`\\\\(?=\S)`,
-  String.raw`(?<![A-Za-z0-9:/])\/{2,}(?=[^\s/])`,
+  String.raw`(?<![A-Za-z0-9:\\/])[\\/]{2,}(?=[^\s\\/])`,
   // An empty URL host (scheme:///x) is always a local path.
   String.raw`(?<=:)\/{3,}(?=[^\s/])`,
   String.raw`(?<![A-Za-z0-9])~[A-Za-z0-9._-]*[\\/]`,
