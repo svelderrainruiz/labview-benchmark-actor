@@ -23,7 +23,7 @@ transport is unresolved (#221).
   pipeline. Before any GitHub request it refuses: a run whose subject is not
   `labview-icon-editor`/`actor-framework` or whose purpose is not
   `test`/`benchmark`; a run whose capture did not record that same
-  classification at Start (`labviewBenchmarkActor.runClassification` from the workspace or folder settings only, default
+  classification at Start (`labviewBenchmarkActor.runClassification` from the workspace settings only, default
   `none`, read from `capture.json` through `deps.recordedRun`); any attachment; an unknown kind; a fingerprint that is
   not 16 lowercase hex digits; a multi-line title; evidence outside decision
   7; an excerpt that already carries a fingerprint or SBOM line; and a

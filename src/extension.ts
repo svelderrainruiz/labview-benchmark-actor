@@ -1608,7 +1608,7 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
   if (maxFps !== undefined) captureMetadata.framesPerSecond = maxFps;
   // Only a workspace-level value classifies a run; a User-settings value would classify every workspace.
   const classificationSetting = vscode.workspace.getConfiguration('labviewBenchmarkActor').inspect<string>('runClassification');
-  captureMetadata.runClassification = runClassificationSetting(classificationSetting?.workspaceFolderValue ?? classificationSetting?.workspaceValue);
+  captureMetadata.runClassification = runClassificationSetting(classificationSetting?.workspaceValue);
   output.appendLine(`Run classification: ${captureMetadata.runClassification} (labviewBenchmarkActor.runClassification in workspace settings; only a test or benchmark classification can be filed as an issue).`);
   writeFileSync(
     path.join(dir, 'capture-meta.json'),
