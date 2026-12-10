@@ -423,16 +423,16 @@ async function reviewRecord(storageDirectory: string, runFolder: string): Promis
   return { key, file: join(storageDirectory, REVIEWED_ROOTS_DIR, `${digest(Buffer.from(key, 'utf8'))}.json`) };
 }
 
-type ReviewRecord = { runFolder: string; startedAt: number; stationRoot?: string };
+type ReviewRecord = { runFolder: string; review: string; stationRoot?: string };
 
 async function readReviewRecord(file: string, key: string): Promise<ReviewRecord | undefined> {
   try {
     const value: unknown = JSON.parse(await readFile(file, 'utf8'));
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
     const keys = Object.keys(value).sort().join();
-    if (keys !== 'runFolder,startedAt' && keys !== 'runFolder,startedAt,stationRoot') return undefined;
-    const record = value as { runFolder: unknown; startedAt: unknown; stationRoot?: unknown };
-    if (record.runFolder !== key || typeof record.startedAt !== 'number' || !Number.isFinite(record.startedAt)) return undefined;
+    if (keys !== 'review,runFolder' && keys !== 'review,runFolder,stationRoot') return undefined;
+    const record = value as { runFolder: unknown; review: unknown; stationRoot?: unknown };
+    if (record.runFolder !== key || typeof record.review !== 'string' || record.review === '') return undefined;
     if (record.stationRoot !== undefined && (typeof record.stationRoot !== 'string' || record.stationRoot === '')) return undefined;
     return record as ReviewRecord;
   } catch {
@@ -440,14 +440,11 @@ async function readReviewRecord(file: string, key: string): Promise<ReviewRecord
   }
 }
 
-/** Writes the run's record unless a review that started later has already written one. */
-async function writeReviewRecord(storageDirectory: string, runFolder: string, startedAt: number, stationRoot?: string): Promise<void> {
-  const { key, file } = await reviewRecord(storageDirectory, runFolder);
-  if (((await readReviewRecord(file, key))?.startedAt ?? -Infinity) > startedAt) return;
+async function writeReviewRecord(file: string, record: ReviewRecord): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, `${JSON.stringify({ runFolder: key, startedAt, ...(stationRoot === undefined ? {} : { stationRoot }) })}\n`, 'utf8');
+    await writeFile(temporary, `${JSON.stringify(record)}\n`, 'utf8');
     // Windows refuses a rename onto a file another writer is replacing at the same moment; retry briefly.
     for (let attempt = 1; ; attempt++) {
       try {
@@ -465,19 +462,25 @@ async function writeReviewRecord(storageDirectory: string, runFolder: string, st
 }
 
 /**
- * #205: marks a review of the run as started at `startedAt` (ms) with no root yet, so neither a review whose record
- * then fails nor an earlier review that finishes later can leave its root usable. Throws when it cannot be written.
+ * #205: starts a review of the run by replacing its record with a new review identity and no root, so neither a
+ * review whose record then fails nor an earlier review that finishes later can leave its root usable. Returns the
+ * identity to record the root with; throws when the record cannot be replaced.
  */
-export async function forgetReviewedStationRoot(storageDirectory: string, runFolder: string, startedAt: number): Promise<void> {
-  await writeReviewRecord(storageDirectory, runFolder, startedAt);
+export async function forgetReviewedStationRoot(storageDirectory: string, runFolder: string): Promise<string> {
+  const { key, file } = await reviewRecord(storageDirectory, runFolder);
+  const review = randomUUID();
+  await writeReviewRecord(file, { runFolder: key, review });
+  return review;
 }
 
 /**
- * #205: remembers the validated station root of the review that started at `startedAt`, keyed by the run folder's
- * real path. A review that started later than `startedAt` keeps its own record.
+ * #205: remembers the validated station root of review `review`, keyed by the run folder's real path, only while
+ * that review is still the run's latest one.
  */
-export async function recordReviewedStationRoot(storageDirectory: string, runFolder: string, stationRoot: string, startedAt: number): Promise<void> {
-  await writeReviewRecord(storageDirectory, runFolder, startedAt, stationRoot);
+export async function recordReviewedStationRoot(storageDirectory: string, runFolder: string, stationRoot: string, review: string): Promise<void> {
+  const { key, file } = await reviewRecord(storageDirectory, runFolder);
+  if ((await readReviewRecord(file, key))?.review !== review) return;
+  await writeReviewRecord(file, { runFolder: key, review, stationRoot });
 }
 
 /** #205: the station root recorded by the run's latest review, or undefined when that review recorded none. */

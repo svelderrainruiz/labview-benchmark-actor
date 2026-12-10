@@ -3280,16 +3280,16 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
         if (!await traceAttachmentAllows(context, output, capture, 'launch')) return;
         const traces = traceLaunchGate(context, output, capture);
         if (!await traces.settle()) return;
-        const reviewStartedAt = Date.now();
+        let review: string;
         try {
-          await forgetReviewedStationRoot(paths.storageDirectory, capture.dir, reviewStartedAt);
+          review = await forgetReviewedStationRoot(paths.storageDirectory, capture.dir);
         } catch {
           throw new Error('DIAdem was not started: the record of this run\'s previous review could not be cleared, so findings could later be drafted against the wrong station root. Check the extension\'s global storage folder, then retry.');
         }
         const opened = await runDrs(paths, {
           ...options, kind, runFolder: capture.dir, beforeLaunch: traces.settle,
           // #205: File Findings from Run drafts only against the station root of this review.
-          reviewed: (stationRoot) => recordReviewedStationRoot(paths.storageDirectory, capture.dir, stationRoot, reviewStartedAt).catch(() => {
+          reviewed: (stationRoot) => recordReviewedStationRoot(paths.storageDirectory, capture.dir, stationRoot, review).catch(() => {
             output.appendLine('[DIAdem] The review opened, but its station root could not be recorded, so File Findings from Run will ask you to open the run again.');
           }),
         });
