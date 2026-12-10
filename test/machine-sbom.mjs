@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -74,8 +74,10 @@ try {
     [valid({ metadata: undefined }), /no metadata object/],
     [valid({ components: undefined }), /no components array/],
     [valid({ components: {} }), /no components array/],
-    [valid({ components: [{ type: 'library' }] }), /component 0 has no type or name/],
-    [valid({ components: [{ type: 'library', name: 'a' }, 'b'] }), /component 1 has no type or name/],
+    [valid({ components: [{ type: 'library' }] }), /component 0 has no valid type or no name/],
+    [valid({ components: [{ type: 'bogus', name: 'a' }] }), /component 0 has no valid type or no name/],
+    [valid({ components: [{ type: '', name: 'a' }] }), /component 0 has no valid type or no name/],
+    [valid({ components: [{ type: 'library', name: 'a' }, 'b'] }), /component 1 has no valid type or no name/],
     [valid({ serialNumber: 'not-a-urn' }), /serialNumber is not a urn:uuid/],
   ]) {
     write(content);
@@ -85,20 +87,42 @@ try {
     cases++;
   }
 
-  // The provider is fileWithConfirmation's machineSbom: it reads the file at every call and throws the refusal.
+  // The provider is fileWithConfirmation's machineSbom for one run: it reads that run's record and the file at every
+  // call, and refuses an absent, malformed or stale record (the file's digest is no longer the recorded one).
+  const present = (bytes) => ({ status: 'present', generatedAt: '2026-12-10T18:00:00.000Z', sha256: sha(bytes) });
+  const refuses = async (provider, reason) => assert.rejects(provider(), (error) => {
+    assert.ok(error instanceof MachineSbomRefusal);
+    assert.match(error.message, reason);
+    assert.doesNotMatch(error.message, /[\r\n]/);
+    return true;
+  });
   write(valid());
-  const provider = machineSbomProvider(sbomFile);
-  assert.deepEqual(await provider(), { sha256: sha(readFileSync(sbomFile)) });
+  const recorded = present(readFileSync(sbomFile));
+  const provider = machineSbomProvider(recorded, sbomFile);
+  assert.deepEqual(await provider(), { sha256: recorded.sha256 });
+  write(valid({ serialNumber: 'urn:uuid:00000000-0000-4000-8000-000000000000' }));
+  await refuses(provider, /changed after this run's capture Start, so the run's record is stale/);
   write(valid({ specVersion: '1.4' }));
-  await assert.rejects(provider(), (error) => error instanceof MachineSbomRefusal && /specVersion is not 1\.5/.test(error.message));
-  await assert.rejects(machineSbomProvider(undefined)(), (error) => error instanceof MachineSbomRefusal && /%LOCALAPPDATA% is not set/.test(error.message));
+  await refuses(provider, /specVersion is not 1\.5/);
+  await refuses(machineSbomProvider(recorded, undefined), /%LOCALAPPDATA% is not set/);
+  cases++;
+  write(valid());
+  for (const [record, reason] of [
+    [undefined, /this run recorded no machine SBOM/],
+    ['present', /this run recorded no machine SBOM/],
+    [{ status: 'absent', generatedAt: 't', reason: 'x' }, /recorded the machine SBOM as absent/],
+    [{ ...recorded, sha256: recorded.sha256.toUpperCase() }, /record has no valid digest/],
+    [{ status: 'present' }, /record has no valid digest/],
+  ]) {
+    await refuses(machineSbomProvider(record, sbomFile), reason);
+    cases++;
+  }
   {
-    // Without an argument it reads the default path under the current %LOCALAPPDATA%.
+    // Without a file argument it reads the default path under the current %LOCALAPPDATA%.
     const saved = process.env.LOCALAPPDATA;
     process.env.LOCALAPPDATA = localAppData;
     try {
-      write(valid());
-      assert.deepEqual(await machineSbomProvider()(), { sha256: sha(readFileSync(sbomFile)) });
+      assert.deepEqual(await machineSbomProvider(recorded)(), { sha256: recorded.sha256 });
     } finally {
       if (saved === undefined) delete process.env.LOCALAPPDATA;
       else process.env.LOCALAPPDATA = saved;
@@ -125,11 +149,11 @@ try {
     return { result, requests, preview: () => preview };
   };
   write(valid());
-  const accepted = await filing(machineSbomProvider(sbomFile));
+  const accepted = await filing(machineSbomProvider(recorded, sbomFile));
   assert.equal((await accepted.result).outcome, 'cancelled');
   assert.equal(accepted.preview().machineSbomSha256, sha(readFileSync(sbomFile)));
   rmSync(sbomFile);
-  const missing = await filing(machineSbomProvider(sbomFile));
+  const missing = await filing(machineSbomProvider(recorded, sbomFile));
   await assert.rejects(missing.result, (error) => error instanceof IssueFilingRefusal && /no valid SBOM exists for this machine/.test(error.message));
   assert.deepEqual(missing.requests, []);
   cases++;
@@ -182,6 +206,8 @@ try {
     const bytes = readFileSync(sbomFile);
     assert.deepEqual(record, { status: 'present', generatedAt: '2026-12-10T18:00:00.000Z', sha256: sha(bytes), vipmEdition: 'Professional' });
     assert.deepEqual(checkMachineSbom(sbomFile), { ok: true, sha256: record.sha256 });
+    // The record capture Start writes is what binds filing for this run to this generation.
+    assert.deepEqual(await machineSbomProvider(record, sbomFile)(), { sha256: record.sha256 });
     // The documented VIPM CLI calls: the edition, then one `vipm sbom <vipc>` per copy, each with a timeout.
     assert.deepEqual(vipm.calls.map((c) => c.args), [
       ['--json', 'about'],
@@ -293,6 +319,48 @@ try {
     assert.match(record.reason, /the machine SBOM could not be written \([A-Z]+\)/);
     assert.deepEqual(readdirSync(dirname(sbomFile)), ['machine.cdx.json']);
     rmSync(sbomFile, { recursive: true, force: true });
+    cases++;
+  }
+
+  // One lock file serializes delete, generate, publish and hash across VS Code windows on this machine.
+  const lockFile = `${sbomFile}.lock`;
+  {
+    // Two Starts at once: the second waits for the first, then rebuilds; each records its own generation's digest.
+    write(valid());
+    const [first, second] = await Promise.all([regenerate(fakeVipm(), [ie]), regenerate(fakeVipm(), [ie])]);
+    assert.equal(first.status, 'present');
+    assert.equal(second.status, 'present');
+    assert.notEqual(first.sha256, second.sha256);
+    assert.deepEqual(checkMachineSbom(sbomFile), { ok: true, sha256: second.sha256 });
+    await assert.rejects(machineSbomProvider(first, sbomFile)(), /record is stale/);
+    assert.deepEqual(readdirSync(dirname(sbomFile)), ['machine.cdx.json'], 'the lock is released');
+    cases++;
+  }
+  {
+    // A live lock held past the wait: absent, and the other Start's lock and file are left alone.
+    writeFileSync(lockFile, 'other');
+    const vipm = fakeVipm();
+    const record = await regenerateMachineSbom({ file: sbomFile, copies: [ie], run: vipm.run, now, lockWaitMs: 0 });
+    assert.equal(record.status, 'absent');
+    assert.match(record.reason, /another capture Start is still rebuilding the machine SBOM/);
+    assert.equal(vipm.calls.length, 0);
+    assert.equal(readFileSync(lockFile, 'utf8'), 'other');
+    assert.equal(checkMachineSbom(sbomFile).ok, true);
+    // A lock left by a crash (older than lockStaleMs) is removed and the rebuild goes ahead.
+    utimesSync(lockFile, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+    assert.equal((await regenerate(fakeVipm(), [ie])).status, 'present');
+    assert.equal(existsSync(lockFile), false);
+    cases++;
+  }
+  {
+    // A lock removed by someone else mid-rebuild is not an error; the folder cannot be created: absent.
+    const vipm = fakeVipm({ sbom: () => { rmSync(lockFile, { force: true }); return { code: 0 }; } });
+    assert.equal((await regenerate(vipm, [ie])).status, 'present');
+    const blocker = join(root, 'a-file');
+    writeFileSync(blocker, '');
+    const record = await regenerateMachineSbom({ file: join(blocker, 'sbom', 'machine.cdx.json'), copies: [ie], run: fakeVipm().run, now });
+    noPath(record);
+    assert.match(record.reason, /the machine SBOM folder could not be created \([A-Z]+\)/);
     cases++;
   }
 

@@ -438,7 +438,7 @@ actor-framework test or benchmark run, any attachment (#221 HOLD) and a bad
 kind, fingerprint or title, and any evidence outside decision 7's structured
 fields; (2) require the machine's SBOM digest (operator
 decision 10 Dec) from `machineSbomProvider` (`src/machineSbom.ts`,
-LBA-REQ-142), which hashes the CycloneDX 1.5 file that every capture Start
+LBA-REQ-142), bound to the run's recorded digest, which hashes the CycloneDX 1.5 file that every capture Start
 rebuilds with `vipm sbom` from each copy's `runner_dependencies.vipc`; (3) redact paths and user names and append
 `LBA machine SBOM:` and `LBA fingerprint:`; (4) list the target's open issues
 for that fingerprint line, failing closed; (5) freeze the preview and ask once;

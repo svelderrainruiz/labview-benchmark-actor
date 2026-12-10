@@ -143,7 +143,8 @@ copies in `labviewBenchmarkActor.machineSbomCopies` (User settings; machine scop
 for each copy and combines the results into one CycloneDX 1.5 document. The SBOM never leaves the machine; a filed
 issue carries only its SHA-256. The Output channel logs `Machine SBOM: sha256:<digest>`, or
 `Machine SBOM: absent (<reason>)` when the list is empty, VIPM is not Pro or the VIPM CLI fails or times out. The
-capture still starts, but issue filing is refused until a later Start writes a valid SBOM.
+capture still starts, but issue filing is refused until a later Start writes a valid SBOM. Filing for a run also
+requires that the file is still the one that run's Start wrote; after a later Start, file from the newer run.
 
 Frames go through RAM before they reach that folder. ffmpeg streams each PNG frame into a ring of
 `labviewBenchmarkActor.captureRingMiB` (default 256 MiB, 16 to 8192), and the extension writes frames from the

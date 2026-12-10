@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 /**
  * LBA-REQ-142 (#242, operator 10 Dec): the machine SBOM that issue filing needs. One combined CycloneDX 1.5 document
@@ -18,6 +19,8 @@ export const RUNNER_VIPC_CANDIDATES: readonly string[] = Object.freeze([
   'runner_dependencies.vipc',
 ]);
 export const VIPM_TIMEOUT_SECONDS = 120;
+export const MACHINE_SBOM_LOCK_STALE_MS = 30 * 60 * 1000;
+const LOCK_POLL_MS = 200;
 const MACHINE_REF = 'lba-machine';
 
 /** `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`, or undefined when LOCALAPPDATA is not an absolute path. */
@@ -32,6 +35,11 @@ export type MachineSbomCheck = { readonly ok: true; readonly sha256: string } | 
 export class MachineSbomRefusal extends Error {}
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** The CycloneDX 1.5 component type enumeration. */
+const COMPONENT_TYPES: ReadonlySet<string> = new Set([
+  'application', 'framework', 'library', 'container', 'platform', 'operating-system', 'device', 'device-driver', 'firmware',
+  'file', 'machine-learning-model', 'data',
+]);
 
 /** The minimal CycloneDX 1.5 structure LBA accepts, or the one-line reason it does not. */
 export function cycloneDxProblem(document: unknown, requireComponents = true): string | undefined {
@@ -44,8 +52,8 @@ export function cycloneDxProblem(document: unknown, requireComponents = true): s
   }
   if (document.components === undefined && !requireComponents) return undefined;
   if (!Array.isArray(document.components)) return 'it has no components array';
-  const bad = document.components.findIndex((c) => !isObject(c) || typeof c.type !== 'string' || typeof c.name !== 'string' || c.name === '');
-  if (bad >= 0) return `component ${bad} has no type or name`;
+  const bad = document.components.findIndex((c) => !isObject(c) || typeof c.type !== 'string' || !COMPONENT_TYPES.has(c.type) || typeof c.name !== 'string' || c.name === '');
+  if (bad >= 0) return `component ${bad} has no valid type or no name`;
   return undefined;
 }
 
@@ -80,13 +88,21 @@ export function checkMachineSbom(file: string | undefined): MachineSbomCheck {
 }
 
 /**
- * The `machineSbom` dependency of fileWithConfirmation: reads the file at every call and throws the refusal. Without an
- * argument it reads %LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json; an explicit undefined refuses.
+ * The `machineSbom` dependency of fileWithConfirmation for one run. `record` is the `machineSbom` record that run's
+ * capture Start wrote to capture-meta.json (carried into capture.json). At every call it refuses when the record is
+ * missing, absent or malformed, when the file does not validate, and when the file's SHA-256 is not the recorded one
+ * (a later Start rebuilt it, so the record is stale). Without a file argument it reads
+ * %LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json; an explicit undefined refuses.
  */
-export function machineSbomProvider(...file: [] | [string | undefined]): () => Promise<{ readonly sha256: string }> {
+export function machineSbomProvider(record: unknown, ...file: [] | [string | undefined]): () => Promise<{ readonly sha256: string }> {
   return async () => {
+    const refuse = (reason: string): never => { throw new MachineSbomRefusal(`No valid machine SBOM: ${reason}.`); };
+    if (!isObject(record)) return refuse('this run recorded no machine SBOM; start a new capture');
+    if (record.status !== 'present') return refuse('this run\'s capture Start recorded the machine SBOM as absent');
+    if (typeof record.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(record.sha256)) return refuse('this run\'s machine SBOM record has no valid digest');
     const result = checkMachineSbom(file.length === 0 ? machineSbomPath() : file[0]);
     if (!result.ok) throw new MachineSbomRefusal(result.refusal);
+    if (result.sha256 !== record.sha256) return refuse('the machine SBOM changed after this run\'s capture Start, so the run\'s record is stale; start a new capture');
     return { sha256: result.sha256 };
   };
 }
@@ -133,6 +149,10 @@ export interface RegenerateMachineSbomOptions {
   readonly run?: VipmRunner;
   readonly now?: () => Date;
   readonly timeoutSeconds?: number;
+  /** How long to wait for another window's rebuild; default the per-call VIPM timeout plus 30 s. */
+  readonly lockWaitMs?: number;
+  /** A lock file older than this is left over from a crash and is removed; default 30 minutes. */
+  readonly lockStaleMs?: number;
 }
 
 const vipmFailure = (command: string, result: VipmRun): string => {
@@ -177,15 +197,55 @@ export function runnerVipc(copy: string): string | undefined {
  */
 export async function regenerateMachineSbom(options: RegenerateMachineSbomOptions): Promise<MachineSbomRecord> {
   const now = options.now ?? (() => new Date());
-  const run = options.run ?? runVipm;
   const timeoutSeconds = options.timeoutSeconds ?? VIPM_TIMEOUT_SECONDS;
   const timeoutMs = (timeoutSeconds + 30) * 1000;
   const generatedAt = now().toISOString();
-  const absent = (reason: string, extra: Partial<MachineSbomRecord> = {}): MachineSbomRecord => ({ status: 'absent', generatedAt, ...extra, reason });
+  const absent: Absent = (reason, extra = {}) => ({ status: 'absent', generatedAt, ...extra, reason });
   const file = options.file;
   if (file === undefined) return absent('%LOCALAPPDATA% is not set');
-  const folder = path.dirname(file);
-  const work = path.join(folder, `work-${randomUUID()}`);
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+  } catch (error) {
+    return absent(`the machine SBOM folder could not be created (${(error as NodeJS.ErrnoException).code})`);
+  }
+  // Every VS Code window on this machine shares the file, so delete, generate, publish and hash run under one lock file.
+  const lock = `${file}.lock`;
+  const token = randomUUID();
+  const deadline = Date.now() + (options.lockWaitMs ?? timeoutMs);
+  const staleMs = options.lockStaleMs ?? MACHINE_SBOM_LOCK_STALE_MS;
+  for (;;) {
+    try {
+      writeFileSync(lock, token, { flag: 'wx' });
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') return absent(`the machine SBOM lock could not be taken (${code})`);
+    }
+    try {
+      if (Date.now() - statSync(lock).mtimeMs > staleMs) rmSync(lock, { force: true });
+    } catch {
+      // Released meanwhile: try again.
+    }
+    if (Date.now() >= deadline) return absent('another capture Start is still rebuilding the machine SBOM');
+    await delay(LOCK_POLL_MS);
+  }
+  try {
+    return await rebuildMachineSbom(file, options, timeoutSeconds, timeoutMs, generatedAt, absent);
+  } finally {
+    try {
+      if (readFileSync(lock, 'utf8') === token) rmSync(lock, { force: true });
+    } catch {
+      // Already removed as stale by another Start.
+    }
+  }
+}
+
+type Absent = (reason: string, extra?: Partial<MachineSbomRecord>) => MachineSbomRecord;
+
+async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOptions, timeoutSeconds: number, timeoutMs: number,
+  generatedAt: string, absent: Absent): Promise<MachineSbomRecord> {
+  const run = options.run ?? runVipm;
+  const work = path.join(path.dirname(file), `work-${randomUUID()}`);
   try {
     rmSync(file, { force: true });
   } catch {
