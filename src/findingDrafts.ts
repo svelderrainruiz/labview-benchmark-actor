@@ -173,9 +173,10 @@ export function draftFilingRequest(
   ]);
   const durations: FilingLabelledValue[] = draft.evidence.map((item, index) => ({ label: label('duration', index), value: `${item.duration_s} s` }));
   // Excerpts are filed only where their trace is known: a trace check's dett or iotrace subject.
-  const traceSource = draft.kind === 'trace-check' ? { dett: 'dett', iotrace: 'ni-io-trace' }[draft.locator.split('|')[1]] : undefined;
+  const subject = draft.kind === 'trace-check' ? draft.locator.split('|')[1] : undefined;
+  const traceSource: 'dett' | 'ni-io-trace' | undefined = subject === 'dett' ? 'dett' : subject === 'iotrace' ? 'ni-io-trace' : undefined;
   const excerpts = traceSource
-    ? draft.evidence.filter((item) => item.excerpt).map((item) => ({ source: traceSource as 'dett' | 'ni-io-trace', text: item.excerpt as string }))
+    ? draft.evidence.filter((item) => item.excerpt).map((item) => ({ source: traceSource, text: item.excerpt as string }))
     : [];
   const env = draft.environment;
   const evidence: FilingEvidence = {

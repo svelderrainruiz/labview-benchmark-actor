@@ -4961,7 +4961,8 @@ progressively.
     benchmark classification is refused before the station runs.
   - **Open Capture in DIAdem Reviewer Station** records, per run folder, the
     validated station root once the station confirms the review opened, and
-    clears that run's record before each new review starts. The
+    clears that run's record before each new review starts; an earlier
+    review that finishes later cannot replace the newer review's root. The
     station runs as `draft-findings.ps1 -RunFolder <run> -StationRoot
     <that root>` from the pinned release, never with the current
     `drsStationRoot` setting. A run without a recorded review, or whose root

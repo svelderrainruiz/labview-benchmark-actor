@@ -803,8 +803,9 @@ try {
     'the review root is validated again before the station runs');
   // #205: the review root is remembered per run folder, by its real path.
   assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'a run never reviewed has no root');
-  await recordReviewedStationRoot(findingPaths.storageDirectory, runFolder, findingRequest.stationRoot);
-  await recordReviewedStationRoot(findingPaths.storageDirectory, capture, path.join(root, 'other station'));
+  const rr = (folder, stationRoot, startedAt) => recordReviewedStationRoot(findingPaths.storageDirectory, folder, stationRoot, startedAt);
+  await rr(runFolder, findingRequest.stationRoot, 1);
+  await rr(capture, path.join(root, 'other station'), 1);
   assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), findingRequest.stationRoot);
   if (process.platform === 'win32') {
     assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder.toUpperCase()), findingRequest.stationRoot,
@@ -812,26 +813,34 @@ try {
   }
   assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), path.join(root, 'other station'),
     'one run\'s record leaves another run\'s record alone');
-  await Promise.all([
-    recordReviewedStationRoot(findingPaths.storageDirectory, runFolder, path.join(root, 'concurrent a')),
-    recordReviewedStationRoot(findingPaths.storageDirectory, capture, path.join(root, 'concurrent b')),
-  ]);
+  await Promise.all([rr(runFolder, path.join(root, 'concurrent a'), 2), rr(capture, path.join(root, 'concurrent b'), 2)]);
   assert.deepEqual([await reviewedStationRoot(findingPaths.storageDirectory, runFolder), await reviewedStationRoot(findingPaths.storageDirectory, capture)],
     [path.join(root, 'concurrent a'), path.join(root, 'concurrent b')], 'reviews of different runs at the same time keep both records');
-  await forgetReviewedStationRoot(findingPaths.storageDirectory, runFolder);
-  await forgetReviewedStationRoot(findingPaths.storageDirectory, runFolder);
-  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'a forgotten review has no root, and forgetting twice is fine');
+  await forgetReviewedStationRoot(findingPaths.storageDirectory, runFolder, 3);
+  await forgetReviewedStationRoot(findingPaths.storageDirectory, runFolder, 3);
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'a started review has no root yet, and starting twice is fine');
   assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), path.join(root, 'concurrent b'));
+  // Copilot round 3: review A (started at 3) finishing after review B (started at 4) must not replace B's record.
+  await forgetReviewedStationRoot(findingPaths.storageDirectory, runFolder, 4);
+  await rr(runFolder, path.join(root, 'review a'), 3);
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'an older review cannot record once a newer one started');
+  await rr(runFolder, path.join(root, 'review b'), 4);
+  await rr(runFolder, path.join(root, 'review a'), 3);
+  await forgetReviewedStationRoot(findingPaths.storageDirectory, runFolder, 3);
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), path.join(root, 'review b'), 'the newest review keeps its root');
   const records = path.join(findingPaths.storageDirectory, 'drs-reviewed-station-roots');
-  const [recordName] = await readdir(records);
+  const recordNames = await readdir(records);
+  let recordName;
+  for (const name of recordNames) if (JSON.parse(await readFile(path.join(records, name), 'utf8')).stationRoot === path.join(root, 'concurrent b')) recordName = name;
   const recordKey = JSON.parse(await readFile(path.join(records, recordName), 'utf8')).runFolder;
-  for (const body of [{ runFolder: recordKey, stationRoot: '' }, { runFolder: recordKey, stationRoot: 1 },
-    { runFolder: recordKey, stationRoot: root, extra: 1 }, [recordKey, root]]) {
+  for (const body of [{ runFolder: recordKey, startedAt: 2, stationRoot: '' }, { runFolder: recordKey, startedAt: 2, stationRoot: 1 },
+    { runFolder: recordKey, stationRoot: root }, { runFolder: recordKey, startedAt: '2', stationRoot: root },
+    { runFolder: recordKey, startedAt: 2, stationRoot: root, extra: 1 }, [recordKey, root]]) {
     await writeFile(path.join(records, recordName), JSON.stringify(body));
     assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), undefined, `a malformed record means not reviewed: ${JSON.stringify(body)}`);
   }
-  await Promise.all([1, 2, 3, 4].map((n) => recordReviewedStationRoot(findingPaths.storageDirectory, capture, path.join(root, `same run ${n}`))));
-  assert.match(await reviewedStationRoot(findingPaths.storageDirectory, capture) ?? '', /same run [1-4]$/, 'overlapping reviews of one run leave one whole record');
+  await Promise.all([1, 2, 3, 4].map((n) => rr(capture, path.join(root, `same run ${n}`), 10)));
+  assert.match(await reviewedStationRoot(findingPaths.storageDirectory, capture) ?? '', /same run [1-4]$/, 'overlapping writes for one run leave one whole record');
   assert.deepEqual((await readdir(records)).filter((name) => name.endsWith('.tmp')), [], 'no temporary record file is left behind');
   for (const name of await readdir(records)) await writeFile(path.join(records, name), 'not json');
   assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), undefined, 'an unreadable record means not reviewed');
