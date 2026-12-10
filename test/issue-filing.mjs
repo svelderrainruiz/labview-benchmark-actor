@@ -136,13 +136,13 @@ const corpus = [
   ['log /home/sergio/work/lba/run.log end', 'log <local path>'],
   ['in (/Users/sergio/x.txt)', 'in (<local path>)'],
   ['see ~/NITraces/dett.txt now', 'see <local path>'],
-  ['Log at `/opt/acme-secret/project/run.log` failed', 'Log at `<local path>` failed'],
+  ['Log at `/opt/acme-secret/project/run.log` failed', 'Log at `<local path>'],
   ['see file:///srv/acme-secret/x.log', 'see <local path>'],
   ['path:/srv/acme-secret/x.log', 'path:<local path>'],
   ['**/srv/acme/x.log**', '**<local path>**'],
   ['C:\\Users\\John Smith', '<local path>'],
   ['Open C:\\Projects\\Secret Client\\run 1.vi now', 'Open <local path>'],
-  ['`C:\\Users\\John Smith\\x` then', '`<local path>` then'],
+  ['`C:\\Users\\John Smith\\x` then', '`<local path>'],
   ['C:\\Users\\J.Smith Jr\\Documents\\x.vi', '<local path>'],
   ['C:\\Work\\Acme v1.2 Client\\proj\\run.vi ok', '<local path>'],
   ['C:\\Builds\\release.v3 SecretCo\\a.vi', '<local path>'],
@@ -161,21 +161,25 @@ const corpus = [
   ['copy //fileserver/team/run.log ok', 'copy <local path>'],
   ['read /secret.txt now', 'read <local path>'],
   ['read \\secret.txt\n\\Users\\alice\\x.log now', 'read <local path>\n<local path>'],
-  ['open "file:///C:/Users/me/Secret Report.txt" ok', 'open "<local path>" ok'],
-  ['open "C:\\Projects\\O\'Brien\\SecretCo\\run.vi" ok', 'open "<local path>" ok'],
+  ['open "file:///C:/Users/me/Secret Report.txt" ok', 'open "<local path>'],
+  ['open "C:\\Projects\\O\'Brien\\SecretCo\\run.vi" ok', 'open "<local path>'],
   ['open C:\\Projects\\O\'Brien\\SecretCo\\run.vi', 'open <local path>'],
   ['see file:///C:/O\'Brien/SecretCo/r.vi', 'see <local path>'],
-  ['open "C:\\Users\\alice\\Desktop\\acme.com Merger Draft" ok', 'open "<local path>" ok'],
+  ['open "C:\\Users\\alice\\Desktop\\acme.com Merger Draft" ok', 'open "<local path>'],
   ['open C:\\Users\\alice\\Desktop\\acme.com Merger Draft', 'open <local path>'],
   ['open /home/alice/acme.com Merger Draft', 'open <local path>'],
   ['open "C:\\x\\never closed', 'open "<local path>'],
   ['- C: \\Users\\alice\\x', '- C: <local path>'],
-  ['open "C:\\x\\My Report.txt" and \'/home/a/Q3 Report.txt\'', 'open "<local path>" and \'<local path>'],
+  ['open "C:\\x\\My Report.txt" and \'/home/a/Q3 Report.txt\'', 'open "<local path>'],
   ['\'/home/alice/O\'Brien Merger Draft.docx\' sent', '\'<local path>'],
   ['open C:SecretClient\\run.vi ok', 'open <local path>'],
   ['open ~alice/SecretClient/run.vi', 'open <local path>'],
   ['open /[SecretClient]/run.vi and /(SecretClient)/run.log', 'open <local path>'],
-  ['Verdict: FAIL at 12:00:01 and a:b', 'Verdict: FAIL at 12:00:01 and a:b'],
+  ['Verdict: FAIL at 12:00:01.250, ratio 3:4, 10:00/11:00, OK/FAIL', 'Verdict: FAIL at 12:00:01.250, ratio 3:4, 10:00/11:00, OK/FAIL'],
+  ['see https://github.com/x/y and git@github.com:org/repo.git', 'see https://github.com/x/y and git@github.com:org/repo.git'],
+  ['open C:Secret Client\\run.vi and c:O\'Brien\\x and C:SecretClient.vi', 'open <local path>'],
+  ['open /home/alice/Budget|SecretClient/report.txt', 'open <local path>'],
+  ['open C:\\a\\b`c\\d.txt', 'open <local path>'],
   ['see https://host//x and km/h', 'see https://host//x and km/h'],
 ];
 {
@@ -198,7 +202,7 @@ for (const [input, expected] of corpus) {
   }), deps(github, { confirm: async (p) => { preview = p; return 'confirm'; } }));
   const sent = JSON.parse(github.writes()[0].body);
   assert.equal(sent.title, 'Gap in <local path>');
-  assert.match(sent.body, /^\*\*Description:\*\* by <user> at <local path>$/m);
+  assert.match(sent.body, /^\*\*Description:\*\* by \\<user\\> at \\<local path\\>$/m);
   assert.equal(preview.runId, 'run-<user>');
   assert.doesNotMatch(JSON.stringify(github.writes()), /SergioVelderrain|octo-dev|\/home\/sergio/i);
   assert.doesNotMatch(renderPreview(preview).replace('Filed as GitHub account: octo-dev', ''), /SergioVelderrain|octo-dev|\/home\/sergio/i);
@@ -334,6 +338,7 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
     const steps = [];
     let shown;
     const answers = [];
+    const waiting = [];
     const api = {
       EventEmitter: class { event = () => {}; dispose() {} },
       Uri: { from: (parts) => parts },
@@ -343,7 +348,7 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
       },
       window: {
         showTextDocument: async (doc) => { steps.push(doc.text.includes('MARK-B') ? 'doc-b' : 'doc-a'); },
-        showInformationMessage: (message) => new Promise((resolve) => answers.push({ message, resolve })),
+        showInformationMessage: (message) => (/still waiting/.test(message) ? (waiting.push(message), Promise.resolve(undefined)) : new Promise((resolve) => answers.push({ message, resolve }))),
         showWarningMessage: async () => undefined,
       },
     };
@@ -354,6 +359,8 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
     assert.deepEqual(steps, ['doc-a']);
     assert.equal(answers.length, 1);
     assert.match(answers[0].message, /a{16}/);
+    assert.equal(waiting.length, 1, 'the queued filing says it is waiting');
+    assert.match(waiting[0], /b{16}/);
     answers[0].resolve('Cancel');
     assert.equal(await first, 'cancel');
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -363,6 +370,29 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
     assert.equal(await second, 'cancel');
     cases++;
   }
+}
+
+// The one-line fields render as plain text: no image, link, HTML, mention or issue reference.
+{
+  const github = fakeGitHub();
+  await fileWithConfirmation(request({ evidence: { verdict: 'FAIL',
+    description: '![desktop](https://example.com/desktop.png) <img src=x> @someone #12 *x*',
+    times: [{ label: '[a](b)', value: '1 s' }] } }), deps(github));
+  const sent = JSON.parse(github.writes()[0].body).body;
+  assert.ok(sent.includes('**Description:** \\!\\[desktop\\]\\(https://example.com/desktop.png\\) \\<img src=x\\> \\@someone \\#12 \\*x\\*'), sent);
+  assert.ok(sent.includes('- \\[a\\]\\(b\\): 1 s'));
+  cases++;
+}
+
+// GitHub limits a body to 65,536 characters; a longer one refuses before any request.
+{
+  const github = fakeGitHub();
+  const many = Array.from({ length: 50 }, () => 'x'.repeat(300));
+  await refused(fileWithConfirmation(request({ evidence: { verdict: 'FAIL', description: 'd', stepIds: many, niTestIds: many,
+    times: many.map((value) => ({ label: 't', value })), durations: many.map((value) => ({ label: 'd', value })),
+    excerpts: Array(5).fill({ source: 'dett', text: 'y'.repeat(4000) }) } }), deps(github)), /65536-character limit/);
+  assert.deepEqual(github.calls, []);
+  cases++;
 }
 
 // Operator decision (10 Dec): no valid machine SBOM, no filing, before any GitHub request.

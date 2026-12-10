@@ -107,8 +107,14 @@ export function createVsCodeConfirm(api: typeof vscode, context: Pick<vscode.Ext
       documents.delete(uri.path);
     }
   };
+  let busy = 0;
   return (preview) => {
-    const result = queue.then(() => confirmOne(preview));
+    if (busy > 0) {
+      void api.window.showInformationMessage(
+        `An earlier filing preview is still waiting for ${REVIEW_COMPLETE} (it may be in the notification centre); preview ${preview.fingerprint} opens after it.`);
+    }
+    busy++;
+    const result = queue.then(() => confirmOne(preview)).finally(() => { busy--; });
     queue = result.catch(() => undefined);
     return result;
   };

@@ -35,23 +35,22 @@ transport is unresolved (#221).
   50 each), `environment {labview, os, commit}` and at most 5 `excerpts`
   (`dett` or `ni-io-trace`, at most 40 lines and 4,000 characters each,
   fenced longer than any backtick run inside). Unknown keys at any level are
-  refused (`EVIDENCE_LIMITS`). The rendered body is redacted as a whole.
-- Redaction runs before the preview, so the preview shows what is sent:
-  `file://` URIs, drive-letter (either slash), UNC (`\\host\` or
-  `//host/`), `~`, POSIX absolute and drive-relative `\` paths, single-segment ones such as
-  `/secret.txt` included (also inside Markdown code or after `:`), become
-  `<local path>`; drive-relative `C:dir\x`, `~user/` and a first segment
-  starting with a bracket or parenthesis are paths too. A path right after a
-  double quote or backtick runs to the matching
-  closing character or line end. Any other path runs to the next `"`,
-  backtick, `<`, `>`, `|` or line end, minus trailing punctuation: a file
-  name may hold spaces, dots, apostrophes and extension-like text, so a single
-  quote neither opens nor closes a path
-  (`acme.com Merger Draft`), so its end cannot be guessed and the rest of the
-  line is redacted with it. OS
-  user names and the GitHub login become `<user>` at any
-  non-alphanumeric boundary. Over-redaction is accepted; a leak is not.
-- The body ends with `LBA machine SBOM: sha256:<digest>` and
+  refused (`EVIDENCE_LIMITS`). Each field is redacted on its own; every field
+  but the fenced excerpts is then backslash-escaped (Markdown, HTML, `@` and
+  `#`), so it renders as plain text and embeds no image, link, tag, mention
+  or issue reference. A body, footer included, over GitHub's 65,536
+  characters is refused before any request.
+- Redaction runs before the preview, so the preview shows what is sent. In
+  each line, everything from the first path start to the line end (minus
+  trailing punctuation) becomes `<local path>`. A path starts at a `file://`
+  URI, a drive letter followed by anything but a space or colon (`C:\x`,
+  `C:/x`, drive-relative `C:dir`), a UNC share (`\\host` or `//host`, never
+  `scheme://host`), `~` or `~user` then a separator, or a `/` or `\` not
+  inside a word, number or URL. A file name may hold spaces, dots,
+  apostrophes, quotes, backticks, `|` and extension-like text
+  (`acme.com Merger Draft`), so where it ends cannot be known and the rest of
+  the line goes with it. OS user names and the GitHub login become `<user>`
+  at any non-alphanumeric boundary. Over-redaction is accepted; a leak is not.- The body ends with `LBA machine SBOM: sha256:<digest>` and
   `LBA fingerprint: <fingerprint>`. Labels come from the kind:
   `found-by-lba` always, `drs-finding` for findings, `timing-gap` or
   `trace-check` by kind, `manual-test` for reports.
@@ -75,7 +74,8 @@ transport is unresolved (#221).
   whole payload), and only then asks in a modal whose single action names the
   target or `#n`. Dismissing either step cancels. Confirmations run one at a
   time, so a later preview cannot replace the one whose prompt is open, and
-  both prompts name the fingerprint. Excerpt lines count CR, LF and CRLF.
+  both prompts name the fingerprint; a filing that has to wait says so and
+  points to the notification centre. Excerpt lines count CR, LF and CRLF.
 
 ## Consequences and verification
 

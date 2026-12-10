@@ -102,55 +102,47 @@ export type FilingResult =
 
 export class IssueFilingRefusal extends Error {}
 
-const PATH_CHARS = String.raw`[^\\/\s"'\x60<>|*?:,;()\[\]]`;
-// Any character a first segment may start with, brackets and parentheses included.
-const SEGMENT = String.raw`[^\\/\s"'\x60<>|]`;
 const LINE_BREAK = /\r\n|\r|\n/;
-const FILE_URI = /\bfile:\/{2,}/gi;
-// Where a path starts: a drive, absolute or drive-relative (C:dir\x); a UNC share
-// (\\host\ or //host/, never scheme://host); '~' or '~user'; or a '/' or '\' that is
-// not inside a word, number or URL.
-const WINDOWS_START = new RegExp(
-  String.raw`(?:(?<![A-Za-z0-9])[A-Za-z]:${PATH_CHARS}*|\\\\${PATH_CHARS}+|(?<![A-Za-z0-9:/])//${PATH_CHARS}+)[\\/]`, 'g');
-const HOME_START = /(?<![A-Za-z0-9])~[A-Za-z0-9._-]*[\\/]/g;
-const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9\\/])[\\/]${SEGMENT}+`, 'g');
-// An apostrophe is valid in a file name (O'Brien), so it never ends a path, and a
-// single quote never opens a quoted one.
-const QUOTES = `"\x60`;
-const UNQUOTED_STOP = `\r\n"\x60<>|`;
+const GITHUB_BODY_LIMIT = 65536;
+// Where a path starts: a file URI; a drive, absolute or drive-relative (C:x); a UNC
+// share (\\host or //host, never scheme://host); '~' or '~user' then a separator; or
+// a '/' or '\' that is not inside a word, number or URL.
+const PATH_START = new RegExp([
+  String.raw`\bfile:\/{2,}`,
+  String.raw`(?<![A-Za-z0-9])[A-Za-z]:(?=[^\s:])`,
+  String.raw`\\\\(?=\S)`,
+  String.raw`(?<![A-Za-z0-9:/])\/\/(?=[^\s/])`,
+  String.raw`(?<![A-Za-z0-9])~[A-Za-z0-9._-]*[\\/]`,
+  String.raw`(?<![A-Za-z0-9\\/])[\\/](?=[^\s\\/])`,
+].join('|'), 'gi');
 const TRAILING = ` \t.,;:)*]`;
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Replaces each path found by `start`. A path right after a double quote or
- * backtick runs to the matching closing character or line end. Any other path
- * runs to the next double quote, backtick, <, >, | or line end, minus trailing
- * punctuation: a file name may hold spaces, dots and apostrophes, so where it
- * ends cannot be guessed. Over-redaction is accepted; a leak is not. Linear.
+ * Replaces everything from the first path start in each line to the line end,
+ * minus trailing punctuation. File names may hold spaces, dots, apostrophes,
+ * backticks, | and extension-like text, so where a path ends cannot be known;
+ * the rest of the line goes with it. Over-redaction is accepted; a leak is not. Linear.
  */
-function replacePaths(text: string, start: RegExp): string {
-  let out = '';
-  let from = 0;
-  start.lastIndex = 0;
-  for (let match = start.exec(text); match; match = start.exec(text)) {
-    const begin = match.index;
-    const quote = begin > 0 && QUOTES.includes(text[begin - 1]) ? text[begin - 1] : undefined;
-    const stops = quote ? `\r\n${quote}` : UNQUOTED_STOP;
-    const minimum = begin + match[0].length;
-    let end = minimum;
-    while (end < text.length && !stops.includes(text[end])) end++;
-    if (!quote) while (end > minimum && TRAILING.includes(text[end - 1])) end--;
-    out += text.slice(from, begin) + '<local path>';
-    from = end;
-    start.lastIndex = from;
-  }
-  return out + text.slice(from);
+function replacePaths(text: string): string {
+  const breaks = text.match(/\r\n|\r|\n/g) ?? [];
+  return text.split(LINE_BREAK).map((line) => {
+    PATH_START.lastIndex = 0;
+    const match = PATH_START.exec(line);
+    if (!match) return line;
+    let end = line.length;
+    while (end > match.index + match[0].length && TRAILING.includes(line[end - 1])) end--;
+    return `${line.slice(0, match.index)}<local path>${line.slice(end)}`;
+  }).reduce((out, line, index) => out + (index > 0 ? breaks[index - 1] : '') + line, '');
 }
 
+/** Backslash-escapes Markdown, HTML, issue references and mentions so a field renders as plain text. */
+function escapeMarkdown(text: string): string {
+  return text.replace(/[\\`*_{}[\]()<>#!|~&@]/g, '\\$&');
+}
 /** Replaces local paths, then user names. The preview shows this exact output. */
 export function redact(text: string, context: RedactionContext): string {
-  let result = replacePaths(replacePaths(replacePaths(replacePaths(text, FILE_URI),
-    WINDOWS_START), HOME_START), POSIX_START);
+  let result = replacePaths(text);
   const names = [...new Set(context.userNames.map((name) => name.trim()).filter((name) => name.length > 0))]
     .sort((a, b) => b.length - a.length);
   for (const name of names) {
@@ -233,29 +225,34 @@ function snapshotEvidence(value: unknown): FilingEvidence {
   };
 }
 
-/** Renders decision 7's fields as Markdown; nothing else reaches the body. */
-function renderEvidence(kind: FilingKind, runId: string, evidence: FilingEvidence): string {
+/**
+ * Renders decision 7's fields as Markdown; nothing else reaches the body. Each
+ * field is redacted on its own; every field but the fenced excerpts is then
+ * escaped, so it shows as plain text and can embed no image, link or HTML.
+ */
+function renderEvidence(kind: FilingKind, runId: string, evidence: FilingEvidence, redactText: (text: string) => string): string {
+  const field = (text: string) => escapeMarkdown(redactText(text));
   const lines = [
     `**Kind:** ${kind}`,
-    `**Verdict:** ${evidence.verdict}`,
-    `**Description:** ${evidence.description}`,
-    `**Run:** ${runId}`,
+    `**Verdict:** ${field(evidence.verdict)}`,
+    `**Description:** ${field(evidence.description)}`,
+    `**Run:** ${field(runId)}`,
   ];
-  if (evidence.stepIds?.length) lines.push(`**Steps:** ${evidence.stepIds.join(', ')}`);
-  if (evidence.niTestIds?.length) lines.push(`**NI tests:** ${evidence.niTestIds.join(', ')}`);
+  if (evidence.stepIds?.length) lines.push(`**Steps:** ${evidence.stepIds.map(field).join(', ')}`);
+  if (evidence.niTestIds?.length) lines.push(`**NI tests:** ${evidence.niTestIds.map(field).join(', ')}`);
   const env = evidence.environment;
-  const envParts = [env?.labview && `LabVIEW ${env.labview}`, env?.os && `OS ${env.os}`, env?.commit && `commit ${env.commit}`].filter(Boolean);
+  const envParts = [env?.labview && `LabVIEW ${field(env.labview)}`, env?.os && `OS ${field(env.os)}`, env?.commit && `commit ${field(env.commit)}`].filter(Boolean);
   if (envParts.length) lines.push(`**Environment:** ${envParts.join('; ')}`);
   for (const [heading, entries] of [['Times', evidence.times], ['Durations', evidence.durations]] as const) {
-    if (entries?.length) lines.push('', `**${heading}:**`, ...entries.map((entry) => `- ${entry.label}: ${entry.value}`));
+    if (entries?.length) lines.push('', `**${heading}:**`, ...entries.map((entry) => `- ${field(entry.label)}: ${field(entry.value)}`));
   }
   for (const excerpt of evidence.excerpts ?? []) {
-    const fence = '`'.repeat(Math.max(3, ...[...excerpt.text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-    lines.push('', `**${excerpt.source === 'dett' ? 'DETT' : 'NI I/O Trace'} excerpt:**`, '', `${fence}text`, excerpt.text, fence);
+    const text = redactText(excerpt.text);
+    const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+    lines.push('', `**${excerpt.source === 'dett' ? 'DETT' : 'NI I/O Trace'} excerpt:**`, '', `${fence}text`, text, fence);
   }
   return lines.join('\n');
 }
-
 interface RequestSnapshot {
   readonly target: string;
   readonly kind: FilingKind;
@@ -310,13 +307,15 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
   const title = redact(snap.title, redaction).trim();
   if (!title) refuse('the title is empty.');
   const runId = redact(snap.run.id, redaction);
-  const redactedBody = redact(renderEvidence(snap.kind, runId, snap.evidence), redaction);
+  const redactedBody = renderEvidence(snap.kind, snap.run.id, snap.evidence, (text) => redact(text, redaction));
   if (redactedBody.split(LINE_BREAK).some((line) => {
     const trimmed = line.trim();
     return trimmed.startsWith(FINGERPRINT_PREFIX.trim()) || trimmed.startsWith(SBOM_PREFIX.trim());
   })) {
     refuse('the evidence already contains an LBA fingerprint or SBOM line.');
   }
+  const footerLength = 2 + SBOM_PREFIX.length + 'sha256:'.length + 64 + 1 + FINGERPRINT_PREFIX.length + 16 + 1;
+  if (redactedBody.length + footerLength > GITHUB_BODY_LIMIT) refuse(`the body would exceed GitHub's ${GITHUB_BODY_LIMIT}-character limit.`);
 
   const key = `${snap.target.toLowerCase()}#${snap.fingerprint}`;
   if (inFlight.has(key)) refuse('this finding is already being filed; finish or cancel that preview first (its Review complete prompt may be in the notification centre).');
