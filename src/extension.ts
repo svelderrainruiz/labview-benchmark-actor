@@ -3325,6 +3325,9 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
    * LBA-REQ-134: drafts the run's findings with the pinned station and files the chosen ones, each after its own
    * preview and confirmation. Sign-in is asked for only once a draft and its target are chosen.
    */
+  // One preview provider for every run of the command: its sequence keeps preview URIs unique, so VS Code never shows
+  // a cached preview from an earlier run, and its queue shows one preview at a time across concurrent runs.
+  let findingsConfirm: ReturnType<typeof createVsCodeConfirm> | undefined;
   async function fileFindings(runId?: unknown): Promise<void> {
     if (process.platform !== 'win32') {
       void vscode.window.showWarningMessage('File Findings from Run needs Windows, where the DIAdem Reviewer Station runs.');
@@ -3347,7 +3350,6 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
       const config = vscode.workspace.getConfiguration('labviewBenchmarkActor');
       const recordedRun = async () => readRecordedRunClassification(capture.dir);
       let identity: Promise<FilingIdentity> | undefined;
-      let confirm: ReturnType<typeof createVsCodeConfirm> | undefined;
       const result = await fileFindingsFromRun({
         // DRS's run_id and fingerprints use the run folder's name, run-<uuid>.
         runId: path.basename(capture.dir),
@@ -3384,12 +3386,12 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
         file: async (request) => {
           identity ??= signInForFiling(vscode.authentication, (url, init) => fetch(url, init));
           const signedIn = await identity;
-          confirm ??= createVsCodeConfirm(vscode, context);
+          findingsConfirm ??= createVsCodeConfirm(vscode, context);
           return fileWithConfirmation(request, {
             writer: new GitHubIssueWriter(signedIn.transport),
             account: signedIn.account,
             redaction: { userNames: [userInfo().username, path.basename(homedir())].filter(Boolean) },
-            confirm,
+            confirm: findingsConfirm,
             recordedRun,
             beforeWrite: () => signedIn.assertUnchanged(),
           });
