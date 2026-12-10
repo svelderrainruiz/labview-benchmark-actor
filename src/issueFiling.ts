@@ -326,7 +326,7 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
   const redaction = { userNames: [...userNames, account] };
   const title = redact(snap.title, redaction).trim();
   if (!title) refuse('the title is empty.');
-  if (title.length > GITHUB_TITLE_LIMIT) refuse(`the title is longer than GitHub's ${GITHUB_TITLE_LIMIT} characters.`);
+  if ([...title].length > GITHUB_TITLE_LIMIT) refuse(`the title is longer than GitHub's ${GITHUB_TITLE_LIMIT} characters.`);
   const runId = redact(snap.run.id, redaction);
   const redactedBody = renderEvidence(snap.kind, snap.run.id, snap.evidence, (text) => redact(text, redaction));
   if (redactedBody.split(LINE_BREAK).some((line) => {

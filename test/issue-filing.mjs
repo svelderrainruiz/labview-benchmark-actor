@@ -433,6 +433,9 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
 {
   const github = fakeGitHub();
   await refused(fileWithConfirmation(request({ title: 'x'.repeat(257) }), deps(github)), /longer than GitHub's 256 characters/);
+  await refused(fileWithConfirmation(request({ title: '\u{1F600}'.repeat(257) }), deps(github)), /longer than GitHub's 256 characters/);
+  const emojiTitle = await fileWithConfirmation(request({ title: '\u{1F600}'.repeat(129) }), deps(fakeGitHub())).then((value) => value, (error) => error);
+  assert.doesNotMatch(String(emojiTitle?.message ?? ''), /longer than GitHub/, 'the title limit counts code points, as drs-findings-draft@1 does');
   assert.deepEqual(github.calls, []);
   const ok = fakeGitHub();
   assert.equal((await fileWithConfirmation(request({ title: 'x'.repeat(256) }), deps(ok))).outcome, 'filed');
