@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import * as path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -218,6 +218,12 @@ export async function regenerateMachineSbom(options: RegenerateMachineSbomOption
   } catch (error) {
     return absent(`the machine SBOM folder could not be created (${(error as NodeJS.ErrnoException).code})`);
   }
+  let lockName: string;
+  try {
+    lockName = machineSbomLockName(file);
+  } catch (error) {
+    return absent(`the machine SBOM folder could not be resolved (${(error as NodeJS.ErrnoException).code})`);
+  }
   // Every VS Code window on this machine shares the file, so delete, generate, publish and hash run while this process
   // listens on a named pipe (Windows) or abstract socket (Linux) derived from the file. Listening is exclusive and the
   // OS releases it when the process ends, so a crash leaves no lock to recover and no process can take another's.
@@ -228,7 +234,7 @@ export async function regenerateMachineSbom(options: RegenerateMachineSbomOption
     const code = await new Promise<string | undefined>((resolve) => {
       const failed = (error: NodeJS.ErrnoException): void => resolve(error.code);
       lock.once('error', failed);
-      lock.listen(machineSbomLockName(file), () => {
+      lock.listen(lockName, () => {
         lock.off('error', failed);
         resolve(undefined);
       });
@@ -245,9 +251,14 @@ export async function regenerateMachineSbom(options: RegenerateMachineSbomOption
   }
 }
 
-/** The cross-process lock for one machine SBOM file: a Windows named pipe, or a Linux abstract socket. */
+/**
+ * The cross-process lock for one machine SBOM file: a Windows named pipe, or a Linux abstract socket. It is derived from
+ * the canonical path of the existing folder, so every spelling of it (case, 8.3 name, junction or symlink) shares one
+ * lock. Throws when the folder cannot be resolved.
+ */
 export function machineSbomLockName(file: string): string {
-  const id = createHash('sha256').update(process.platform === 'win32' ? file.toLowerCase() : file).digest('hex').slice(0, 32);
+  const canonical = path.join(realpathSync.native(path.dirname(file)), path.basename(file));
+  const id = createHash('sha256').update(process.platform === 'win32' ? canonical.toLowerCase() : canonical).digest('hex').slice(0, 32);
   return process.platform === 'win32' ? `\\\\?\\pipe\\lba-machine-sbom-${id}` : `\0lba-machine-sbom-${id}`;
 }
 

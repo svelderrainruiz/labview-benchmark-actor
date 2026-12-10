@@ -5194,7 +5194,10 @@ progressively.
     reuses the renamed bom-ref), and the VIPM tools are kept. The file is
     written to a work folder and renamed into place. The whole delete,
     generate, publish and hash sequence runs while the process listens on a
-    named pipe (an abstract socket on Linux) derived from the file. Listening
+    named pipe (an abstract socket on Linux) derived from the canonical path of
+    the SBOM folder, so every spelling of it (case, short name, junction or
+    symlink) shares one lock; a folder that cannot be resolved records absent.
+    Listening
     is exclusive and the OS releases it when the process ends, so a Start in
     another VS Code window waits (up to the VIPM timeout plus 30 s, then
     absent) and a crash leaves no lock to recover. Copies in folders of the

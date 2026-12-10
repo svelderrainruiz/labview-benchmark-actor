@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 
 // T-142 (LBA-REQ-142, #242): the machine SBOM provider and its regeneration at capture Start, host-free (fake VIPM CLI).
 const require = createRequire(import.meta.url);
@@ -384,6 +384,27 @@ try {
     holder.proc.kill('SIGKILL');
     await holder.exit;
     assert.equal((await regenerate(fakeVipm(), [ie])).status, 'present');
+    cases++;
+  }
+  {
+    // Another process that reaches the same folder through a different spelling (a junction or symlink) holds the same
+    // lock, so this Start still waits instead of rebuilding beside it.
+    const alias = join(root, 'sbom-alias');
+    symlinkSync(dirname(sbomFile), alias, 'junction');
+    const holder = child(`import { createServer } from 'node:net'; import m from ${moduleUrl};
+      createServer().listen(m.machineSbomLockName(process.argv[1]), () => console.log('held'));`, join(alias, basename(sbomFile)));
+    try {
+      assert.match(await holder.line(), /held/);
+      const vipm = fakeVipm();
+      const record = await regenerateMachineSbom({ file: sbomFile, copies: [ie], run: vipm.run, now, lockWaitMs: 300 });
+      assert.equal(record.status, 'absent');
+      assert.match(record.reason, /another capture Start is still rebuilding the machine SBOM/);
+      assert.equal(vipm.calls.length, 0);
+    } finally {
+      holder.proc.kill('SIGKILL');
+      await holder.exit;
+      unlinkSync(alias);
+    }
     cases++;
   }
   {
