@@ -388,6 +388,47 @@ read-only trace check (`drs-trace-check@1`, DRS-REQ-024), and Open Capture in DI
 aggregates and the findings with their fixes are shown. A pinned station without the check says so and opens
 as before (LBA-REQ-129, ADR-0100).
 
+### 3.11 Issue-filing boundary view — addresses LBA-REQ-130
+
+`GitHubIssueWriter` (`src/githubIssueWriter.ts`, ADR-0101) is the common issue
+and comment writer for future filing callers (#204, #205, #208). One fixed
+four-repository allowlist compares the complete case-folded owner/name.
+Every call checks its current target and resolves it with `GET /repos/...`;
+a different resolved `full_name`, even another allowed repo, or any failed
+resolution sends no write. Only then is one POST sent to the fixed issue or
+comment endpoint. GET and POST both prohibit redirects; writes are not retried.
+The injected fetch-compatible transport will carry the caller's signed-in
+identity later. No cached preview approval, UI, auth or evidence policy is
+implemented in this slice. Read-only clients remain unrestricted by this
+write policy, including reads of `ni/actor-framework`.
+
+### 3.12 Trace inbox boundary view — addresses LBA-REQ-141
+
+The #215 partial slice provides pure DRS-parity any-name family/manifest
+validation (one DETT `.txt`, one NI I/O Trace XML family) in
+`src/traceInbox.ts` and capture-clock boundary hooks in `src/captureOffsets.ts`.
+Windows interactive Start/Stop observations travel together through
+`capture-meta.json`, assembly and the capture builder; trace-check expectations
+never substitute the review host's timezone. Legacy missing metadata stays absent.
+`src/traceCollect.ts` exports the Windows collection transaction
+([ADR-0103](adr/ADR-0103-trace-collection-transaction.md)): one Windows
+PowerShell 5.1 `Add-Type` helper holds handle-relative, reparse-refusing paths
+and read-share-only sources, stages and verifies on the run volume, rechecks
+the inbox, publishes `NITraces` without replacement and writes a run-local
+receipt. `src/traceLifecycle.ts` calls it from the Windows capture lifecycle
+([ADR-0104](adr/ADR-0104-trace-collection-lifecycle.md)) when
+`%USERPROFILE%\NITraces` exists at Start: Start reserves the empty inbox
+across windows and reloads, Stop records `pending` before the stopped run is
+advertised, the post-Stop guide gives the stop order and **Traces saved**
+collects once (a refusal stays pending with **Retry collection**; **Abandon
+traces** needs a reason), and a copied run queues one check of the run copy.
+Pending runs cannot be checked or opened in DIAdem; an abandoned run opens only
+after the operator confirms incomplete evidence. Without the inbox, the
+ADR-0100 manual save is unchanged. [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) names the
+Windows safe-handle/no-replace primitives, the durable lifecycle boundary
+for #206/#207/#208, and the remaining native/release gates. LBA 3.1.0 bundles
+DRS v0.3.0 (#216); Linux routes are unchanged.
+
 ## 4. Architecture decisions (42010 §5.7)
 
 | AD | Decision | Rationale | Traces to |
@@ -538,6 +579,10 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0098](adr/ADR-0098-dett-workload-tracing.md) | Optional DETT tracing of an instrumented LabVIEW workload | WIN |
 | [ADR-0099](adr/ADR-0099-ni-io-trace-beside-dett.md) | Record an NI I/O Trace capture beside the DETT trace | WIN |
 | [ADR-0100](adr/ADR-0100-guided-trace-save-and-check.md) | Guide the manual trace save and check the traces before DIAdem | WIN |
+| [ADR-0101](adr/ADR-0101-issue-write-target-boundary.md) | One exact four-repository issue/comment write boundary | WIN |
+| [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) | Trace inbox planning and the safe collection boundary | WIN |
+| [ADR-0103](adr/ADR-0103-trace-collection-transaction.md) | Windows post-Stop trace collection transaction | WIN |
+| [ADR-0104](adr/ADR-0104-trace-collection-lifecycle.md) | Post-Stop trace collection lifecycle in the Windows manual runner | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |

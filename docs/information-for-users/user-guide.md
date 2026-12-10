@@ -129,6 +129,44 @@ binary layout behind the `.tdms` extension: the "TDMS-compatible 1.0" segments
 `TDSm`. The viewer refuses the transport files (`not a TDMS file: the TDSm tag is
 missing (at byte 0)`), so they are not reviewed in it.
 
+## 3.4 Windows trace inbox — preview, not released
+
+The #215 workflow collects the one DETT `.txt` export and the one NI I/O Trace
+XML file with all its numbered splits from the capture account's
+`%USERPROFILE%\NITraces` after Stop and an explicit **Traces saved**
+acknowledgement. Any names are accepted, as DIAdem Reviewer Station discovers
+them (for example `Main Application Instance.txt` and `Capture.xml`), but the
+inbox must hold exactly one `.txt` and one XML family, and no `.det`, `.nitrace`
+or `.csv` export. It does not start NI applications, change their split size,
+or remove old traces.
+
+On Windows, a capture uses the inbox when `%USERPROFILE%\NITraces` exists when
+you start it. Without that folder, the manual-save guide above is unchanged.
+
+1. **Start.** LBA reserves the inbox for the run. If it still holds earlier
+   traces, LBA shows *Archive the previous traces, then recheck*: move them to
+   an archive folder yourself, then select **Recheck**. When the inbox is
+   armed, start NI I/O Trace logging and DETT, saving into the inbox, then
+   select **Start capture**.
+2. **Stop.** LBA Stop ends the measurement, and the run's traces are pending.
+   Follow the guide's stop order: LBA Stop (already done), then stop NI I/O
+   Trace logging, then stop DETT and finish its File » Export, then select
+   **Traces saved**. LBA copies the traces into the run; do not move or copy
+   them yourself.
+3. **If a writer is still busy**, the run stays pending with the remedy. Fix
+   it, then select **Retry collection**. To give up, select **Abandon
+   traces** and give a reason: the run then has incomplete trace evidence.
+   The *Traces pending* status bar item reopens the guide, also after a
+   reload.
+
+While a run's traces are pending, no other capture can start, and the run
+cannot be checked or opened in DIAdem. Once copied, LBA checks the run's copy
+once. An abandoned run opens in DIAdem only after you confirm its incomplete
+evidence. LBA 3.1.0 bundles DRS v0.3.0 (#216), which accepts a text-only DETT
+export plus split XML. The native acceptance is still a prerequisite for the
+release; see the [full proposal](../proposals/3.1.0-ni-trace-inbox.md). Linux
+remains unchanged.
+
 ## 4. Run across multiple VMs (optional)
 
 1. Spawn the multi-VM topology (N Vagrant VMs), each with the extension

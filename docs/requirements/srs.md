@@ -43,6 +43,26 @@ ADR-0006).
 
 ## Requirements (governed register)
 
+### Release 3.1.0 ID reservations (not requirement definitions)
+
+Epic [#202](https://github.com/svelderrainruiz/labview-benchmark-actor/issues/202)
+reserves these IDs for their owning feature PRs. Their normative statements
+and RTM rows are not introduced by the partial collector slice. LBA-REQ-141
+therefore follows the existing reservation range without renumbering it.
+
+| Reserved ID | Owning issue | Area |
+| --- | --- | --- |
+| LBA-REQ-131 | #204 | Preview, confirmation and identity |
+| LBA-REQ-132 | #204 | Fingerprint and deduplication |
+| LBA-REQ-133 | #204 | Public evidence safeguards |
+| LBA-REQ-134 | #205 | Findings drafts |
+| LBA-REQ-135 | #206 | Pinned step catalogue |
+| LBA-REQ-136 | #206 | Guided runner |
+| LBA-REQ-137 | #207 | Manual capture and step markers |
+| LBA-REQ-138 | #208 | Procedure reports and failed-step issues |
+| LBA-REQ-139 | #209 | Actor-framework benchmarks |
+| LBA-REQ-140 | #210 | Linux CE environment |
+
 Per the `repo-standards-review` requirement directive (ISO/IEC/IEEE 29148:2018
 §5.2.5 Singular), each requirement is a single-`shall` row with a measurable Fit
 Criterion and a Verification method, validated by
@@ -165,7 +185,9 @@ progressively.
 | LBA-REQ-126 | On a supported Windows host with `labviewBenchmarkActor.ioTrace` and `labviewBenchmarkActor.dettTrace` enabled, the extension shall record NI I/O Trace over the same workload interval as DETT and save one `.nitrace` capture and its `.csv` export under the run folder's `NITraces` directory. | DRS ADR-0014 expects the I/O Trace capture beside the DETT pair in the same session. NI documents LabVIEW VIs that launch I/O Trace, log to a file, log a message, stop and close it, and documents export only in its UI; file logging keeps every call, unlike the 1,000-call capture window (ADR-0099). | The runner calls only NI's I/O Trace VIs, from a source-only helper VI that LabVIEW CLI `RunVI` runs in the LabVIEW process proven by LBA-REQ-124. Start Tracing (Capture to File, mode `create`) writes `iotrace.nitrace` and a begin marker before the workload/capture interval starts; an end marker, Stop Tracing and Close IO Trace follow its end. `iotrace.csv` is exported from the reopened `.nitrace` through File » Export (Comma Delimited). `NITraces` then holds exactly `dett.det`, `dett.txt`, `iotrace.nitrace` and `iotrace.csv`. The status is `complete` only when every helper call succeeded and both markers appear in the export. DRS accepts the run folder (DRS-REQ-009). | Test (T-126) |
 | LBA-REQ-127 | The extension shall refuse any NI I/O Trace launch without a run-scoped safe-start confirmation, and refuse recording unless no NI I/O Trace instance runs before the run, no LabVIEW process other than the launched one runs, and the documented I/O Trace capture options read back as required. | NI allows one I/O Trace instance, and Launch IO Trace has no capture-off input: saved startup preferences can record or log before a post-launch check. I/O Trace records the NI API calls of other applications and slows the whole system; a pause-and-dialog error action would block an unattended run, Large buffer mode records up to 64 KB per buffer, and a split log adds a second `.nitrace` that DRS-REQ-009 refuses (ADR-0099). | Before each launch, including export, require confirmation from the operator or separately authorized setup executor that capture on launch and Log to File were verified off for this account/installation, I/O Trace was closed and preferences have not changed; it is valid only for this run. Before Start Tracing, read back without changing all five required options and cancel Options. An unexpected active capture or startup mismatch invalidates confirmation, stops/closes only the owned instance and reports failure with possible launch-time capture, not a prevented-capture claim. Each refusal has a distinct exit code and one cause line. The runner never prepares or writes I/O Trace preferences, deletes a previous destination's files, or stops a foreign process. `capture-status.json` marks the run `ioTraceActive`, so its timings are not taken for untraced ones. | Test (T-127) |
 | LBA-REQ-128 | The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written. | A TDMS stop was only named in a warning and the Output channel, and its code reached only `tdms.json` at Stop. A live capture showed TDMS commits stalling while frames continued, with no stop event, so `capture-status.json` still read as a healthy capture to an agent polling it (#182). | `capture-status.json` gets an optional `tdms` object in the capturing beacons and the final `stopped` or `failed` beacon, with `state` (`writing`, `stalled` or `stopped`), `code` (the stop code, such as `TDMS_LOW_SPACE`, or `TDMS_START` when the sink could not start; null otherwise), `reason`, `framesWritten`, `lastFrameAt`, `stallThresholdMs` and `updatedAt`; a stop rewrites the capturing beacon at once with its code; frames that TDMS could take but does not hand over, while no TDMS frame has been committed for longer than `stallThresholdMs` (20 s, `TDMS_STALL_MS`), mark it `stalled` once, with an Output line and a rewrite, and its next commit marks it `writing` again; frames are seen as they arrive, so a PNG write that never completes does not hide a stall, and a frame the ring defers is not awaited as an offer; the first frame of each second of a stream to arrive is awaited with its arrival until it or a later frame of that second is offered or its second is taken, and a frame of a second already taken is not; the stall is measured from the oldest awaited frame's arrival or the last commit, whichever is later, and the wait ends only when none is awaited or in flight and none was skipped or deferred since the last commit; the ring's capacity bounds the frames awaited; every capturing rewrite reads TDMS as it is then, none is written once Stop starts and no stall or writing-again line is told then; the stop beacon's `framesWritten` and `lastFrameAt` (the capture time of the last frame) match `tdms.json`, recovered frames included; the schema id does not change and a capture without TDMS has no `tdms`. | Test (T-128) |
-| LBA-REQ-129 | The extension shall guide the developer, when a capture stops, to save the manual DETT and NI I/O Trace files into the run's `NITraces` folder, check them with the pinned station's read-only trace check, and gate **Open Capture in DIAdem Reviewer Station** on the check's verdict. | Both 3.0.0 release checks went wrong at the manual trace step: the traces were saved in the wrong places (#191, #193), and a missing DETT `.txt` export surfaced only when the station refused the run (#194). The station's `drs-trace-check@1` (DRS-REQ-024) judges a run's traces read-only (#196; ADR-0100). | On Windows, Stop creates the run's `NITraces` folder and shows a guide with Copy NITraces path, Reveal in File Explorer, Show steps (a before-capture NI I/O Trace Call history depth step, then the DETT and NI I/O Trace save steps) and Check traces; while it is open, each set of trace files whose names and sizes stay stable is checked once, with the host's UTC offset at the capture start; **Check Traces for Capture** checks the latest or a picked run; before DIAdem, a `fail` keeps DIAdem closed and shows each fail with its fix, any other `warn` asks with Open anyway, and a `pass` or the lone `no-traces` warn opens; a pinned station without `tools/check-traces.ps1` is named and DIAdem opens as before; Output and the status bar get the verdict, the aggregates and each finding with its fix, and no path or trace content. | Test (T-129) |
+| LBA-REQ-129 | The extension shall guide the developer, when a capture stops, to save the manual DETT and NI I/O Trace files into the run's `NITraces` folder, check them with the pinned station's read-only trace check, and gate **Open Capture in DIAdem Reviewer Station** on the check's verdict. | Both 3.0.0 release checks went wrong at the manual trace step: the traces were saved in the wrong places (#191, #193), and a missing DETT `.txt` export surfaced only when the station refused the run (#194). The station's `drs-trace-check@1` (DRS-REQ-024) judges a run's traces read-only (#196; ADR-0100). | On Windows, Stop creates the run's `NITraces` folder and shows a guide with Copy NITraces path, Reveal in File Explorer, Show steps (a before-capture NI I/O Trace Call history depth step, then the DETT and NI I/O Trace save steps) and Check traces; while it is open, each set of trace files whose names and sizes stay stable is checked once, with capture-recorded UTC offsets when present (ADR-0102), never a reviewer-timezone fallback; **Check Traces for Capture** checks the latest or a picked run; before DIAdem, a `fail` keeps DIAdem closed and shows each fail with its fix, any other `warn` asks with Open anyway, and a `pass` or the lone `no-traces` warn opens; a pinned station without `tools/check-traces.ps1` is named and DIAdem opens as before; Output and the status bar get the verdict, the aggregates and each finding with its fix, and no path or trace content. | Test (T-129) |
+| LBA-REQ-130 | The extension shall create issues and comments only on `labview-benchmark-actor-plugins/labview-icon-editor`, `labview-benchmark-actor-plugins/actor-framework`, `labview-benchmark-actor-plugins/diadem-reviewer-station` and `svelderrainruiz/labview-benchmark-actor`, and refuse every other target, including every `ni` repository, before sending any GitHub request that writes. | The plugins copies are frozen, permanent issue homes; a finding or report must never reach ni (#203, epic #202 decision 1; ADR-0101). | Exact case-insensitive owner/name matching; before each issue or comment POST resolve the current target with GET and require the same `full_name`; refuse malformed targets, foreign forks, renames, transfers and failed resolution with zero writes; disable redirects on writes too; read-only ni access remains possible. | Host-free fake-transport tests (T-130). |
+| LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; DRS v0.3.0 pinned (#216); VMware acceptance pending. |
 
 ---
 
@@ -4455,7 +4477,7 @@ progressively.
   - The VSIX holds no NI binary, help file, manual or licensed example, and no code that unlocks, checks or
     bypasses a license.
   - The first pin is DRS v0.1.0. The pin moves only after a DRS release, and the archive and `drs-pin.json` are
-    replaced together. LBA 3.0.1 pins DRS v0.2.0 (#195).
+    replaced together. LBA 3.0.1 pins DRS v0.2.0 (#195); LBA 3.1.0 pins DRS v0.3.0 (#216).
 - Verification: Planned. `npm test` with a synthetic archive and pin: a matching archive, one changed byte in
   the archive, one changed byte in an unpacked station file, and a pin that names another archive (T-121). At
   release, the packaged VSIX's file list is inspected for the archive, `drs-pin.json` and the absence of NI
@@ -4726,8 +4748,9 @@ progressively.
     gets one fresh check, shared by every request that waited, so the gate judges the files after its request.
     The Output channel and the status bar take only the result of the most recently started check.
   - A check runs the verified pinned station's `tools/check-traces.ps1 -RunFolder <run folder>`, with
-    `-ExpectUtcOffset` as one argument holding the host's UTC offset at the capture's `startMs` when
-    `capture.json` has one. Only one stdout line in the `drs-trace-check@1` shape, whose verdict matches its
+    `-ExpectUtcOffset` as one argument from a valid matching pair of capture-recorded UTC offsets when
+    present (ADR-0102). Missing historical offsets are not inferred from the review host; partial,
+    invalid or changed offsets yield a check error. Only one stdout line in the `drs-trace-check@1` shape, whose verdict matches its
     findings, with an empty stderr is accepted.
   - **Check Traces for Capture** (Windows) checks the latest or a picked run, or the run ID or `"latest"` that
     a programmatic call passes. When `labviewBenchmarkActor.captureStorageRoot` is not an absolute folder path,
@@ -4763,11 +4786,205 @@ progressively.
   `tools/check-traces.ps1`) and `node test/extension-activation.mjs` (the guide's actions and automatic check,
   the gate for `fail`, `warn`, `pass`, no traces, a station that cannot check and a check that cannot run, and
   Check Traces for Capture), with a fake station check that follows `drs-trace-check@1` (T-129).
-  `node test/drs-trace-check-real.mjs` (#195) runs the real `tools/check-traces.ps1` from the pinned DRS v0.2.0
-  archive through `checkDrsTraces` on synthetic `run-<uuid>` folders: no traces is a `warn` with only
+  `node test/drs-trace-check-real.mjs` (#195) runs the real `tools/check-traces.ps1` from the pinned DRS v0.3.0
+  (#216) archive through `checkDrsTraces` on synthetic `run-<uuid>` folders: no traces is a `warn` with only
   `no-traces`, two `.det` files a `fail` with the `nitraces` `two-traces` finding, `-ExpectUtcOffset:-05:00` is
-  accepted, a folder not named `run-<uuid>` is refused with a cause naming no path, and no run folder changes.
+  accepted, a folder not named `run-<uuid>` is refused with a cause naming no path, a run with capture UTC
+  offsets, a text-only DETT export and a decimal-comma NI I/O Trace XML split set is a `pass` dated by the capture
+  offset, and no run folder changes.
   The repeated stage 6 capture on 3.0.1 is the demonstration on the laptop, recorded as a verdict only.
+
+### LBA-REQ-130: Issues are filed only on the four allowlisted repositories
+
+- Status: Proposed
+- Area: Issue filing
+- Statement: The extension shall create issues and comments only on
+  `labview-benchmark-actor-plugins/labview-icon-editor`,
+  `labview-benchmark-actor-plugins/actor-framework`,
+  `labview-benchmark-actor-plugins/diadem-reviewer-station` and
+  `svelderrainruiz/labview-benchmark-actor`, and refuse every other
+  target, including every `ni` repository, before sending any GitHub request
+  that writes.
+- Rationale: The copies are frozen, permanent homes for these issues; a report
+  or finding must never reach ni (#203, epic #202 operator decision 1).
+- Acceptance Criteria:
+  - One code constant holds the four exact case-insensitive owner/name pairs.
+    No prefix/substring match, trimming, URL decoding, configurable allowlist
+    or bypass; malformed targets, look-alikes and foreign forks are refused.
+  - Immediately before every issue or comment write, resolve the requested
+    target using `GET /repos/{owner}/{repo}`. Require HTTP 200 and a string
+    `full_name` that equals the requested pair without regard to case.
+    Renames, transfers, different allowed names, invalid responses and failed
+    resolution produce a one-line refusal and zero write requests.
+  - Each write method takes the current confirmed target, checks it anew and
+    resolves it anew; an earlier success cannot authorize an edited preview
+    target or a target whose remote name changed. Redirects are disabled on
+    GET and POST; no write retry follows a redirect or uncertain outcome.
+  - Each allowed repository actually receives the intended fake issue/comment
+    POST after a successful GET in host-free tests; refusals send zero writes.
+    Reads of `ni/actor-framework` remain possible with no POST/PATCH/PUT to ni.
+- Verification: `test/github-issue-writer.mjs` (T-130), through an injected
+  recording transport; no network or customer payloads.
+- Change Guidance: Keep this slice to the reusable boundary (ADR-0101). Preview/confirmation, account
+  identity, evidence handling, dedup and filing commands are later issues;
+  this requirement does not claim their UI or live acceptance.
+
+### LBA-REQ-141: Post-Stop NI trace inbox attachment
+
+- Status: Planned
+- Area: Windows capture evidence
+- Statement: The extension shall attach the capture account's single DETT
+  text export (one `.txt` of any name) and single contiguous NI I/O Trace XML
+  family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name),
+  discovered as DRS discovers them, to its reserved stopped run without
+  changing source names or bytes, using verified no-overwrite publication.
+- Rationale: #215 / epic #202 require post-Stop evidence without extending
+  measurement time, mixing runs or silently losing the last split (ADR-0102).
+- Acceptance Criteria:
+  - Before writers, reserve `%USERPROFILE%\NITraces` for the exact run and
+    destination across windows/reloads; reject prior traces, never delete/move
+    them. Lost ownership cannot authorize retry against a later run's inbox.
+  - End measurement immediately on Stop, then explicitly acknowledge finished
+    writers. Track retryable pending/copied/abandoned attachment independently
+    of stopped/failed workload state; block review/report completeness while
+    pending or abandoned.
+  - Discover names as DRS does (operator decision on #215, 2026-12-08): exactly
+    one top-level `.txt` (DETT, any name) and exactly one XML family of any
+    base name, `<base>.xml` plus every contiguous `<base>.NNNNNN.xml` part from
+    `000001`. Match extensions and bases case-insensitively, retaining original
+    names and short final parts. Refuse missing/empty/duplicate/gapped sets,
+    parts without their base, a second `.txt` or XML family, a part of another
+    base, a `000000` part and any leftover `.det`, `.nitrace` or `.csv` export;
+    ignore other files. No NI split-size configuration, multi-candidate
+    selection or payload parsing.
+  - Use safe regular handles with no alias/reparse traversal, destination-volume
+    staging, stable source set/length/SHA-256 verification and late-rollover
+    detection. Publish the entire directory atomically without overwriting;
+    identical verified retries are no-ops and any difference conflicts.
+  - Persist a run-local receipt outside NITraces; recover interruptions by
+    verification, delete only what the current attempt created (never an
+    earlier attempt's staging or temporary receipt, which is kept and
+    reported), admit one collection attempt per run folder at a time within
+    one Windows session, the same session ID (console or RDP session): an
+    overlapping attempt is a retryable `busy` that lists, creates and changes
+    nothing, and after `io-error` with unconfirmed cleanup the caller does not
+    retry until the helper's exit is confirmed; and enqueue one deduplicated
+    normal check of the published run copy. A copied set is not a trace pass.
+  - Record integer minutes east of UTC at Start and Stop as
+    `meta.utcOffsetMinutes` / `meta.stopUtcOffsetMinutes`, both or neither,
+    through capture-meta and the builder. Keep changed offsets as evidence;
+    never infer missing ones from a review host or file timestamps.
+  - Preserve legacy manual saves/Linux behavior. Enable the runner only with
+    a compatible released DRS pin, and obtain native two-run VMware acceptance.
+- Verification: Partial T-141: planner/manifest validation with DRS-parity
+  any-name discovery and Windows
+  interactive lifecycle offsets and station-root inbox/capture boundary controls
+  are implemented. Sibling inboxes do not mark the entire profile as a run;
+  actual capture origins and paths into/through NITraces remain excluded,
+  including canonical targets and junction routes (ADR-0102).
+  The Windows collection transaction (`src/traceCollect.ts`, ADR-0103) is
+  implemented as an exported API: a Windows PowerShell 5.1 `Add-Type` helper
+  with held handle-relative reparse-refusing paths, read-share-only sources
+  snapshotted as each is opened (`busy`), staging/verification on the run volume (the published folder is
+  listed again after hashing and once more immediately before the receipt
+  rename; a file present at either listing is `conflict` and left in place;
+  published members stay open read-shared only until the
+  receipt is committed, so a writer, rename or delete of a member in that
+  window is refused and the receipt's digests are the committed bytes, while
+  membership is guaranteed only as of that last listing: an entry created
+  after it is not prevented and, if it persists, makes a retry or recovery
+  `conflict`, though a retry does not prove that a transient entry never
+  existed; a member
+  already open in another program is `conflict` with no receipt, on first
+  publication and on a retry or recovery alike), withdrawal and staging
+  cleanup that delete only objects this attempt's helper created (each
+  re-checked by name and recorded file identity on its deletion handle),
+  leaving a folder that holds anything else, or whose ownership check fails,
+  in place as `conflict`; an earlier attempt's staging folder or temporary
+  receipt is never opened, emptied or deleted but reported by name as
+  `leftovers` once Node has received a valid `opened` (every match, never
+  truncated, `[]` when there are none; omitted on a result that ended before
+  it, which is not proof that the run folder holds none; each attempt uses a
+  fresh generation, and an attempt that could add a fifth is refused as
+  `conflict`), run admission of one attempt per run folder (a named
+  `Local\` mutex keyed by the run folder's volume serial and file ID read from
+  its held handle, so other spellings of the folder share it; taken before
+  anything is listed and held until the terminal reply; an overlapping attempt
+  is `busy` with nothing listed, created or changed, an abandoned one is taken
+  over, so the leftover limit holds for the run; the scope is one Windows
+  session, the same session ID (console or RDP session; `Local\` separates
+  session IDs, not logons, per
+  [Kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)):
+  attempts in other sessions are out of scope, while other credentials or
+  logons in the same session reach the same mutex subject to its security
+  descriptor, serialized as `busy` or, if denied, `io-error`), inbox
+  recheck (`changed`) comparing only the planner's
+  candidate entries, so unrelated files stay ignored while late parts,
+  competing exports and late names the planner refuses as not exact Windows
+  basenames (such as a trailing dot) are refused, no-replace publication, a run-local receipt
+  that counts as evidence only when it is valid UTF-8 with canonical real UTC
+  timestamps (`publishedUtc` read when publication is requested), recovery by
+  verification, a matching-receipt no-op confirmed only after a final
+  stability check, a private frozen staged manifest that callbacks cannot
+  change, callbacks bounded by the deadline and the helper's exit, nothing
+  sent to and no reply awaited from a helper known to have exited (a
+  nonterminal reply read after its exit is not answered; its remaining output
+  is only drained), a
+  `verified` reply that must equal the staged manifest exactly (else
+  `io-error`, unless withdrawing the folder reports `conflict`, which takes
+  precedence), success only when the helper's output ends cleanly after its
+  terminal message, and `io-error` with unconfirmed cleanup instead of a
+  retryable refusal when the helper has not exited (the caller must not retry
+  until its exit is confirmed; also after a callback exception, kept as
+  `cause`), while a helper that could not be started at
+  all is `io-error` with `not-started` cleanup and no wait for an exit,
+  tested host-free and with the real helper on synthetic Windows trees.
+  The Windows capture lifecycle (`src/traceLifecycle.ts`, ADR-0104) calls it
+  when `%USERPROFILE%\NITraces` exists at Start: a durable reservation in global
+  storage, claimed before the NI writers and refused while any earlier trace
+  set remains (*Archive the previous traces, then recheck*; nothing deleted or
+  moved) or while the collector could not collect from the capture folder or
+  inbox: a junction or symbolic link (each folder `lstat`ed, no path resolved,
+  so 8.3 short names pass), then the collection helper's own `open` and `abort`
+  on both paths (a SUBST, network or other non-local drive, a volume that is
+  not NTFS or ReFS, such as exFAT or FAT, or any reparse point; a helper that
+  cannot start or answer in 30 s also refuses), bound to the run, its folder (created before it is armed) and the owning extension host's
+  identity (its PID and its Windows process creation time, never the wall
+  clock), taken over after a reload, a closed window or a crash whose PID
+  Windows reused (a process created at another time, earlier or later), while
+  a live owner, including one whose wall clock has moved, or one whose
+  creation time cannot be read, keeps it (no takeover, release or abandon; the
+  refusal says when the owner could not be verified), and never claimable by a
+  second run while unresolved; `pending` recorded at Stop before the stopped run is
+  advertised, in the reservation and a pathless run-local
+  `trace-attachment.json`; a post-Stop guide stating the stop order exactly,
+  whose **Traces saved** runs the collector once; any refusal stays `pending`
+  with its remedy and **Retry collection** (no retry or abandon while the
+  collection helper, recorded on the reservation with its PID and Windows
+  creation time as soon as it is created, may still run, and a window without
+  the reservation never collects; a run whose record is already `copied` or
+  `abandoned` is settled, never collected again);
+  **Abandon traces** with a reason records incomplete evidence (the first
+  outcome wins; a run folder that cannot take it, for example moved away, gets
+  it from LBA's state folder once it is back on this machine, and a run folder
+  that is not there never releases a run; a record or stored outcome that
+  cannot be read is never taken for no outcome: abandon and collection refuse
+  the run, which stays pending, and a collection, copied or refused, never
+  overwrites an outcome that appeared while it ran); `copied`
+  releases the inbox and queues one check of the run copy, at most once per
+  collection (a crash leaves it to Check Traces or the recheck at Open in
+  DIAdem); pending runs are not checked or opened in DIAdem, abandoned runs
+  open only after the operator confirms, and the report state is blocked
+  while pending and incomplete when abandoned. Tested host-free
+  (`test/trace-lifecycle.mjs`) and through the extension with a fake collector.
+  LBA 3.1.0 bundles the compatible released DRS v0.3.0 (#216). Native VMware
+  acceptance and the test VSIX (#225) remain; see ADR-0102/ADR-0103/ADR-0104
+  and the full proposal. This requirement is not Proven.
+- Change Guidance: Do not enable a Node path-check/copy/rename shortcut;
+  collect only through `collectTraces` (ADR-0103) after the acknowledgement,
+  through the ADR-0104 lifecycle.
+  #206/#207 own runner integration; #208 consumes the incomplete-evidence gate.
+  DRS #103 is under review and does not authorize an unreleased LBA pin.
 
 ## Traceability (requirement → architecture view / test)
 
@@ -4902,3 +5119,5 @@ progressively.
 | LBA-REQ-127 | Actor / run-result (NI I/O Trace instance, process and options) | T-127 |
 | LBA-REQ-128 | Actor / run-result (TDMS stop/stall status) | T-128 |
 | LBA-REQ-129 | DIAdem Reviewer Station entry (trace guide and check) | T-129 |
+| LBA-REQ-130 | Issue-filing boundary (exact four-repository write targets) | T-130 |
+| LBA-REQ-141 | Trace inbox boundary (partial; collection transaction and Windows lifecycle, native acceptance pending) | T-141 |

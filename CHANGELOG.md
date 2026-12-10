@@ -6,6 +6,59 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-10
+
+### Added
+
+- Post-Stop trace collection on Windows (LBA-REQ-141, ADR-0104; #224). When `%USERPROFILE%\NITraces` exists at Start,
+  LBA reserves it for the run before you start the NI writers, and refuses while earlier traces remain (*Archive the
+  previous traces, then recheck*; nothing is deleted or moved). Start also refuses a capture storage root or
+  `NITraces` that collection would refuse after the run was recorded: one reached through a junction, symbolic link,
+  SUBST drive or mapped network drive, or on a volume that is not NTFS or ReFS (exFAT or FAT, as on many new USB
+  drives). The collection helper itself checks both folders at Start, read-only, in about a second; an 8.3 short name
+  still passes. Stop leaves the run's traces pending and shows the stop
+  order: LBA Stop (already done), then stop NI I/O Trace logging, then stop DETT and finish its File » Export, then
+  select **Traces saved**, which copies the DETT export and the NI I/O Trace XML family into the run (ADR-0103). A
+  busy writer keeps the run pending with **Retry collection**; **Abandon traces** needs a reason and leaves incomplete
+  trace evidence. A copied run is checked once. Pending runs cannot be checked or opened in DIAdem, and the pending
+  state survives a reload. The owning window is identified by its PID and Windows process creation time, never the
+  wall clock: a crashed window's reservation is taken over even when Windows reused its PID, a clock change never ends
+  a live window's run, and a window that cannot be verified keeps it, with a refusal that says so. The collection helper
+  is recorded the same way as soon as it starts, so no window retries, abandons or releases the inbox while it may still
+  run (a run already copied or abandoned stays reserved until that helper has gone), and a run already copied or
+  abandoned is never collected again. An interrupted Stop never makes a run's traces
+  optional: while the reservation names the run, a missing record counts as pending and is written again, and a Stop
+  that cannot update the reservation keeps the run's traces required. Start creates the run folder before it reserves
+  the inbox, so a run folder that is not there (moved, or on an unplugged drive) never releases a run: its traces stay
+  required. An abandonment its folder cannot take is kept in LBA's state until the folder is back, and the first outcome
+  (copied, or abandoned with its reason) is kept. An outcome that cannot be read is never taken for no outcome: abandon
+  and collection refuse the run, say which file to fix, and keep its traces pending, and an outcome that appears while
+  a collection runs is never overwritten, whether the collection copied the traces or was refused. Windows that update
+  the reservation at the same time never remove each other's lock. The lock is published complete, so a window that
+  ends never leaves a partial one, and a lock that names
+  no window LBA can verify, or a chain of more than 64 recovery claims, is left in place with a refusal that says how to
+  clear it. A file system that keeps refusing the lock is reported as a storage problem in the state folder, not as
+  another window. Reopening the guide while it collects or asks for the abandon reason keeps it; while it waits on its
+  choices, or after it was dismissed, its status bar item shows them again (a lost run's Abandon traces included). A
+  pending run that cannot be read offers **Retry** and is never shown as lost, and a run already copied or abandoned is
+  offered nothing. Stop ends the measurement before it records the traces pending, so waiting for another window never
+  lengthens a capture. Without the inbox, the manual-save guide is
+  unchanged.
+
+### Changed
+
+- LBA now bundles DIAdem Reviewer Station (DRS) v0.3.0 in place of v0.2.0 (#216). `drs/drs-pin.json` names the
+  immutable release's `diadem-reviewer-station-v0.3.0.zip` by its SHA-256
+  (`7c341b42b758ec2970bb9f5c9483ca0f6704eed4b6b08ddd520520ad42e3e2e3`), which matches the release's `SHA256SUMS`.
+  With it, the trace check and *Open Capture in DIAdem Reviewer Station* accept a DETT `.txt` export without its
+  `.det` and an NI I/O Trace XML export split into numbered parts, read XML times with a decimal comma, and date local
+  trace times from the UTC offsets in the capture's `capture.json`. A station root under a profile that holds the
+  `NITraces` inbox is accepted, and any `NITraces` folder is refused. `run.tdms` records a `source_digest` of the run's
+  inputs, so a run changed after conversion must be converted again before findings are drafted; the station marker
+  step refuses a marker file another writer is locking as `busy`. The release adds the `tools\draft-findings.ps1`
+  findings drafts (`drs-findings-draft@1`), which LBA does not call yet. Host-free tests do not establish native
+  acceptance.
+
 ## [3.0.1] - 2026-12-08
 
 ### Added

@@ -234,6 +234,18 @@
       "validFrom": "3.0.1",
       "validThrough": "3.0.1",
       "purposes": ["quorum"]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZCpQx9JMV/gCE8/vlT4xgZaeZM/sBObXP4CsB/D1FkU=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.1.0",
+      "validThrough": "3.1.0",
+      "purposes": ["visual"]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFCP/+2bVRA7ikN/ygIbN1c1bbWk7/5vRBaWGRVv2P9E=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.1.0",
+      "validThrough": "3.1.0",
+      "purposes": ["quorum"]
     }
   ]
 }

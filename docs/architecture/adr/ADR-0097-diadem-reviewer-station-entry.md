@@ -53,6 +53,11 @@
    - An empty or relative setting, and a folder equal to or inside a run folder, is refused before the station
      runs, as DRS-REQ-014 refuses it.
    - LBA writes nothing into a run folder for the station.
+   - ADR-0102 distinguishes a sibling profile trace inbox from capture origin:
+     an ancestor's `NITraces` directory alone does not make the entire ancestor
+     a run. The trace subtree, paths traversing it (including junction routes),
+     its containing directory as a station root, actual capture-origin markers,
+     named trace-bearing runs and explicit capture/storage boundaries remain excluded.
 5. **Review the ecosystem's requirements.** The command runs the pinned station's
    `tools/open-requirements.ps1 -Snapshot <file> -StationRoot <root>` (DRS-REQ-022), which opens an
    `ecosystem-requirements@1` snapshot in the station's Ecosystem Review (DRS ADR-0018) (LBA-REQ-120). The
@@ -71,7 +76,8 @@
    - Before each run, the extension checks the archive and the station files it runs against the pin. A changed
      byte is refused with a one-line cause.
    - The first pin is DRS v0.1.0, released before LBA 3.0.0. To move the pin, release DRS first, then replace the
-     archive and `drs-pin.json` together. LBA 3.0.1 moves the pin to DRS v0.2.0 (#195).
+     archive and `drs-pin.json` together. LBA 3.0.1 moves the pin to DRS v0.2.0 (#195), and LBA 3.1.0 to DRS
+     v0.3.0 (#216).
    - The pin verifier uses the ZIP decoder shared with the standalone VSIX checks, after verifying SHA-256.
      DRS decoding admits only unique regular files, and the stable version must agree with the canonical
      archive name. The shared CommonJS module has a TypeScript declaration and is staged into `out`, so the

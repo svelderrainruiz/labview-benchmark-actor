@@ -21,7 +21,7 @@
   trace files found by kind, aggregates and findings `{id, level, reason,
   message, fix}`. A run without traces is a `warn` whose only finding is
   `no-traces`. DRS v0.1.0, the first pin, has no `check-traces.ps1`; DRS
-  v0.2.0 has it.
+  v0.2.0 and v0.3.0 have it.
 - ADR-0097 lets LBA read back only the exit code and one line of cause from
   the station's entry. The check's line is a structured result instead, made of
   aggregates and findings, never trace content.
@@ -65,8 +65,10 @@
    most recently started check, so an older result never replaces a newer one.
 4. **The check.** LBA runs the verified pinned install's
    `tools/check-traces.ps1` with `powershell.exe -File`, the run folder and,
-   when `capture.json` has a `startMs`, the host's UTC offset at that time as
-   one argument (`-ExpectUtcOffset:-05:00`). It accepts only one stdout line
+   the capture-recorded UTC offset pair when present as one argument
+   (`-ExpectUtcOffset:-05:00`). ADR-0102 supersedes the original review-host
+   timezone inference: older missing metadata stays missing, and partial,
+   malformed or changed pairs produce a check error. It accepts only one stdout line
    in the `drs-trace-check@1` shape with a verdict that matches its findings,
    and an empty stderr. A pinned station without the script cannot check:
    LBA says so and changes nothing else.
@@ -119,8 +121,8 @@
 - Until LBA pins DRS v0.2.0 (#195), every check says that the pinned station
   cannot check traces, and DIAdem opens as before. The #194 export hint stays
   for that case. `test/drs-trace-check-real.mjs` runs the real check from
-  the pinned v0.2.0 archive on synthetic runs; the other host-free tests use
-  a fake station check.
+  the pinned archive (DRS v0.3.0 since #216) on synthetic runs; the other
+  host-free tests use a fake station check.
 - Every run stopped on Windows has a `NITraces` folder, empty when no trace
   was saved.
 - The station remains the only judge of trace timing, so the gate and the
