@@ -823,6 +823,16 @@ try {
   assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'a forgotten review has no root, and forgetting twice is fine');
   assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), path.join(root, 'concurrent b'));
   const records = path.join(findingPaths.storageDirectory, 'drs-reviewed-station-roots');
+  const [recordName] = await readdir(records);
+  const recordKey = JSON.parse(await readFile(path.join(records, recordName), 'utf8')).runFolder;
+  for (const body of [{ runFolder: recordKey, stationRoot: '' }, { runFolder: recordKey, stationRoot: 1 },
+    { runFolder: recordKey, stationRoot: root, extra: 1 }, [recordKey, root]]) {
+    await writeFile(path.join(records, recordName), JSON.stringify(body));
+    assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), undefined, `a malformed record means not reviewed: ${JSON.stringify(body)}`);
+  }
+  await Promise.all([1, 2, 3, 4].map((n) => recordReviewedStationRoot(findingPaths.storageDirectory, capture, path.join(root, `same run ${n}`))));
+  assert.match(await reviewedStationRoot(findingPaths.storageDirectory, capture) ?? '', /same run [1-4]$/, 'overlapping reviews of one run leave one whole record');
+  assert.deepEqual((await readdir(records)).filter((name) => name.endsWith('.tmp')), [], 'no temporary record file is left behind');
   for (const name of await readdir(records)) await writeFile(path.join(records, name), 'not json');
   assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, capture), undefined, 'an unreadable record means not reviewed');
   await assert.rejects(() => draftDrsFindings(findingPaths, { ...findingRequest, expectUtcOffset: '5:00' }, noProcess), /UTC offset/);

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -427,10 +427,20 @@ async function reviewRecord(storageDirectory: string, runFolder: string): Promis
 export async function recordReviewedStationRoot(storageDirectory: string, runFolder: string, stationRoot: string): Promise<void> {
   const { key, file } = await reviewRecord(storageDirectory, runFolder);
   await mkdir(dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, `${JSON.stringify({ runFolder: key, stationRoot })}\n`, 'utf8');
-    await rename(temporary, file);
+    // Windows refuses a rename onto a file another writer is replacing at the same moment; retry briefly.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await rename(temporary, file);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt >= 10 || !(code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+      }
+    }
   } finally {
     await rm(temporary, { force: true });
   }
@@ -449,9 +459,10 @@ export async function reviewedStationRoot(storageDirectory: string, runFolder: s
   const { key, file } = await reviewRecord(storageDirectory, runFolder);
   try {
     const value: unknown = JSON.parse(await readFile(file, 'utf8'));
-    if (value === null || typeof value !== 'object') return undefined;
-    const record = value as { runFolder?: unknown; stationRoot?: unknown };
-    return record.runFolder === key && typeof record.stationRoot === 'string' ? record.stationRoot : undefined;
+    if (value === null || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).sort().join() !== 'runFolder,stationRoot') return undefined;
+    const record = value as { runFolder: unknown; stationRoot: unknown };
+    return record.runFolder === key && typeof record.stationRoot === 'string' && record.stationRoot !== '' ? record.stationRoot : undefined;
   } catch {
     return undefined;
   }
