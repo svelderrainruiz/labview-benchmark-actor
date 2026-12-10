@@ -103,7 +103,8 @@ import { fileFindingsFromRun, findingsResultLines } from './findingDrafts';
 import { GitHubIssueWriter } from './githubIssueWriter';
 import { fileWithConfirmation } from './issueFiling';
 import { createVsCodeConfirm, type FilingIdentity, signInForFiling } from './issueFilingVsCode';
-import { machineSbomPath, machineSbomProvider, readRecordedMachineSbom, regenerateMachineSbom } from './machineSbom';
+import { readDrsPinIdentity } from './drsPin';
+import { ecosystemInstallerFiles, machineSbomPath, machineSbomProvider, type MachineSubject, readRecordedMachineSbom, regenerateMachineSbom } from './machineSbom';
 
 // Re-exported: these moved into vscode-free modules shared with the local-model loop CLI (#134 slice 4).
 export { assembleCaptureFromDir, AssembleCaptureExtras, frameFilesInSequence, readResourceSamples } from './captureAssemble';
@@ -1574,7 +1575,16 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
   }
   // LBA-REQ-142: rebuild the machine SBOM before anything is launched; a failure leaves it absent and never stops Start.
   output.appendLine('Machine SBOM: rebuilding it with the VIPM CLI.');
-  const machineSbom = await regenerateMachineSbom({ file: machineSbomPath(), copies: captureCfg<unknown>('machineSbomCopies', []) });
+  const subjects = await readDrsPinIdentity(drsPaths(context).packageDirectory).then(
+    (drs): MachineSubject[] => [
+      { name: 'labview-benchmark-actor', version: extensionVersion(context) },
+      { name: 'diadem-reviewer-station', version: drs.version, sha256: drs.sha256 },
+    ],
+    () => 'the pinned DRS version could not be read from the extension package',
+  );
+  const machineSbom = await regenerateMachineSbom({
+    file: machineSbomPath(), copies: captureCfg<unknown>('machineSbomCopies', []), installer: ecosystemInstallerFiles(), subjects,
+  });
   output.appendLine(machineSbom.status === 'present'
     ? `Machine SBOM: sha256:${machineSbom.sha256} (VIPM ${machineSbom.vipmEdition}; the SBOM stays on this machine).`
     : `Machine SBOM: absent (${machineSbom.reason}); issue filing is refused until a capture Start writes it.`);

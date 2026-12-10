@@ -23,6 +23,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   Issue filing gets only the SHA-256, from the exported `machineSbomProvider`, which is bound to the run's recorded
   digest and is refused while the SBOM is absent, invalid or rebuilt by a later Start. An OS-held named pipe serializes
   rebuilds across VS Code windows.
+- Ecosystem installer inputs to the machine SBOM (#247, LBA-REQ-142). When `labviewBenchmarkActor.machineSbomCopies`
+  is empty, Start reads the plugins copies from the installer's `%ProgramData%\VITechnologies\ecosystem\filing.json`
+  (`ecosystem-filing@1`; missing or invalid leaves the SBOM absent). The installer's
+  `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json` (subjects 2-4) is merged when present; an invalid
+  one leaves the SBOM absent. The running LBA version and the pinned DRS version and package SHA-256 are added as
+  components (subject 5).
 
 ## [3.1.0] - 2026-12-10
 

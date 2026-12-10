@@ -9,7 +9,7 @@ import { basename, dirname, join, sep } from 'node:path';
 // T-142 (LBA-REQ-142, #242): the machine SBOM provider and its regeneration at capture Start, host-free (fake VIPM CLI).
 const require = createRequire(import.meta.url);
 const {
-  checkMachineSbom, machineSbomProvider, machineSbomPath, regenerateMachineSbom, MachineSbomRefusal, MACHINE_SBOM_DISPLAY_PATH,
+  checkMachineSbom, machineSbomProvider, machineSbomPath, regenerateMachineSbom, ecosystemInstallerFiles, MachineSbomRefusal, MACHINE_SBOM_DISPLAY_PATH,
   MACHINE_SBOM_MAX_BYTES, combineCycloneDx, readRecordedMachineSbom, vipmRunner,
 } = require('../out/machineSbom.js');
 const { fileWithConfirmation, IssueFilingRefusal } = require('../out/issueFiling.js');
@@ -209,7 +209,13 @@ try {
     return { calls, run };
   };
   const now = () => new Date('2026-12-10T18:00:00.000Z');
-  const regenerate = (vipm, copies = [ie, af]) => regenerateMachineSbom({ file: sbomFile, copies, run: vipm.run, now, timeoutSeconds: 60 });
+  const drsSha = 'a'.repeat(64);
+  const subjects = [{ name: 'labview-benchmark-actor', version: '3.2.0' }, { name: 'diadem-reviewer-station', version: 'v0.3.0', sha256: drsSha }];
+  const subjectComponents = [
+    { 'bom-ref': 'lba-subject:labview-benchmark-actor', type: 'application', name: 'labview-benchmark-actor', version: '3.2.0' },
+    { 'bom-ref': 'lba-subject:diadem-reviewer-station', type: 'application', name: 'diadem-reviewer-station', version: 'v0.3.0', hashes: [{ alg: 'SHA-256', content: drsSha }] },
+  ];
+  const regenerate = (vipm, copies = [ie, af], extra = {}) => regenerateMachineSbom({ file: sbomFile, copies, run: vipm.run, now, timeoutSeconds: 60, subjects, ...extra });
   const noPath = (record) => assert.ok(!JSON.stringify(record).includes(root), 'the record names no local path');
 
   {
@@ -237,10 +243,13 @@ try {
     assert.equal(combined.metadata.timestamp, '2026-12-10T18:00:00.000Z');
     assert.deepEqual(combined.metadata.tools, tools);
     const refs = combined.components.map((c) => c['bom-ref']);
-    assert.deepEqual(refs, ['pkg:vipm/labview-icon-editor', shared['bom-ref'], 'pkg:vipm/clash@1', 'pkg:vipm/actor-framework', 'copy-1:pkg:vipm/clash@1']);
+    assert.deepEqual(refs, ['pkg:vipm/labview-icon-editor', shared['bom-ref'], 'pkg:vipm/clash@1', 'pkg:vipm/actor-framework', 'copy-1:pkg:vipm/clash@1',
+      'lba-subject:labview-benchmark-actor', 'lba-subject:diadem-reviewer-station']);
+    // #247 subject 5: the running LBA and the pinned DRS (with its package digest) are components the machine depends on.
+    assert.deepEqual(combined.components.slice(-2), subjectComponents);
     assert.equal(new Set(refs).size, refs.length, 'every bom-ref is unique');
     assert.deepEqual(combined.dependencies, [
-      { ref: 'lba-machine', dependsOn: ['pkg:vipm/labview-icon-editor', 'pkg:vipm/actor-framework'] },
+      { ref: 'lba-machine', dependsOn: ['pkg:vipm/labview-icon-editor', 'pkg:vipm/actor-framework', 'lba-subject:labview-benchmark-actor', 'lba-subject:diadem-reviewer-station'] },
       { ref: 'pkg:vipm/labview-icon-editor', dependsOn: [shared['bom-ref'], 'pkg:vipm/clash@1'] },
       { ref: 'pkg:vipm/actor-framework', dependsOn: [shared['bom-ref'], 'copy-1:pkg:vipm/clash@1'] },
     ]);
@@ -249,9 +258,9 @@ try {
   }
 
   // Every failure removes the previous SBOM first, records why, and never throws: the capture still starts.
-  const absent = async (vipm, copies, reason, extra = {}) => {
+  const absent = async (vipm, copies, reason, extra = {}, options = {}) => {
     write(valid());
-    const record = await regenerate(vipm, copies);
+    const record = await regenerate(vipm, copies, options);
     noPath(record);
     assert.equal(record.status, 'absent');
     assert.equal(record.sha256, undefined);
@@ -307,7 +316,7 @@ try {
     const record = await regenerate(vipm, [ie, `${join(ie, 'x')}${sep}..`]);
     assert.equal(record.status, 'present');
     assert.equal(vipm.calls.length, 2);
-    assert.deepEqual(JSON.parse(readFileSync(sbomFile, 'utf8')).components, [{ type: 'application', name: 'labview-icon-editor', 'bom-ref': 'copy-0:labview-icon-editor' }]);
+    assert.deepEqual(JSON.parse(readFileSync(sbomFile, 'utf8')).components, [{ type: 'application', name: 'labview-icon-editor', 'bom-ref': 'copy-0:labview-icon-editor' }, ...subjectComponents]);
     cases++;
   }
   await absent(fakeVipm({ about: { code: 0, stdout: JSON.stringify({ edition: 5 }), timedOut: false } }), [ie], /did not report an edition/);
@@ -333,6 +342,115 @@ try {
     assert.match(record.reason, /the machine SBOM could not be written \([A-Z]+\)/);
     assert.deepEqual(readdirSync(dirname(sbomFile)), ['machine.cdx.json']);
     rmSync(sbomFile, { recursive: true, force: true });
+    cases++;
+  }
+
+  // #247: the ecosystem installer's files under %ProgramData%\VITechnologies\ecosystem.
+  assert.deepEqual(ecosystemInstallerFiles({ ProgramData: join(root, 'PD') }), {
+    filing: join(root, 'PD', 'VITechnologies', 'ecosystem', 'filing.json'),
+    inventory: join(root, 'PD', 'VITechnologies', 'ecosystem', 'sbom', 'inventory.cdx.json'),
+  });
+  assert.equal(ecosystemInstallerFiles({ PROGRAMDATA: join(root, 'PD') }).filing, join(root, 'PD', 'VITechnologies', 'ecosystem', 'filing.json'));
+  for (const env of [{}, { ProgramData: '' }, { ProgramData: 'relative' }]) assert.equal(ecosystemInstallerFiles(env), undefined);
+  cases++;
+  const installer = { filing: join(root, 'PD', 'filing.json'), inventory: join(root, 'PD', 'sbom', 'inventory.cdx.json') };
+  const putInstaller = (filing, inventory) => {
+    rmSync(join(root, 'PD'), { recursive: true, force: true });
+    mkdirSync(join(root, 'PD', 'sbom'), { recursive: true });
+    if (filing !== undefined) writeFileSync(installer.filing, typeof filing === 'string' ? filing : JSON.stringify(filing));
+    if (inventory !== undefined) writeFileSync(installer.inventory, typeof inventory === 'string' ? inventory : JSON.stringify(inventory));
+  };
+  const filingDoc = (pluginsCopies) => ({ schema: 'ecosystem-filing@1', pluginsCopies, labview: '2025 Q3 64-bit' });
+  {
+    // An empty setting reads the copies from filing.json; no inventory yet is accepted until the installer ships.
+    putInstaller(filingDoc([ie, af]));
+    write(valid());
+    const vipm = fakeVipm();
+    const record = await regenerate(vipm, [], { installer });
+    noPath(record);
+    assert.equal(record.status, 'present');
+    assert.deepEqual(vipm.calls.slice(1).map((c) => c.args[c.args.indexOf('--product-name') + 1]), ['labview-icon-editor', 'actor-framework']);
+    cases++;
+  }
+  {
+    // A non-empty setting wins: filing.json is not read, so even an invalid one does not matter.
+    putInstaller('not json');
+    const vipm = fakeVipm();
+    assert.equal((await regenerate(vipm, [af], { installer })).status, 'present');
+    assert.equal(vipm.calls.length, 2);
+    cases++;
+  }
+  // filing.json missing or invalid: absent with a path-free reason, and VIPM is never called.
+  const installerAbsent = async (filingContent, reason, inventory) => {
+    putInstaller(filingContent, inventory);
+    assert.equal((await absent(fakeVipm(), [], reason, {}, { installer })).length, 0);
+  };
+  await installerAbsent(undefined, /machineSbomCopies lists no plugins copies and %ProgramData%\\VITechnologies\\ecosystem\\filing\.json does not exist/);
+  assert.equal((await absent(fakeVipm(), [], /filing\.json cannot be found \(%ProgramData% is not set\)/)).length, 0);
+  await installerAbsent('{', /filing\.json is not JSON/);
+  await installerAbsent({ schema: 'ecosystem-filing@2', pluginsCopies: [ie] }, /filing\.json is not an ecosystem-filing@1 document/);
+  await installerAbsent([ie], /filing\.json is not an ecosystem-filing@1 document/);
+  await installerAbsent(filingDoc([]), /filing\.json pluginsCopies lists no plugins copies/);
+  await installerAbsent(filingDoc(['relative']), /filing\.json pluginsCopies must list absolute folders/);
+  {
+    putInstaller();
+    mkdirSync(installer.filing);
+    assert.equal((await absent(fakeVipm(), [], /filing\.json is not a regular file/, {}, { installer })).length, 0);
+    putInstaller(' '.repeat(1024 * 1024 + 1));
+    assert.equal((await absent(fakeVipm(), [], /filing\.json is larger than 1 MiB/, {}, { installer })).length, 0);
+  }
+  // An inventory that exists but is not CycloneDX 1.5 makes the SBOM absent before VIPM is called.
+  await installerAbsent(filingDoc([ie]), /inventory\.cdx\.json is not JSON/, 'nope');
+  await installerAbsent(filingDoc([ie]), /inventory\.cdx\.json is not a CycloneDX 1\.5 document \(specVersion is not 1\.5\)/, valid({ specVersion: '1.4' }));
+  await installerAbsent(filingDoc([ie]), /inventory\.cdx\.json is not a CycloneDX 1\.5 document \(it has no components array\)/, valid({ components: undefined }));
+  for (const component of ['kit', { type: 'bogus', name: 'kit' }, { type: 'application' }]) {
+    await installerAbsent(filingDoc([ie]), /inventory\.cdx\.json is not a CycloneDX 1\.5 document \(metadata\.component has no valid type or no name\)/,
+      valid({ metadata: { component } }));
+  }
+  {
+    // A valid inventory (subjects 2-4) is merged: its kit becomes a component the machine depends on, its components are
+    // listed once beside the vipc packages, and a bom-ref it uses for different content is renamed.
+    const inventory = {
+      bomFormat: 'CycloneDX', specVersion: '1.5', version: 1,
+      metadata: { component: { 'bom-ref': 'kit:ecosystem-installer', type: 'application', name: 'ecosystem-installer', version: '1.0.0' } },
+      components: [
+        { 'bom-ref': 'git:labview-icon-editor@0123abc', type: 'application', name: 'labview-icon-editor', version: '0123abc' },
+        { 'bom-ref': 'msi:labview-2025-q3-64', type: 'application', name: 'LabVIEW 2025 Q3 (64-bit)', version: '25.3' },
+        shared,
+        { 'bom-ref': 'pkg:vipm/clash@1', type: 'library', name: 'clash', version: 'inventory' },
+      ],
+      dependencies: [{ ref: 'kit:ecosystem-installer', dependsOn: ['git:labview-icon-editor@0123abc', 'msi:labview-2025-q3-64'] }],
+    };
+    putInstaller(filingDoc([ie, af]), inventory);
+    const record = await regenerate(fakeVipm(), [], { installer });
+    noPath(record);
+    assert.equal(record.status, 'present');
+    const combined = JSON.parse(readFileSync(sbomFile, 'utf8'));
+    assert.deepEqual(combined.components.map((c) => c['bom-ref']), [
+      'pkg:vipm/labview-icon-editor', shared['bom-ref'], 'pkg:vipm/clash@1', 'pkg:vipm/actor-framework', 'copy-1:pkg:vipm/clash@1',
+      'kit:ecosystem-installer', 'git:labview-icon-editor@0123abc', 'msi:labview-2025-q3-64', 'copy-2:pkg:vipm/clash@1',
+      'lba-subject:labview-benchmark-actor', 'lba-subject:diadem-reviewer-station',
+    ]);
+    assert.deepEqual(combined.dependencies[0].dependsOn, ['pkg:vipm/labview-icon-editor', 'pkg:vipm/actor-framework', 'kit:ecosystem-installer',
+      'lba-subject:labview-benchmark-actor', 'lba-subject:diadem-reviewer-station']);
+    assert.deepEqual(combined.dependencies.at(-1), { ref: 'kit:ecosystem-installer', dependsOn: ['git:labview-icon-editor@0123abc', 'msi:labview-2025-q3-64'] });
+    assert.deepEqual(checkMachineSbom(sbomFile), { ok: true, sha256: record.sha256 });
+    cases++;
+  }
+  rmSync(join(root, 'PD'), { recursive: true, force: true });
+  // Subject 5 cannot be built: absent. A reason from the extension (the DRS pin is unreadable) stops before VIPM is called.
+  assert.equal((await absent(fakeVipm(), [ie], /the pinned DRS version could not be read/, {},
+    { subjects: 'the pinned DRS version could not be read from the extension package' })).length, 0);
+  await absent(fakeVipm(), [ie], /the diadem-reviewer-station digest is not a lowercase SHA-256/, {},
+    { subjects: [{ name: 'diadem-reviewer-station', version: 'v0.3.0', sha256: 'A'.repeat(64) }] });
+  await absent(fakeVipm(), [ie], /an LBA or DRS subject has no name or version/, {}, { subjects: [{ name: 'labview-benchmark-actor', version: '' }] });
+  {
+    // A subject whose bom-ref a vipc package already uses gets a numbered bom-ref, so every bom-ref stays unique.
+    const vipm = fakeVipm({ sbom: () => ({ code: 0, text: JSON.stringify(vipmBom('labview-icon-editor', [{ 'bom-ref': 'lba-subject:x', type: 'library', name: 'x' }])) }) });
+    write(valid());
+    assert.equal((await regenerate(vipm, [ie], { subjects: [{ name: 'x', version: '1' }] })).status, 'present');
+    const refs = JSON.parse(readFileSync(sbomFile, 'utf8')).components.map((c) => c['bom-ref']);
+    assert.deepEqual(refs.slice(-2), ['lba-subject:x', 'lba-subject-2:x']);
     cases++;
   }
 
@@ -376,7 +494,7 @@ try {
       createServer().listen(m.machineSbomLockName(process.argv[1]), () => console.log('held'));`, sbomFile);
     assert.match(await holder.line(), /held/);
     const vipm = fakeVipm();
-    const record = await regenerateMachineSbom({ file: sbomFile, copies: [ie], run: vipm.run, now, lockWaitMs: 300 });
+    const record = await regenerateMachineSbom({ file: sbomFile, copies: [ie], run: vipm.run, now, lockWaitMs: 300, subjects: [] });
     assert.equal(record.status, 'absent');
     assert.match(record.reason, /another capture Start is still rebuilding the machine SBOM/);
     assert.equal(vipm.calls.length, 0);
@@ -396,7 +514,7 @@ try {
     try {
       assert.match(await holder.line(), /held/);
       const vipm = fakeVipm();
-      const record = await regenerateMachineSbom({ file: sbomFile, copies: [ie], run: vipm.run, now, lockWaitMs: 300 });
+      const record = await regenerateMachineSbom({ file: sbomFile, copies: [ie], run: vipm.run, now, lockWaitMs: 300, subjects: [] });
       assert.equal(record.status, 'absent');
       assert.match(record.reason, /another capture Start is still rebuilding the machine SBOM/);
       assert.equal(vipm.calls.length, 0);
@@ -420,7 +538,7 @@ try {
         appendFileSync(log, 'end\\n');
         return { code: 0, stdout: JSON.stringify({ edition: 'Professional' }), timedOut: false };
       };
-      console.log(JSON.stringify(await m.regenerateMachineSbom({ file, copies: [copy], run })));`;
+      console.log(JSON.stringify(await m.regenerateMachineSbom({ file, copies: [copy], run, subjects: [] })));`;
     const bom = JSON.stringify(boms['labview-icon-editor']);
     const runs = [child(script, sbomFile, ie, log, bom), child(script, sbomFile, ie, log, bom)];
     const records = (await Promise.all(runs.map((r) => r.exit))).map(({ code, stdout }) => { assert.equal(code, 0); return JSON.parse(stdout); });
@@ -443,7 +561,7 @@ try {
     // Copies in folders of the same name get distinct product names, so their products and dependencies stay apart.
     const twin = copy(join('other', 'labview-icon-editor'), join('.github', 'actions', 'apply-vipc', 'runner_dependencies.vipc'));
     const vipm = fakeVipm({ sbom: (name) => ({ code: 0, text: JSON.stringify(vipmBom(name, name === 'labview-icon-editor' ? [shared] : [])) }) });
-    const record = await regenerate(vipm, [ie, twin]);
+    const record = await regenerate(vipm, [ie, twin], { subjects: [] });
     assert.equal(record.status, 'present');
     assert.deepEqual(vipm.calls.slice(1).map((c) => c.args[c.args.indexOf('--product-name') + 1]), ['labview-icon-editor', 'labview-icon-editor-2']);
     assert.deepEqual(JSON.parse(readFileSync(sbomFile, 'utf8')).dependencies, [
