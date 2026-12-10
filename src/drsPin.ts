@@ -54,6 +54,9 @@ function isPin(pin: unknown): pin is DrsPin {
 export async function readDrsPinIdentity(packageDirectory: string): Promise<{ readonly version: string; readonly sha256: string }> {
   const pin: unknown = JSON.parse((await readPackageFile(join(packageDirectory, 'drs-pin.json'), 'DRS pin')).toString('utf8'));
   if (!isPin(pin)) throw refuse('The DRS pin is invalid.');
+  if (pin.archive !== `diadem-reviewer-station-${pin.version}.zip`) {
+    throw refuse('The DRS archive name does not match the pinned release version.');
+  }
   return { version: pin.version, sha256: pin.sha256.toLowerCase() };
 }
 

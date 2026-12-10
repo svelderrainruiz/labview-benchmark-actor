@@ -110,6 +110,7 @@ try {
   }
   await writePin({ ...pin, version: 'v0.2.0' });
   await assert.rejects(verify, /archive name does not match the pinned release version/);
+  await assert.rejects(() => readDrsPinIdentity(dir), /archive name does not match the pinned release version/);
   await writePin();
 
   const changedArchive = Buffer.from(archive);

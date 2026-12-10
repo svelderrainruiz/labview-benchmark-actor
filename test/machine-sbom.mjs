@@ -403,6 +403,10 @@ try {
   await installerAbsent(filingDoc([ie]), /inventory\.cdx\.json is not JSON/, 'nope');
   await installerAbsent(filingDoc([ie]), /inventory\.cdx\.json is not a CycloneDX 1\.5 document \(specVersion is not 1\.5\)/, valid({ specVersion: '1.4' }));
   await installerAbsent(filingDoc([ie]), /inventory\.cdx\.json is not a CycloneDX 1\.5 document \(it has no components array\)/, valid({ components: undefined }));
+  for (const component of ['kit', { type: 'bogus', name: 'kit' }, { type: 'application' }]) {
+    await installerAbsent(filingDoc([ie]), /inventory\.cdx\.json is not a CycloneDX 1\.5 document \(metadata\.component has no valid type or no name\)/,
+      valid({ metadata: { component } }));
+  }
   {
     // A valid inventory (subjects 2-4) is merged: its kit becomes a component the machine depends on, its components are
     // listed once beside the vipc packages, and a bom-ref it uses for different content is renamed.

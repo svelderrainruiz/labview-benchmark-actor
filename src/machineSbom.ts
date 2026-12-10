@@ -59,6 +59,8 @@ const COMPONENT_TYPES: ReadonlySet<string> = new Set([
   'file', 'machine-learning-model', 'data',
 ]);
 
+const validComponent = (c: unknown): boolean => isObject(c) && typeof c.type === 'string' && COMPONENT_TYPES.has(c.type) && typeof c.name === 'string' && c.name !== '';
+
 /** The minimal CycloneDX 1.5 structure LBA accepts, or the one-line reason it does not. */
 export function cycloneDxProblem(document: unknown, requireComponents = true): string | undefined {
   if (!isObject(document)) return 'it is not a JSON object';
@@ -70,7 +72,7 @@ export function cycloneDxProblem(document: unknown, requireComponents = true): s
   }
   if (document.components === undefined && !requireComponents) return undefined;
   if (!Array.isArray(document.components)) return 'it has no components array';
-  const bad = document.components.findIndex((c) => !isObject(c) || typeof c.type !== 'string' || !COMPONENT_TYPES.has(c.type) || typeof c.name !== 'string' || c.name === '');
+  const bad = document.components.findIndex((c) => !validComponent(c));
   if (bad >= 0) return `component ${bad} has no valid type or no name`;
   return undefined;
 }
@@ -346,6 +348,10 @@ function readInventory(installer: RegenerateMachineSbomOptions['installer']): Re
     const bom = parseJson(bytes, ECOSYSTEM_INVENTORY_DISPLAY_PATH);
     const problem = cycloneDxProblem(bom);
     if (problem) return `${ECOSYSTEM_INVENTORY_DISPLAY_PATH} is not a CycloneDX ${MACHINE_SBOM_SPEC_VERSION} document (${problem})`;
+    const product = (bom as { metadata: Record<string, unknown> }).metadata.component;
+    if (product !== undefined && !validComponent(product)) {
+      return `${ECOSYSTEM_INVENTORY_DISPLAY_PATH} is not a CycloneDX ${MACHINE_SBOM_SPEC_VERSION} document (metadata.component has no valid type or no name)`;
+    }
     return bom as Record<string, unknown>;
   } catch (error) {
     return (error as Error).message;
