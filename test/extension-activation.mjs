@@ -633,13 +633,13 @@ try {
         assert(drsFindingsDrafts.length === draftsBeforeReview && /has not been reviewed/.test(warnMessages.at(-1)),
           'a run never reviewed in the station is refused before drafting');
         // #205: the root the station confirmed for this run's review is the one the draft uses, not today's setting.
-        const review = drsLaunches.findLast((launch) => launch.request.runFolder === runDirs[1]);
+        // Opened, recorded and read under the same platform, as in a real host (the record key folds case on Windows).
+        await capture('latest');
+        const review = drsLaunches.at(-1);
+        assert(review.request.runFolder === runDirs[1], 'the run is opened for review');
         const reviewRoot = join(drsTestRoot, 'reviewed-station');
         mkdirSync(reviewRoot, { recursive: true });
-        // The station reports the root under the real platform, as the review was opened under it.
-        restoreFindings();
         await review.request.reviewed(reviewRoot);
-        setPlatform('win32');
         await fileFindings('latest');
         const asked = drsFindingsDrafts.at(-1)?.request;
         assert(asked?.runFolder === runDirs[1] && asked.stationRoot === reviewRoot && asked.stationRoot !== configStore.drsStationRoot
