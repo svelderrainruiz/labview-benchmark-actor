@@ -28,7 +28,17 @@ export type GitHubIssueTransport = (url: string, request: {
 export interface GitHubIssueInput {
   readonly title: string;
   readonly body: string;
+  readonly labels?: readonly string[];
 }
+
+export interface OpenGitHubIssue {
+  readonly number: number;
+  readonly htmlUrl: string;
+}
+
+// LBA-REQ-132: a bounded, exact scan; more open issues than this fails closed.
+const OPEN_ISSUE_PAGE_SIZE = 100;
+const OPEN_ISSUE_MAX_PAGES = 10;
 
 export interface GitHubCommentInput {
   readonly body: string;
@@ -72,7 +82,12 @@ export class GitHubIssueWriter {
     if (!issue || typeof issue.title !== 'string' || !issue.title.trim() || typeof issue.body !== 'string') {
       throw new GitHubIssueWriteError('Issue filing refused: an issue needs a title and a text body.', 'request');
     }
-    const result = await this.write(target, '/issues', JSON.stringify({ title: issue.title, body: issue.body }));
+    const labels = issue.labels ?? [];
+    if (!Array.isArray(labels) || !labels.every((label) => typeof label === 'string' && /^[a-z0-9-]+$/.test(label))) {
+      throw new GitHubIssueWriteError('Issue filing refused: labels must be plain lowercase label names.', 'request');
+    }
+    const payload = labels.length ? { title: issue.title, body: issue.body, labels: [...labels] } : { title: issue.title, body: issue.body };
+    const result = await this.write(target, '/issues', JSON.stringify(payload));
     if (!isPositiveInteger(result.number)) throw this.invalidWriteResponse();
     return { number: result.number, htmlUrl: result.html_url };
   }
@@ -84,6 +99,42 @@ export class GitHubIssueWriter {
     const result = await this.write(target, `/issues/${issueNumber}/comments`, JSON.stringify({ body: comment.body }));
     if (!isPositiveInteger(result.id)) throw this.invalidWriteResponse();
     return { id: result.id, htmlUrl: result.html_url };
+  }
+
+  /**
+   * Lists every open issue of an allowlisted target and returns those whose
+   * body has `line` as one whole line. Any failure, a pull request in place of
+   * an issue, or more open issues than the bounded scan throws: no filing.
+   */
+  async findOpenIssuesWithLine(target: string, line: string): Promise<OpenGitHubIssue[]> {
+    if (typeof line !== 'string' || !line.trim() || /[\r\n]/.test(line)) {
+      throw new GitHubIssueWriteError('Issue filing refused: the duplicate check needs one non-empty line.', 'request');
+    }
+    const checked = checkedTarget(target);
+    const failed = () => new GitHubIssueWriteError('Duplicate check failed; nothing was filed.', 'resolution');
+    const matches: OpenGitHubIssue[] = [];
+    for (let page = 1; page <= OPEN_ISSUE_MAX_PAGES; page++) {
+      let items: unknown;
+      try {
+        items = await this.request(
+          `https://api.github.com/repos/${checked}/issues?state=open&per_page=${OPEN_ISSUE_PAGE_SIZE}&page=${page}`, 'GET');
+      } catch {
+        throw failed();
+      }
+      if (!Array.isArray(items)) throw failed();
+      for (const item of items) {
+        if (!isObject(item) || !isPositiveInteger(item.number) || typeof item.html_url !== 'string' || item.state !== 'open') throw failed();
+        if (item.pull_request !== undefined) continue;
+        const body = item.body === null ? '' : item.body;
+        if (typeof body !== 'string') throw failed();
+        if (body.split(/\r?\n/).some((candidate) => candidate.trim() === line.trim())) {
+          matches.push({ number: item.number, htmlUrl: item.html_url });
+        }
+      }
+      if (items.length < OPEN_ISSUE_PAGE_SIZE) return matches.sort((a, b) => a.number - b.number);
+    }
+    throw new GitHubIssueWriteError(
+      `Duplicate check refused: the target has more than ${OPEN_ISSUE_PAGE_SIZE * OPEN_ISSUE_MAX_PAGES} open issues; nothing was filed.`, 'resolution');
   }
 
   private invalidWriteResponse(): GitHubIssueWriteError {

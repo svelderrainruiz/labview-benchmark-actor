@@ -1,0 +1,139 @@
+name: "DRS finding"
+description: "Report a finding from a DIAdem Reviewer Station review of an LBA run: a station marker, a timing gap or a trace check."
+title: "[DRS finding] "
+labels: ["drs-finding"]
+
+#────────────────────────────────────────────────────────────────────
+#  Every label below snake-cases (issue-ops/parser key) to its field
+#  id, which is also the drs-findings-draft@1 name. Keep the LBA
+#  fingerprint field LAST: LBA's footer line is then its value.
+#────────────────────────────────────────────────────────────────────
+body:
+  - type: markdown
+    attributes:
+      value: |
+        LBA files these through **File findings from run…**, after a preview and an explicit confirm. When you file one by hand, keep to the same evidence limits:
+        - redact local paths and user names;
+        - screenshots show only LabVIEW and Icon Editor or Actor Framework windows, never the full desktop;
+        - evidence beyond metadata is allowed only for Icon Editor and Actor Framework test and benchmark runs.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: "Kind"
+      description: "marker: a station marker; timing-gap: an interval above twice the median; trace-check: a trace-check FAIL or WARN."
+      options:
+        - "marker"
+        - "timing-gap"
+        - "trace-check"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: "Verdict"
+      description: "Trace-check findings only."
+      options:
+        - "fail"
+        - "warn"
+    validations:
+      required: false
+
+  - type: input
+    id: description
+    attributes:
+      label: "Description"
+      description: "One line."
+    validations:
+      required: true
+
+  - type: input
+    id: run_id
+    attributes:
+      label: "Run ID"
+    validations:
+      required: true
+
+  - type: input
+    id: relative_time_s
+    attributes:
+      label: "Relative time (s)"
+      description: "Seconds from the start of the run."
+      placeholder: "e.g. 125.4"
+    validations:
+      required: false
+
+  - type: input
+    id: absolute_time
+    attributes:
+      label: "Absolute time"
+      description: "ISO 8601 with its UTC offset."
+      placeholder: "e.g. 2026-12-07T21:30:00+01:00"
+    validations:
+      required: false
+
+  - type: input
+    id: duration_s
+    attributes:
+      label: "Duration (s)"
+      placeholder: "e.g. 3.2"
+    validations:
+      required: false
+
+  - type: input
+    id: step_id
+    attributes:
+      label: "Step ID"
+      description: "The manual-test step the finding concerns, if any: <repo>/<procedure id>/<section>/<step>."
+    validations:
+      required: false
+
+  - type: input
+    id: ni_test_id
+    attributes:
+      label: "NI test ID"
+      placeholder: "e.g. 1692477"
+    validations:
+      required: false
+
+  - type: input
+    id: labview
+    attributes:
+      label: "LabVIEW"
+      description: "LabVIEW version and bitness."
+      placeholder: "e.g. LabVIEW 2026 64-bit"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: "OS"
+      placeholder: "e.g. Windows"
+    validations:
+      required: true
+
+  - type: input
+    id: commit
+    attributes:
+      label: "Commit"
+      description: "Commit of the code under test."
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "Evidence"
+      description: "Redacted DETT or NI I/O Trace excerpts, and screenshots within the limits above. Never type three # characters in a row here."
+    validations:
+      required: false
+
+  - type: input
+    id: lba_fingerprint
+    attributes:
+      label: "LBA fingerprint"
+      description: "Filled by LBA as the line \"LBA fingerprint: <16 hex>\". Leave it empty when filing by hand."
+    validations:
+      required: false

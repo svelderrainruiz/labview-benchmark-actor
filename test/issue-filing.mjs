@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { GitHubIssueWriter, GitHubIssueWriteError } = require('../out/githubIssueWriter.js');
+const { fileWithConfirmation, redact, renderPreview, IssueFilingRefusal } = require('../out/issueFiling.js');
+const { signInForFiling, FILING_SCOPES } = require('../out/issueFilingVsCode.js');
+
+const AF = 'labview-benchmark-actor-plugins/actor-framework';
+const IE = 'labview-benchmark-actor-plugins/labview-icon-editor';
+const FP = '0123456789abcdef';
+const SBOM = 'a'.repeat(64);
+const response = (status, data) => ({ status, json: async () => data });
+let cases = 0;
+
+/** Fake GitHub: resolves targets, lists open issues, records writes. */
+function fakeGitHub({ open = [], listFails = false, pages } = {}) {
+  const calls = [];
+  const transport = async (url, request) => {
+    calls.push({ url, ...request });
+    const { pathname, searchParams } = new URL(url);
+    if (request.method === 'GET' && pathname.endsWith('/issues')) {
+      if (listFails) return response(500, {});
+      if (pages) return response(200, pages(Number(searchParams.get('page'))));
+      return response(200, Number(searchParams.get('page')) === 1 ? open : []);
+    }
+    if (request.method === 'GET') return response(200, { full_name: pathname.replace('/repos/', '') });
+    return response(201, pathname.endsWith('/comments')
+      ? { id: 5, html_url: 'https://github.com/x/y/issues/9#issuecomment-5' }
+      : { number: 42, html_url: 'https://github.com/x/y/issues/42' });
+  };
+  return { calls, writer: new GitHubIssueWriter(transport), writes: () => calls.filter((c) => c.method === 'POST') };
+}
+const request = (overrides = {}) => ({
+  target: AF, kind: 'timing-gap', title: 'Gap of 1.2 s after step 3', body: 'Synthetic finding.', fingerprint: FP,
+  run: { id: 'run-1', subject: 'actor-framework', purpose: 'test' }, ...overrides,
+});
+const deps = (github, overrides = {}) => ({
+  writer: github.writer, account: 'octo-dev', redaction: { userNames: ['SergioVelderrain'] },
+  machineSbom: async () => ({ sha256: SBOM }), confirm: async () => 'confirm', ...overrides,
+});
+const refused = (promise, reason) => assert.rejects(promise, (error) => {
+  assert.ok(error instanceof IssueFilingRefusal, String(error));
+  assert.match(error.message, reason);
+  assert.match(error.message, /Nothing was filed\.$/);
+  return true;
+});
+
+// LBA-REQ-131: no write without a confirmation for this exact preview; cancel writes nothing.
+{
+  const github = fakeGitHub();
+  const seen = [];
+  const result = await fileWithConfirmation(request(), deps(github, { confirm: async (p) => { seen.push(p); return 'confirm'; } }));
+  assert.equal(result.outcome, 'filed');
+  assert.equal(seen.length, 1);
+  assert.ok(Object.isFrozen(seen[0]));
+  const [post] = github.writes();
+  assert.equal(post.url, `https://api.github.com/repos/${AF}/issues`);
+  const sent = JSON.parse(post.body);
+  assert.deepEqual(sent, { title: seen[0].title, body: seen[0].body, labels: ['found-by-lba', 'drs-finding', 'timing-gap'] });
+  assert.equal(sent.body, `Synthetic finding.\n\nLBA machine SBOM: sha256:${SBOM}\nLBA fingerprint: ${FP}\n`);
+  // Byte for byte: the preview document contains the exact body that was sent.
+  assert.ok(renderPreview(seen[0]).includes(`----- BEGIN BODY -----\n${sent.body.replace(/\n$/, '')}\n----- END BODY -----`));
+  cases++;
+}
+for (const decision of ['cancel', undefined, 'yes', true]) {
+  const github = fakeGitHub();
+  const result = await fileWithConfirmation(request(), deps(github, { confirm: async () => decision }));
+  assert.equal(result.outcome, 'cancelled');
+  assert.deepEqual(github.writes(), []);
+  cases++;
+}
+{
+  // Mutating the caller's request after preview cannot change what is written.
+  const github = fakeGitHub();
+  const req = request();
+  await fileWithConfirmation(req, deps(github, { confirm: async (p) => { req.title = 'CHANGED'; req.target = IE; assert.throws(() => { p.title = 'x'; }); return 'confirm'; } }));
+  assert.equal(JSON.parse(github.writes()[0].body).title, 'Gap of 1.2 s after step 3');
+  assert.match(github.writes()[0].url, /actor-framework\/issues$/);
+  cases++;
+}
+{
+  // beforeWrite refusal (e.g. switched account) after confirmation sends nothing.
+  const github = fakeGitHub();
+  await assert.rejects(fileWithConfirmation(request(), deps(github, { beforeWrite: async () => { throw new IssueFilingRefusal('switched'); } })), /switched/);
+  assert.deepEqual(github.writes(), []);
+  cases++;
+}
+
+// LBA-REQ-132: an open issue with the footer gets a comment offer, never a second issue.
+{
+  const open = [
+    { number: 3, state: 'open', html_url: 'u3', body: 'other' },
+    { number: 9, state: 'open', html_url: 'u9', body: `text\r\nLBA fingerprint: ${FP}\r\n` },
+    { number: 8, state: 'open', html_url: 'u8', pull_request: {}, body: `LBA fingerprint: ${FP}` },
+  ];
+  const github = fakeGitHub({ open });
+  let preview;
+  const result = await fileWithConfirmation(request(), deps(github, { confirm: async (p) => { preview = p; return 'confirm'; } }));
+  assert.equal(preview.action, 'comment');
+  assert.deepEqual(preview.duplicate, { number: 9, htmlUrl: 'u9' });
+  assert.match(renderPreview(preview), /Comment on open issue #9/);
+  assert.equal(result.outcome, 'commented');
+  assert.deepEqual(github.writes().map((c) => c.url), [`https://api.github.com/repos/${AF}/issues/9/comments`]);
+  assert.equal(JSON.parse(github.writes()[0].body).body, preview.body);
+  cases++;
+}
+{
+  // Closed issues are not listed (state=open) and a near-miss line does not match.
+  const github = fakeGitHub({ open: [{ number: 4, state: 'open', html_url: 'u4', body: `LBA fingerprint: ${FP}0` }] });
+  assert.equal((await fileWithConfirmation(request(), deps(github))).outcome, 'filed');
+  assert.ok(github.calls.some((c) => c.method === 'GET' && /state=open/.test(c.url)));
+  cases++;
+}
+for (const github of [
+  fakeGitHub({ listFails: true }),
+  fakeGitHub({ open: [{ number: 1, state: 'closed', html_url: 'u', body: '' }] }),
+  fakeGitHub({ open: [{ number: 1, state: 'open', html_url: 'u', body: 7 }] }),
+  fakeGitHub({ pages: () => Array.from({ length: 100 }, (_, i) => ({ number: i + 1, state: 'open', html_url: 'u', body: '' })) }),
+]) {
+  let asked = false;
+  await assert.rejects(fileWithConfirmation(request(), deps(github, { confirm: async () => { asked = true; return 'confirm'; } })),
+    (error) => error instanceof GitHubIssueWriteError && /nothing was filed/.test(error.message) && !/[\r\n]/.test(error.message));
+  assert.equal(asked, false, 'a failed duplicate check never reaches confirmation');
+  assert.deepEqual(github.writes(), []);
+  cases++;
+}
+
+// LBA-REQ-133: redaction corpus; the preview shows the redacted text that is sent.
+const ctx = { userNames: ['SergioVelderrain', 'sergio', 'octo-dev'] };
+const corpus = [
+  ['Saved C:\\Users\\SergioVelderrain\\NITraces\\dett.txt ok', 'Saved <local path> ok'],
+  ['at c:/users/sergiovelderrain/AppData/x.json.', 'at <local path>.'],
+  ['VI C:\\Program Files\\National Instruments\\LabVIEW 2020\\vi.lib\\a.vi was missing', 'VI <local path> was missing'],
+  ['share \\\\fileserver\\team\\SergioVelderrain\\run-1 copied', 'share <local path> copied'],
+  ['log /home/sergio/work/lba/run.log end', 'log <local path> end'],
+  ['in (/Users/sergio/x.txt)', 'in (<local path>)'],
+  ['see ~/NITraces/dett.txt now', 'see <local path> now'],
+  ['user SergioVelderrain and @octo-dev ran it', 'user <user> and @<user> ran it'],
+  ['SERGIOVELDERRAIN.', '<user>.'],
+  ['run-sergio_x and sergiox', 'run-<user>_x and sergiox'],
+  ['https://github.com/labview-benchmark-actor-plugins/actor-framework stays', 'https://github.com/labview-benchmark-actor-plugins/actor-framework stays'],
+  ['12/09/2026 and 1.5 s/step stay', '12/09/2026 and 1.5 s/step stay'],
+];
+for (const [input, expected] of corpus) {
+  assert.equal(redact(input, ctx), expected, input);
+  cases++;
+}
+{
+  const github = fakeGitHub();
+  let preview;
+  await fileWithConfirmation(request({
+    title: 'Gap in C:\\Users\\SergioVelderrain\\run', body: 'by octo-dev at /home/sergio/a/b',
+    run: { id: 'run-SergioVelderrain', subject: 'actor-framework', purpose: 'benchmark' },
+  }), deps(github, { confirm: async (p) => { preview = p; return 'confirm'; } }));
+  const sent = JSON.parse(github.writes()[0].body);
+  assert.equal(sent.title, 'Gap in <local path>');
+  assert.match(sent.body, /^by <user> at <local path>\n/);
+  assert.equal(preview.runId, 'run-<user>');
+  assert.doesNotMatch(JSON.stringify(github.writes()), /SergioVelderrain|octo-dev|\/home\/sergio/i);
+  assert.doesNotMatch(renderPreview(preview).replace('Filed as GitHub account: octo-dev', ''), /SergioVelderrain|octo-dev|\/home\/sergio/i);
+  assert.match(renderPreview(preview), /Filed as GitHub account: octo-dev/);
+  cases++;
+}
+
+// Decision 7: only IE/AF test and benchmark runs; attachments are on HOLD (#221).
+for (const run of [
+  { id: 'r', subject: 'other', purpose: 'test' }, { id: 'r', subject: 'actor-framework', purpose: 'demo' },
+  { id: 'r', subject: 'diadem-reviewer-station', purpose: 'test' }, undefined, { id: '', subject: 'actor-framework', purpose: 'test' },
+]) {
+  const github = fakeGitHub();
+  await refused(fileWithConfirmation(request({ run }), deps(github)), /icon editor or actor-framework|run ID/);
+  assert.deepEqual(github.calls, []);
+  cases++;
+}
+for (const attachments of [[{ name: 'screen.png' }], 'x']) {
+  const github = fakeGitHub();
+  await refused(fileWithConfirmation(request({ attachments }), deps(github)), /attachments/);
+  assert.deepEqual(github.calls, []);
+  cases++;
+}
+for (const bad of [{ kind: 'bug' }, { fingerprint: 'ABCDEF0123456789' }, { fingerprint: '123' }, { title: 'a\nb' },
+  { body: `x\nLBA fingerprint: ${FP}` }, { body: 'LBA machine SBOM: sha256:0' }]) {
+  const github = fakeGitHub();
+  await refused(fileWithConfirmation(request(bad), deps(github)), /refused/);
+  assert.deepEqual(github.calls, []);
+  cases++;
+}
+
+// Operator decision (10 Dec): no valid machine SBOM, no filing, before any GitHub request.
+for (const machineSbom of [undefined, async () => { throw new Error('missing'); }, async () => ({ sha256: 'abc' }),
+  async () => undefined, async () => ({ sha256: SBOM.toUpperCase() })]) {
+  const github = fakeGitHub();
+  await refused(fileWithConfirmation(request(), deps(github, { machineSbom })), /no valid SBOM/);
+  assert.deepEqual(github.calls, []);
+  cases++;
+}
+
+// LBA-REQ-131 identity: VS Code session only, prompts sign-in, no token fallback, bound account.
+{
+  process.env.GITHUB_TOKEN = 'ENV_TOKEN_CANARY';
+  process.env.GH_TOKEN = 'ENV_TOKEN_CANARY';
+  const authCalls = [];
+  let account = { id: '1', label: 'octo-dev' };
+  const auth = { getSession: async (provider, scopes, options) => {
+    authCalls.push({ provider, scopes: [...scopes], options });
+    return { accessToken: `session-${account.id}`, account };
+  } };
+  const fetched = [];
+  const identity = await signInForFiling(auth, async (url, init) => { fetched.push({ url, init }); return response(200, { full_name: AF }); });
+  assert.deepEqual(authCalls[0], { provider: 'github', scopes: ['public_repo'], options: { createIfNone: true } });
+  assert.deepEqual([...FILING_SCOPES], ['public_repo']);
+  assert.equal(identity.account, 'octo-dev');
+  await identity.transport(`https://api.github.com/repos/${AF}`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(1000), headers: { A: 'b' } });
+  assert.equal(fetched[0].init.headers.Authorization, 'Bearer session-1');
+  assert.equal(fetched[0].init.redirect, 'error');
+  assert.doesNotMatch(JSON.stringify(fetched), /ENV_TOKEN_CANARY/);
+  account = { id: '2', label: 'other-dev' };
+  await refused(identity.assertUnchanged(), /no longer octo-dev/);
+  await assert.rejects(identity.transport('https://api.github.com/x', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1000), headers: {} }), /no longer octo-dev/);
+  assert.equal(fetched.length, 1, 'no request is sent as a different account');
+  assert.ok(authCalls.slice(1).every((c) => c.options.silent === true && !c.options.createIfNone));
+  cases++;
+  for (const getSession of [async () => undefined, async () => { throw new Error('User did not consent'); },
+    async () => ({ accessToken: '', account: { id: '1', label: 'x' } })]) {
+    let fetchedAny = false;
+    await refused(signInForFiling({ getSession }, async () => { fetchedAny = true; }), /sign in to GitHub in VS Code/);
+    assert.equal(fetchedAny, false);
+    cases++;
+  }
+  delete process.env.GITHUB_TOKEN;
+  delete process.env.GH_TOKEN;
+}
+
+console.log(`issue-filing: ${cases} host-free cases passed (T-131 to T-133; no network).`);
