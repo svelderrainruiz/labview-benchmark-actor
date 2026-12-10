@@ -147,6 +147,8 @@ const corpus = [
   ['C:\\Work\\Acme v1.2 Client\\proj\\run.vi ok', '<local path> ok'],
   ['C:\\Builds\\release.v3 SecretCo\\a.vi', '<local path>'],
   ['C:\\Users\\J.Smith Jr', '<local path>'],
+  ['C:\\Users\\jdoe\\Desktop\\acme.com Merger Draft.docx failed', '<local path> failed'],
+  ['/home/jdoe/budget.v2 Acme Layoffs.xlsx', '<local path>'],
   ['/Users/jdoe/Secret Project/run.vi', '<local path>'],
   ['~/Library/Application Support/SecretCo/x.log', '<local path>'],
   ['a\r\nC:\\x\\y z.log\r\nb', 'a\r\n<local path>\r\nb'],

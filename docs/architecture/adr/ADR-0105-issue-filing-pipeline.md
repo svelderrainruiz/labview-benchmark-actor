@@ -30,7 +30,7 @@ transport is unresolved (#221).
   `file://` URIs, drive-letter (either slash), UNC, `~` and POSIX absolute
   paths (also inside Markdown code or after `:`) become `<local path>`. A
   path may contain spaces and dots; it runs to the next quote, backtick, `<`,
-  `>`, `|` or line end, and ends earlier only after a lowercase file
+  `>`, `|` or line end, and ends earlier only after the last lowercase file
   extension in its last segment (after the last `\` or `/`). OS
   user names and the GitHub login become `<user>` at any
   non-alphanumeric boundary. Over-redaction is accepted; a leak is not.

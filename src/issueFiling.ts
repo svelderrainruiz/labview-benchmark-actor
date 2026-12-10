@@ -87,7 +87,8 @@ const HOME_START = /~[\\/]/g;
 const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9/])/${PATH_CHARS}+/`, 'g');
 const PATH_STOP = /[\r\n"'\x60<>|]/;
 // Lowercase only: a capitalised dotted name (J.Smith Jr) is not an extension and over-redacts.
-const EXTENSION = /\.[a-z0-9]{1,8}(?![A-Za-z0-9_-])/;
+// The last one wins, so 'acme.com Merger Draft.docx' is redacted whole.
+const EXTENSION = /\.[a-z0-9]{1,8}(?![A-Za-z0-9_-])/g;
 const TRAILING = /[\s.,;:)*\]]+$/;
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -106,7 +107,7 @@ function replacePaths(text: string, start: RegExp): string {
     const stop = text.slice(begin).search(PATH_STOP);
     const span = stop < 0 ? text.slice(begin) : text.slice(begin, begin + stop);
     const lastSep = Math.max(span.lastIndexOf('\\'), span.lastIndexOf('/'));
-    const extension = EXTENSION.exec(span.slice(lastSep + 1));
+    const extension = [...span.slice(lastSep + 1).matchAll(EXTENSION)].pop();
     const length = extension
       ? lastSep + 1 + extension.index + extension[0].length
       : span.length - (TRAILING.exec(span.slice(match[0].length))?.[0].length ?? 0);
