@@ -1606,8 +1606,10 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
   captureMetadata.workload = workload;
   if (frameIntervalSeconds !== undefined) captureMetadata.frameIntervalSeconds = frameIntervalSeconds;
   if (maxFps !== undefined) captureMetadata.framesPerSecond = maxFps;
-  captureMetadata.runClassification = runClassificationSetting(vscode.workspace.getConfiguration('labviewBenchmarkActor').get('runClassification'));
-  output.appendLine(`Run classification: ${captureMetadata.runClassification} (labviewBenchmarkActor.runClassification; only a test or benchmark classification can be filed as an issue).`);
+  // Only a workspace-level value classifies a run; a User-settings value would classify every workspace.
+  const classificationSetting = vscode.workspace.getConfiguration('labviewBenchmarkActor').inspect<string>('runClassification');
+  captureMetadata.runClassification = runClassificationSetting(classificationSetting?.workspaceFolderValue ?? classificationSetting?.workspaceValue);
+  output.appendLine(`Run classification: ${captureMetadata.runClassification} (labviewBenchmarkActor.runClassification in workspace settings; only a test or benchmark classification can be filed as an issue).`);
   writeFileSync(
     path.join(dir, 'capture-meta.json'),
     `${JSON.stringify(captureMetadata, null, 2)}\n`,

@@ -132,7 +132,8 @@ The Output channel logs the folder and its free space when a capture starts.
 Each capture also records `labviewBenchmarkActor.runClassification` in its `capture.json` at Start and
 logs it as `Run classification: <value>`. Set it in the workspace settings to `labview-icon-editor-test`,
 `labview-icon-editor-benchmark`, `actor-framework-test` or `actor-framework-benchmark` for a workspace
-whose findings may be filed as public GitHub issues. The default `none` means not for filing. Changing the
+whose findings may be filed as public GitHub issues. Only a workspace or folder value counts: a value in User settings is ignored and the capture records `none`.
+The default `none` means not for filing. Changing the
 setting later does not change a capture already recorded.
 
 Frames go through RAM before they reach that folder. ffmpeg streams each PNG frame into a ring of
