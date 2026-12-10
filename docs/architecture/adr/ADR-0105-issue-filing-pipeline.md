@@ -23,12 +23,24 @@ transport is unresolved (#221).
   pipeline. Before any GitHub request it refuses: a run whose declared subject
   is not `labview-icon-editor`/`actor-framework` or whose purpose is not
   `test`/`benchmark`; any attachment; an unknown kind; a fingerprint that is
-  not 16 lowercase hex digits; a multi-line title; a body that already carries
-  a fingerprint or SBOM line; and a missing, failing or malformed machine-SBOM
-  digest (`deps.machineSbom`, lowercase SHA-256). No provider means refusal.
+  not 16 lowercase hex digits; a multi-line title; evidence outside decision
+  7; an excerpt that already carries a fingerprint or SBOM line; and a
+  missing, failing or malformed machine-SBOM digest (`deps.machineSbom`,
+  lowercase SHA-256). No provider means refusal.
+- The request is copied field by field before the first await; later changes
+  to the caller's object have no effect.
+- There is no free-text body. `evidence` holds only decision 7's fields:
+  `verdict` and `description` (required, one line, at most 300 characters),
+  `stepIds`, `niTestIds`, `times` and `durations` (`{label, value}`, at most
+  50 each), `environment {labview, os, commit}` and at most 5 `excerpts`
+  (`dett` or `ni-io-trace`, at most 40 lines and 4,000 characters each,
+  fenced longer than any backtick run inside). Unknown keys at any level are
+  refused (`EVIDENCE_LIMITS`). The rendered body is redacted as a whole.
 - Redaction runs before the preview, so the preview shows what is sent:
-  `file://` URIs, drive-letter (either slash), UNC, `~` and POSIX absolute
-  paths (also inside Markdown code or after `:`) become `<local path>`. A
+  `file://` URIs, drive-letter (either slash), UNC (`\\host\` or
+  `//host/`), `~` and POSIX absolute paths, single-segment ones such as
+  `/secret.txt` included (also inside Markdown code or after `:`), become
+  `<local path>`. A
   path may contain spaces and dots; it runs to the next quote, backtick, `<`,
   `>`, `|` or line end, and ends earlier only after the last lowercase file
   extension in its last segment (after the last `\` or `/`). OS
@@ -45,7 +57,10 @@ transport is unresolved (#221).
   the lowest-numbered match; there is no "file anyway".
 - The preview is frozen and passed once to `deps.confirm`; only the value
   `confirm` writes, and the write uses the frozen preview. `deps.beforeWrite`
-  runs between confirmation and the write.
+  runs between confirmation and the write, then the duplicate listing is
+  repeated; a different lowest match (new, gone or changed) refuses with zero
+  writes. An in-process guard keyed by target and fingerprint refuses a second
+  filing of the same finding while one is open.
 - `src/issueFilingVsCode.ts` holds the VS Code side. `signInForFiling` calls
   `authentication.getSession('github', ['public_repo'], {createIfNone: true})`
   and binds every request, and the `beforeWrite` check, to that account

@@ -435,11 +435,12 @@ DRS v0.3.0 (#216); Linux routes are unchanged.
 for #205 findings and #208 manual-test reports. In order, with zero GitHub
 requests before step 4: (1) refuse a run not declared an icon editor or
 actor-framework test or benchmark run, any attachment (#221 HOLD) and a bad
-kind, fingerprint or title; (2) require the machine's SBOM digest (operator
+kind, fingerprint or title, and any evidence outside decision 7's structured
+fields; (2) require the machine's SBOM digest (operator
 decision 10 Dec); (3) redact paths and user names and append
 `LBA machine SBOM:` and `LBA fingerprint:`; (4) list the target's open issues
 for that fingerprint line, failing closed; (5) freeze the preview and ask once;
-(6) re-check the account, then comment on the duplicate or create the issue
+(6) re-check the account and the duplicate listing, then comment on the duplicate or create the issue
 with the kind's labels through `GitHubIssueWriter` (§3.11). The VS Code side
 (`src/issueFilingVsCode.ts`) supplies the `github` session (`public_repo`)
 bound to one account, a read-only preview document and a modal. No command

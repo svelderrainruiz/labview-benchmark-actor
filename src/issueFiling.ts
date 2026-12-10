@@ -21,13 +21,37 @@ export interface FilingRequest {
   readonly target: string;
   readonly kind: FilingKind;
   readonly title: string;
-  readonly body: string;
+  /** Only decision 7's fields; the pipeline renders the body from them. */
+  readonly evidence: FilingEvidence;
   readonly fingerprint: string;
   /** The developer's declaration of what the run tested (decision 7). */
   readonly run: { readonly id: string; readonly subject: string; readonly purpose: string };
   /** Attachments are on HOLD (#221); any attachment refuses the filing. */
   readonly attachments?: readonly unknown[];
 }
+
+export interface FilingLabelledValue { readonly label: string; readonly value: string }
+
+/**
+ * Operator decision 7's public evidence, and nothing else: verdict, the one-line
+ * description, step and NI test IDs, times, durations, the LabVIEW/OS/commit
+ * environment and DETT/I/O Trace excerpts. Kind and run ID come from the request.
+ * Unknown fields are refused, so no whole-run dump or SBOM can be passed through.
+ */
+export interface FilingEvidence {
+  readonly verdict: string;
+  readonly description: string;
+  readonly stepIds?: readonly string[];
+  readonly niTestIds?: readonly string[];
+  readonly times?: readonly FilingLabelledValue[];
+  readonly durations?: readonly FilingLabelledValue[];
+  readonly environment?: { readonly labview?: string; readonly os?: string; readonly commit?: string };
+  readonly excerpts?: readonly { readonly source: 'dett' | 'ni-io-trace'; readonly text: string }[];
+}
+
+export const EVIDENCE_LIMITS = Object.freeze({
+  lineChars: 300, listItems: 50, excerpts: 5, excerptLines: 40, excerptChars: 4000,
+});
 
 export interface RedactionContext {
   /** OS user names and the GitHub login; each is replaced as a whole word. */
@@ -80,11 +104,12 @@ export class IssueFilingRefusal extends Error {}
 
 const PATH_CHARS = String.raw`[^\\/\s"'\x60<>|*?:,;()\[\]]`;
 const FILE_URI = /\bfile:\/{2,}[^\s"'\x60<>|]*/gi;
-// Where a path starts. Windows drive or UNC; '~'; or a '/' that is not inside a word,
-// number or URL ('//' of scheme://host never starts one) followed by a full segment.
-const WINDOWS_START = new RegExp(String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+)[\\/]`, 'g');
+// Where a path starts: a drive; a UNC share (\\host\ or //host/, never scheme://host);
+// '~'; or a '/' that is not inside a word, number or URL.
+const WINDOWS_START = new RegExp(
+  String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+|(?<![A-Za-z0-9:/])//${PATH_CHARS}+)[\\/]`, 'g');
 const HOME_START = /~[\\/]/g;
-const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9/])/${PATH_CHARS}+/`, 'g');
+const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9/])/${PATH_CHARS}+`, 'g');
 const PATH_STOP = /[\r\n"'\x60<>|]/;
 // Lowercase only: a capitalised dotted name (J.Smith Jr) is not an extension and over-redacts.
 // The last one wins, so 'acme.com Merger Draft.docx' is redacted whole.
@@ -134,76 +159,211 @@ function refuse(reason: string): never {
   throw new IssueFilingRefusal(`Issue filing refused: ${reason} Nothing was filed.`);
 }
 
-/**
- * Builds the preview, checks for an open duplicate, asks for confirmation and
- * writes exactly what was previewed. Nothing is written without 'confirm' for
- * this one preview; cancel and every refusal write nothing.
- */
-export async function fileWithConfirmation(request: FilingRequest, deps: FilingDependencies): Promise<FilingResult> {
-  if (!request || typeof request !== 'object') refuse('the request is invalid.');
-  const { run } = request;
-  if (!run || !RUN_SUBJECTS.includes(run.subject as RunSubject) || !RUN_PURPOSES.includes(run.purpose as RunPurpose)) {
+const KEYS = (value: object) => Object.keys(value);
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function oneLine(value: unknown, field: string, required = false): string | undefined {
+  if (value === undefined && !required) return undefined;
+  if (typeof value !== 'string' || /[\r\n]/.test(value) || value.length > EVIDENCE_LIMITS.lineChars) {
+    refuse(`the evidence ${field} must be one line of at most ${EVIDENCE_LIMITS.lineChars} characters.`);
+  }
+  const trimmed = value.trim();
+  if (required && !trimmed) refuse(`the evidence ${field} is empty.`);
+  return trimmed || undefined;
+}
+
+function onlyKeys(value: Record<string, unknown>, allowed: readonly string[], field: string): void {
+  const extra = KEYS(value).filter((key) => !allowed.includes(key));
+  if (extra.length > 0) refuse(`the ${field} has fields that decision 7 does not allow (${extra.join(', ')}).`);
+}
+
+function list<T>(value: unknown, field: string, item: (entry: unknown) => T): T[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > EVIDENCE_LIMITS.listItems) {
+    refuse(`the evidence ${field} must be a list of at most ${EVIDENCE_LIMITS.listItems} entries.`);
+  }
+  return value.map(item);
+}
+
+/** Copies and checks decision 7's evidence; every refusal happens before any request. */
+function snapshotEvidence(value: unknown): FilingEvidence {
+  if (!isRecord(value)) refuse('the evidence is missing.');
+  onlyKeys(value, ['verdict', 'description', 'stepIds', 'niTestIds', 'times', 'durations', 'environment', 'excerpts'], 'evidence');
+  const labelled = (field: string) => (entry: unknown): FilingLabelledValue => {
+    if (!isRecord(entry)) refuse(`an evidence ${field} entry is invalid.`);
+    onlyKeys(entry, ['label', 'value'], `evidence ${field} entry`);
+    return { label: oneLine(entry.label, `${field} label`, true)!, value: oneLine(entry.value, `${field} value`, true)! };
+  };
+  let environment: FilingEvidence['environment'];
+  if (value.environment !== undefined) {
+    if (!isRecord(value.environment)) refuse('the evidence environment is invalid.');
+    onlyKeys(value.environment, ['labview', 'os', 'commit'], 'evidence environment');
+    environment = {
+      labview: oneLine(value.environment.labview, 'LabVIEW version'),
+      os: oneLine(value.environment.os, 'OS'),
+      commit: oneLine(value.environment.commit, 'commit'),
+    };
+  }
+  const excerpts = list(value.excerpts, 'excerpts', (entry) => {
+    if (!isRecord(entry)) refuse('an evidence excerpt is invalid.');
+    onlyKeys(entry, ['source', 'text'], 'evidence excerpt');
+    if (entry.source !== 'dett' && entry.source !== 'ni-io-trace') refuse('an excerpt must come from DETT or NI I/O Trace.');
+    const text = entry.text;
+    if (typeof text !== 'string' || !text.trim() || text.length > EVIDENCE_LIMITS.excerptChars
+      || text.split(/\r?\n/).length > EVIDENCE_LIMITS.excerptLines) {
+      refuse(`an excerpt must be 1 to ${EVIDENCE_LIMITS.excerptLines} lines and at most ${EVIDENCE_LIMITS.excerptChars} characters.`);
+    }
+    return { source: entry.source, text: text.replace(/\s+$/, '') } as const;
+  });
+  if (excerpts.length > EVIDENCE_LIMITS.excerpts) refuse(`at most ${EVIDENCE_LIMITS.excerpts} excerpts are allowed.`);
+  return {
+    verdict: oneLine(value.verdict, 'verdict', true)!,
+    description: oneLine(value.description, 'description', true)!,
+    stepIds: list(value.stepIds, 'step IDs', (entry) => oneLine(entry, 'step ID', true)!),
+    niTestIds: list(value.niTestIds, 'NI test IDs', (entry) => oneLine(entry, 'NI test ID', true)!),
+    times: list(value.times, 'times', labelled('time')),
+    durations: list(value.durations, 'durations', labelled('duration')),
+    environment,
+    excerpts,
+  };
+}
+
+/** Renders decision 7's fields as Markdown; nothing else reaches the body. */
+function renderEvidence(kind: FilingKind, runId: string, evidence: FilingEvidence): string {
+  const lines = [
+    `**Kind:** ${kind}`,
+    `**Verdict:** ${evidence.verdict}`,
+    `**Description:** ${evidence.description}`,
+    `**Run:** ${runId}`,
+  ];
+  if (evidence.stepIds?.length) lines.push(`**Steps:** ${evidence.stepIds.join(', ')}`);
+  if (evidence.niTestIds?.length) lines.push(`**NI tests:** ${evidence.niTestIds.join(', ')}`);
+  const env = evidence.environment;
+  const envParts = [env?.labview && `LabVIEW ${env.labview}`, env?.os && `OS ${env.os}`, env?.commit && `commit ${env.commit}`].filter(Boolean);
+  if (envParts.length) lines.push(`**Environment:** ${envParts.join('; ')}`);
+  for (const [heading, entries] of [['Times', evidence.times], ['Durations', evidence.durations]] as const) {
+    if (entries?.length) lines.push('', `**${heading}:**`, ...entries.map((entry) => `- ${entry.label}: ${entry.value}`));
+  }
+  for (const excerpt of evidence.excerpts ?? []) {
+    const fence = '`'.repeat(Math.max(3, ...[...excerpt.text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+    lines.push('', `**${excerpt.source === 'dett' ? 'DETT' : 'NI I/O Trace'} excerpt:**`, '', `${fence}text`, excerpt.text, fence);
+  }
+  return lines.join('\n');
+}
+
+interface RequestSnapshot {
+  readonly target: string;
+  readonly kind: FilingKind;
+  readonly title: string;
+  readonly fingerprint: string;
+  readonly run: { readonly id: string; readonly subject: RunSubject; readonly purpose: RunPurpose };
+  readonly evidence: FilingEvidence;
+}
+
+/** Reads every caller-owned field once, before the first await (no later mutation matters). */
+function snapshotRequest(request: FilingRequest): RequestSnapshot {
+  if (!isRecord(request)) refuse('the request is invalid.');
+  const run: unknown = request.run;
+  if (!isRecord(run) || !RUN_SUBJECTS.includes(run.subject as RunSubject) || !RUN_PURPOSES.includes(run.purpose as RunPurpose)) {
     refuse('evidence is filed only for icon editor or actor-framework test and benchmark runs, and these repositories are public.');
   }
-  if (typeof run.id !== 'string' || !run.id.trim() || /[\r\n]/.test(run.id)) refuse('the run ID is missing.');
-  if (request.attachments !== undefined && (!Array.isArray(request.attachments) || request.attachments.length > 0)) {
+  const runId = run.id;
+  if (typeof runId !== 'string' || !runId.trim() || /[\r\n]/.test(runId)) refuse('the run ID is missing.');
+  const attachments: unknown = request.attachments;
+  if (attachments !== undefined && (!Array.isArray(attachments) || attachments.length > 0)) {
     refuse('attachments and screenshots are not supported yet (#221).');
   }
-  const labels = KIND_LABELS[request.kind];
-  if (!labels) refuse('the filing kind is unknown.');
-  if (typeof request.fingerprint !== 'string' || !/^[0-9a-f]{16}$/.test(request.fingerprint)) refuse('the fingerprint is not 16 lowercase hex digits.');
-  if (typeof request.title !== 'string' || /[\r\n]/.test(request.title) || typeof request.body !== 'string') refuse('the title or body is invalid.');
-  if (typeof deps.account !== 'string' || !deps.account.trim()) refuse('no signed-in GitHub account.');
-  if (typeof deps.machineSbom !== 'function') refuse('no valid SBOM exists for this machine.');
-  let sbom: { readonly sha256: string } | undefined;
-  try {
-    sbom = await deps.machineSbom();
-  } catch {
-    sbom = undefined;
-  }
-  if (!sbom || typeof sbom.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sbom.sha256)) refuse('no valid SBOM exists for this machine.');
-  const machineSbomSha256 = sbom.sha256;
+  const kind = request.kind;
+  if (typeof kind !== 'string' || !Object.prototype.hasOwnProperty.call(KIND_LABELS, kind)) refuse('the filing kind is unknown.');
+  const fingerprint = request.fingerprint;
+  if (typeof fingerprint !== 'string' || !/^[0-9a-f]{16}$/.test(fingerprint)) refuse('the fingerprint is not 16 lowercase hex digits.');
+  const title = request.title;
+  if (typeof title !== 'string' || /[\r\n]/.test(title)) refuse('the title is invalid.');
+  const target = request.target;
+  if (typeof target !== 'string') refuse('the target is invalid.');
+  return Object.freeze({
+    target, kind, title, fingerprint,
+    run: Object.freeze({ id: runId, subject: run.subject as RunSubject, purpose: run.purpose as RunPurpose }),
+    evidence: snapshotEvidence(request.evidence),
+  });
+}
 
-  const redaction = { userNames: [...deps.redaction.userNames, deps.account] };
-  const title = redact(request.title, redaction).trim();
+// One filing per target and fingerprint at a time in this extension host.
+const inFlight = new Set<string>();
+
+/**
+ * Builds the preview, checks for an open duplicate, asks for confirmation,
+ * checks for duplicates again and writes exactly what was previewed. Nothing is
+ * written without 'confirm' for this one preview; cancel and every refusal write nothing.
+ */
+export async function fileWithConfirmation(request: FilingRequest, deps: FilingDependencies): Promise<FilingResult> {
+  const snap = snapshotRequest(request);
+  const account = deps.account;
+  if (typeof account !== 'string' || !account.trim()) refuse('no signed-in GitHub account.');
+  const userNames = Array.isArray(deps.redaction?.userNames) ? deps.redaction.userNames.filter((n) => typeof n === 'string') : [];
+  const redaction = { userNames: [...userNames, account] };
+  const title = redact(snap.title, redaction).trim();
   if (!title) refuse('the title is empty.');
-  const redactedBody = redact(request.body, redaction).replace(/\s+$/, '');
+  const runId = redact(snap.run.id, redaction);
+  const redactedBody = redact(renderEvidence(snap.kind, runId, snap.evidence), redaction);
   if (redactedBody.split(/\r?\n/).some((line) => {
     const trimmed = line.trim();
     return trimmed.startsWith(FINGERPRINT_PREFIX.trim()) || trimmed.startsWith(SBOM_PREFIX.trim());
   })) {
-    refuse('the body already contains an LBA fingerprint or SBOM line.');
+    refuse('the evidence already contains an LBA fingerprint or SBOM line.');
   }
-  const footer = `${FINGERPRINT_PREFIX}${request.fingerprint}`;
-  const body = `${redactedBody ? `${redactedBody}\n\n` : ''}${SBOM_PREFIX}sha256:${machineSbomSha256}\n${footer}\n`;
 
-  const duplicates = await deps.writer.findOpenIssuesWithLine(request.target, footer);
-  const duplicate = duplicates[0];
-  const preview: FilingPreview = Object.freeze({
-    action: duplicate ? 'comment' : 'issue',
-    target: request.target.toLowerCase(),
-    account: deps.account,
-    title,
-    labels: Object.freeze([...labels]),
-    body,
-    fingerprint: request.fingerprint,
-    machineSbomSha256,
-    runId: redact(run.id, redaction),
-    runSubject: run.subject as RunSubject,
-    runPurpose: run.purpose as RunPurpose,
-    attachments: Object.freeze([]) as readonly never[],
-    ...(duplicate ? { duplicate: Object.freeze({ number: duplicate.number, htmlUrl: duplicate.htmlUrl }) } : {}),
-  });
+  const key = `${snap.target.toLowerCase()}#${snap.fingerprint}`;
+  if (inFlight.has(key)) refuse('this finding is already being filed; finish or cancel that preview first.');
+  inFlight.add(key);
+  try {
+    if (typeof deps.machineSbom !== 'function') refuse('no valid SBOM exists for this machine.');
+    let sbom: { readonly sha256: string } | undefined;
+    try {
+      sbom = await deps.machineSbom();
+    } catch {
+      sbom = undefined;
+    }
+    const machineSbomSha256 = sbom?.sha256;
+    if (typeof machineSbomSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(machineSbomSha256)) refuse('no valid SBOM exists for this machine.');
 
-  const decision = await deps.confirm(preview);
-  if (decision !== 'confirm') return { outcome: 'cancelled', preview };
-  if (deps.beforeWrite) await deps.beforeWrite();
-  if (preview.duplicate) {
-    const comment = await deps.writer.createComment(preview.target, preview.duplicate.number, { body: preview.body });
-    return { outcome: 'commented', preview, comment };
+    const footer = `${FINGERPRINT_PREFIX}${snap.fingerprint}`;
+    const body = `${redactedBody}\n\n${SBOM_PREFIX}sha256:${machineSbomSha256}\n${footer}\n`;
+    const duplicate = (await deps.writer.findOpenIssuesWithLine(snap.target, footer))[0];
+    const preview: FilingPreview = Object.freeze({
+      action: duplicate ? 'comment' : 'issue',
+      target: snap.target.toLowerCase(),
+      account,
+      title,
+      labels: Object.freeze([...KIND_LABELS[snap.kind]]),
+      body,
+      fingerprint: snap.fingerprint,
+      machineSbomSha256,
+      runId,
+      runSubject: snap.run.subject,
+      runPurpose: snap.run.purpose,
+      attachments: Object.freeze([]) as readonly never[],
+      ...(duplicate ? { duplicate: Object.freeze({ number: duplicate.number, htmlUrl: duplicate.htmlUrl }) } : {}),
+    });
+
+    const decision = await deps.confirm(preview);
+    if (decision !== 'confirm') return { outcome: 'cancelled', preview };
+    if (deps.beforeWrite) await deps.beforeWrite();
+    // Someone may have filed the same fingerprint while the preview was open.
+    const recheck = (await deps.writer.findOpenIssuesWithLine(preview.target, footer))[0];
+    if (recheck?.number !== preview.duplicate?.number) {
+      refuse('the open issues with this fingerprint changed while the preview was open; file again to see a fresh preview.');
+    }
+    if (preview.duplicate) {
+      const comment = await deps.writer.createComment(preview.target, preview.duplicate.number, { body: preview.body });
+      return { outcome: 'commented', preview, comment };
+    }
+    const issue = await deps.writer.createIssue(preview.target, { title: preview.title, body: preview.body, labels: preview.labels });
+    return { outcome: 'filed', preview, issue };
+  } finally {
+    inFlight.delete(key);
   }
-  const issue = await deps.writer.createIssue(preview.target, { title: preview.title, body: preview.body, labels: preview.labels });
-  return { outcome: 'filed', preview, issue };
 }
 
 /** The read-only preview document; every value the write will send appears here verbatim. */

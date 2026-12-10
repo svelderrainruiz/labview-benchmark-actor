@@ -32,7 +32,7 @@ function fakeGitHub({ open = [], listFails = false, pages } = {}) {
   return { calls, writer: new GitHubIssueWriter(transport), writes: () => calls.filter((c) => c.method === 'POST') };
 }
 const request = (overrides = {}) => ({
-  target: AF, kind: 'timing-gap', title: 'Gap of 1.2 s after step 3', body: 'Synthetic finding.', fingerprint: FP,
+  target: AF, kind: 'timing-gap', title: 'Gap of 1.2 s after step 3', evidence: { verdict: 'WARN', description: 'Synthetic finding.' }, fingerprint: FP,
   run: { id: 'run-1', subject: 'actor-framework', purpose: 'test' }, ...overrides,
 });
 const deps = (github, overrides = {}) => ({
@@ -58,7 +58,7 @@ const refused = (promise, reason) => assert.rejects(promise, (error) => {
   assert.equal(post.url, `https://api.github.com/repos/${AF}/issues`);
   const sent = JSON.parse(post.body);
   assert.deepEqual(sent, { title: seen[0].title, body: seen[0].body, labels: ['found-by-lba', 'drs-finding', 'timing-gap'] });
-  assert.equal(sent.body, `Synthetic finding.\n\nLBA machine SBOM: sha256:${SBOM}\nLBA fingerprint: ${FP}\n`);
+  assert.equal(sent.body, `**Kind:** timing-gap\n**Verdict:** WARN\n**Description:** Synthetic finding.\n**Run:** run-1\n\nLBA machine SBOM: sha256:${SBOM}\nLBA fingerprint: ${FP}\n`);
   // Byte for byte: the preview document contains the exact body that was sent.
   assert.ok(renderPreview(seen[0]).includes(`----- BEGIN BODY -----\n${sent.body.replace(/\n$/, '')}\n----- END BODY -----`));
   cases++;
@@ -158,6 +158,10 @@ const corpus = [
   ['run-sergio_x and sergiox', 'run-<user>_x and sergiox'],
   ['https://github.com/labview-benchmark-actor-plugins/actor-framework stays', 'https://github.com/labview-benchmark-actor-plugins/actor-framework stays'],
   ['12/09/2026 and 1.5 s/step stay', '12/09/2026 and 1.5 s/step stay'],
+  ['copy //fileserver/team/run.log ok', 'copy <local path> ok'],
+  ['read /secret.txt now', 'read <local path> now'],
+  ['open "C:\\x\\My Report.txt" and \'/home/a/Q3 Report.txt\'', 'open "<local path>" and \'<local path>\''],
+  ['see https://host//x and km/h', 'see https://host//x and km/h'],
 ];
 for (const [input, expected] of corpus) {
   assert.equal(redact(input, ctx), expected, input);
@@ -167,12 +171,12 @@ for (const [input, expected] of corpus) {
   const github = fakeGitHub();
   let preview;
   await fileWithConfirmation(request({
-    title: 'Gap in C:\\Users\\SergioVelderrain\\run', body: 'by octo-dev at /home/sergio/a/b',
+    title: 'Gap in C:\\Users\\SergioVelderrain\\run', evidence: { verdict: 'FAIL', description: 'by octo-dev at /home/sergio/a/b' },
     run: { id: 'run-SergioVelderrain', subject: 'actor-framework', purpose: 'benchmark' },
   }), deps(github, { confirm: async (p) => { preview = p; return 'confirm'; } }));
   const sent = JSON.parse(github.writes()[0].body);
   assert.equal(sent.title, 'Gap in <local path>');
-  assert.match(sent.body, /^by <user> at <local path>\n/);
+  assert.match(sent.body, /^\*\*Description:\*\* by <user> at <local path>$/m);
   assert.equal(preview.runId, 'run-<user>');
   assert.doesNotMatch(JSON.stringify(github.writes()), /SergioVelderrain|octo-dev|\/home\/sergio/i);
   assert.doesNotMatch(renderPreview(preview).replace('Filed as GitHub account: octo-dev', ''), /SergioVelderrain|octo-dev|\/home\/sergio/i);
@@ -197,10 +201,79 @@ for (const attachments of [[{ name: 'screen.png' }], 'x']) {
   cases++;
 }
 for (const bad of [{ kind: 'bug' }, { fingerprint: 'ABCDEF0123456789' }, { fingerprint: '123' }, { title: 'a\nb' },
-  { body: `x\nLBA fingerprint: ${FP}` }, { body: 'LBA machine SBOM: sha256:0' }]) {
+  { evidence: { verdict: 'x', description: 'd', excerpts: [{ source: 'dett', text: `x\nLBA fingerprint: ${FP}` }] } },
+  { evidence: { verdict: 'x', description: 'd', excerpts: [{ source: 'ni-io-trace', text: 'LBA machine SBOM: sha256:0' }] } }]) {
   const github = fakeGitHub();
   await refused(fileWithConfirmation(request(bad), deps(github)), /refused/);
   assert.deepEqual(github.calls, []);
+  cases++;
+}
+
+// Decision 7: only its evidence fields reach the body; unknown fields, empty or oversized values refuse first.
+{
+  const github = fakeGitHub();
+  let preview;
+  await fileWithConfirmation(request({ evidence: {
+    verdict: 'FAIL', description: 'Gap after step 3', stepIds: ['IE-P3 s2.4'], niTestIds: ['NI-17'],
+    times: [{ label: 'start', value: '12:00:01.250' }], durations: [{ label: 'gap', value: '1.2 s' }],
+    environment: { labview: '2026 Q3 64-bit', os: 'Windows 11', commit: 'abc1234' },
+    excerpts: [{ source: 'dett', text: 'VI C:\\Users\\SergioVelderrain\\a.vi\n```inner```' }],
+  } }), deps(github, { confirm: async (p) => { preview = p; return 'confirm'; } }));
+  const sent = JSON.parse(github.writes()[0].body).body;
+  assert.equal(sent, preview.body);
+  for (const part of ['**Steps:** IE-P3 s2.4', '**NI tests:** NI-17', '- start: 12:00:01.250', '- gap: 1.2 s',
+    '**Environment:** LabVIEW 2026 Q3 64-bit; OS Windows 11; commit abc1234', '**DETT excerpt:**',
+    '````text\nVI <local path>\n```inner```\n````']) assert.ok(sent.includes(part), part);
+  assert.doesNotMatch(sent, /SergioVelderrain/);
+  cases++;
+}
+const ok = { verdict: 'FAIL', description: 'd' };
+for (const evidence of [undefined, 'text', { ...ok, body: 'whole run dump' }, { ...ok, sbom: { bomFormat: 'CycloneDX' } },
+  { verdict: 'FAIL', description: '' }, { verdict: 'FAIL', description: '   ' }, { verdict: '', description: 'd' },
+  { ...ok, description: 'a\nb' }, { ...ok, description: 'x'.repeat(301) }, { ...ok, stepIds: ['a\nb'] },
+  { ...ok, stepIds: Array(51).fill('s') }, { ...ok, times: [{ label: 't', value: '1', extra: 1 }] },
+  { ...ok, environment: { labview: '2026', machine: 'name' } }, { ...ok, excerpts: [{ source: 'csv', text: 'x' }] },
+  { ...ok, excerpts: [{ source: 'dett', text: Array(41).fill('l').join('\n') }] },
+  { ...ok, excerpts: [{ source: 'dett', text: 'x'.repeat(4001) }] },
+  { ...ok, excerpts: Array(6).fill({ source: 'dett', text: 'x' }) }]) {
+  const github = fakeGitHub();
+  await refused(fileWithConfirmation(request({ evidence }), deps(github)), /evidence|excerpt|decision 7/);
+  assert.deepEqual(github.calls, []);
+  cases++;
+}
+
+// The request is read once before the first await; later mutation changes nothing.
+{
+  const github = fakeGitHub();
+  const req = request();
+  await fileWithConfirmation(req, deps(github, { machineSbom: async () => {
+    req.target = IE; req.fingerprint = 'f'.repeat(16); req.evidence.description = 'CHANGED'; return { sha256: SBOM };
+  } }));
+  assert.ok(github.calls.every((c) => c.url.includes('/actor-framework')));
+  assert.doesNotMatch(JSON.parse(github.writes()[0].body).body, /CHANGED|ffffffff/);
+  cases++;
+}
+
+// The duplicate check is repeated after confirmation; a change refuses with zero writes.
+for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
+  let listed = 0;
+  const issue = (n) => ({ number: n, state: 'open', html_url: `u${n}`, body: `LBA fingerprint: ${FP}` });
+  const github = fakeGitHub({ pages: (page) => (page === 1 ? (listed++ === 0 ? before : after).map(issue) : []) });
+  await refused(fileWithConfirmation(request(), deps(github)), /changed while the preview was open/);
+  assert.deepEqual(github.writes(), []);
+  cases++;
+}
+
+// One filing per target and fingerprint at a time: a second while the first preview is open refuses.
+{
+  const github = fakeGitHub();
+  let release;
+  const first = fileWithConfirmation(request(), deps(github, { confirm: () => new Promise((resolve) => { release = resolve; }) }));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await refused(fileWithConfirmation(request(), deps(github)), /already being filed/);
+  release('confirm');
+  assert.equal((await first).outcome, 'filed');
+  assert.equal((await fileWithConfirmation(request(), deps(github))).outcome, 'filed', 'the guard is released');
   cases++;
 }
 
