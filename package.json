@@ -318,6 +318,25 @@
           "minimum": 1,
           "markdownDescription": "The most frames per second that Capture LabVIEW Launch takes: at least 1, with no upper limit; fractions such as `12.5` or `1.3` are allowed. The capture takes as many frames as this computer can grab and encode, up to this rate, and never adds copies of a frame to make up the rate; a maximum above what this computer takes in lets the computer set the rate. Lower it so the capture leaves more CPU, RAM and drive to the workload it measures. The Output channel reports the rate each capture achieved. On Ubuntu Wayland, GNOME records at this rate rounded up, and the frames are taken from its video at this rate."
         },
+        "labviewBenchmarkActor.runClassification": {
+          "type": "string",
+          "default": "none",
+          "enum": [
+            "none",
+            "labview-icon-editor-test",
+            "labview-icon-editor-benchmark",
+            "actor-framework-test",
+            "actor-framework-benchmark"
+          ],
+          "enumDescriptions": [
+            "Not for filing: no finding of this capture can be filed as a public issue.",
+            "A test run of the LabVIEW icon editor.",
+            "A benchmark run of the LabVIEW icon editor.",
+            "A test run of the Actor Framework.",
+            "A benchmark run of the Actor Framework."
+          ],
+          "markdownDescription": "What the captures of this workspace are for. Each capture records this value in its `capture.json` when it starts; changing it later does not change a recorded capture. A finding can be filed as a public GitHub issue only when its capture recorded an icon editor or Actor Framework test or benchmark run that matches the filing. Set it in the workspace settings."
+        },
         "labviewBenchmarkActor.captureStorageRoot": {
           "type": "string",
           "default": "",

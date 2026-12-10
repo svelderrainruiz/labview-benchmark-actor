@@ -38,7 +38,8 @@ const request = (overrides = {}) => ({
 });
 const deps = (github, overrides = {}) => ({
   writer: github.writer, account: 'octo-dev', redaction: { userNames: ['SergioVelderrain'] },
-  machineSbom: async () => ({ sha256: SBOM }), confirm: async () => 'confirm', ...overrides,
+  machineSbom: async () => ({ sha256: SBOM }), recordedRun: async (id) => ({ 'run-1': 'actor-framework-test', 'run-SergioVelderrain': 'actor-framework-benchmark' })[id],
+  confirm: async () => 'confirm', ...overrides,
 });
 const refused = (promise, reason) => assert.rejects(promise, (error) => {
   assert.ok(error instanceof IssueFilingRefusal, String(error));
@@ -419,6 +420,50 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
   assert.deepEqual(github.calls, []);
   const ok = fakeGitHub();
   assert.equal((await fileWithConfirmation(request({ title: 'x'.repeat(256) }), deps(ok))).outcome, 'filed');
+  cases++;
+}
+
+// Operator decision (10 Dec): the capture's recorded classification, not the request, decides; refusals send nothing.
+{
+  const { RUN_CLASSIFICATIONS, runClassificationSetting, readRecordedRunClassification } = require('../out/runClassification.js');
+  for (const recordedRun of [undefined, async () => undefined, async () => 'none', async () => { throw new Error('PRIVATE'); },
+    async () => 'actor-framework-benchmark', async () => 'labview-icon-editor-test', async () => 'C:\\Users\\x', async () => 42]) {
+    const github = fakeGitHub();
+    await refused(fileWithConfirmation(request(), deps(github, { recordedRun })), /recorded/);
+    assert.deepEqual(github.calls, []);
+    cases++;
+  }
+  await refused(fileWithConfirmation(request(), deps(fakeGitHub(), { recordedRun: async () => 'actor-framework-benchmark' })),
+    /recorded as actor-framework-benchmark, not actor-framework-test/);
+  const seenIds = [];
+  const github = fakeGitHub();
+  await fileWithConfirmation(request(), deps(github, { recordedRun: async (id) => { seenIds.push(id); return 'actor-framework-test'; } }));
+  assert.deepEqual(seenIds, ['run-1']);
+  cases++;
+
+  assert.equal(runClassificationSetting('actor-framework-test'), 'actor-framework-test');
+  for (const bad of [undefined, '', 'Actor-Framework-Test', 'drs-test', 7, null]) assert.equal(runClassificationSetting(bad), 'none');
+  assert.deepEqual([...RUN_CLASSIFICATIONS], ['none', 'labview-icon-editor-test', 'labview-icon-editor-benchmark', 'actor-framework-test', 'actor-framework-benchmark']);
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const folder = mkdtempSync(join(tmpdir(), 'lba-run-class-'));
+  try {
+    assert.equal(readRecordedRunClassification(folder), undefined, 'no capture.json');
+    for (const [record, expected] of [
+      [{ meta: { runClassification: 'labview-icon-editor-benchmark' } }, 'labview-icon-editor-benchmark'],
+      [{ meta: { runClassification: 'none' } }, 'none'],
+      [{ meta: { runClassification: 'something-else' } }, undefined],
+      [{ meta: {} }, undefined], [{}, undefined], [null, undefined],
+    ]) {
+      writeFileSync(join(folder, 'capture.json'), JSON.stringify(record));
+      assert.equal(readRecordedRunClassification(folder), expected);
+    }
+    writeFileSync(join(folder, 'capture.json'), '{not json');
+    assert.equal(readRecordedRunClassification(folder), undefined);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
   cases++;
 }
 

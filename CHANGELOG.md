@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+### Added
+
+- `labviewBenchmarkActor.runClassification` (#204, LBA-REQ-133): each capture records what it is for in
+  `capture.json` at Start (default `none`, not for filing). A finding can be filed as a public issue only when its
+  capture recorded a matching icon editor or Actor Framework test or benchmark run.
+
 ## [3.1.0] - 2026-12-10
 
 ### Added

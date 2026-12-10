@@ -1,4 +1,5 @@
 import type { CreatedGitHubComment, CreatedGitHubIssue, GitHubIssueWriter } from './githubIssueWriter';
+import { RUN_CLASSIFICATIONS } from './runClassification';
 
 // LBA-REQ-131 to LBA-REQ-133 (#204): the one filing pipeline for #205 and #208.
 
@@ -91,6 +92,11 @@ export interface FilingDependencies {
    * the run's machine. Resolves to the SBOM's SHA-256; anything else refuses.
    */
   readonly machineSbom?: () => Promise<{ readonly sha256: string }>;
+  /**
+   * Operator decision (10 Dec): the run's classification as its capture recorded it at Start
+   * (see runClassification.ts); anything other than the request's subject-purpose refuses.
+   */
+  readonly recordedRun?: (runId: string) => Promise<string | undefined>;
   /** Runs after confirmation, before the write; throws to refuse (e.g. account changed). */
   readonly beforeWrite?: () => Promise<void>;
 }
@@ -331,6 +337,18 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
   if (inFlight.has(key)) refuse('this finding is already being filed; finish or cancel that preview first (its Review complete prompt may be in the notification centre).');
   inFlight.add(key);
   try {
+    // Operator (10 Dec): the run's own capture record, not the request, decides whether it may be filed publicly.
+    if (typeof deps.recordedRun !== 'function') refuse('the run has no recorded classification.');
+    let recorded: string | undefined;
+    try {
+      recorded = await deps.recordedRun(snap.run.id);
+    } catch {
+      recorded = undefined;
+    }
+    if (typeof recorded !== 'string' || recorded === 'none' || !(RUN_CLASSIFICATIONS as readonly string[]).includes(recorded)) {
+      refuse('the run was not recorded at capture Start as an icon editor or actor-framework test or benchmark run (labviewBenchmarkActor.runClassification).');
+    }
+    if (recorded !== `${snap.run.subject}-${snap.run.purpose}`) refuse(`the run was recorded as ${recorded}, not ${snap.run.subject}-${snap.run.purpose}.`);
     if (typeof deps.machineSbom !== 'function') refuse('no valid SBOM exists for this machine.');
     let sbom: { readonly sha256: string } | undefined;
     try {

@@ -248,6 +248,25 @@
         "default": "",
         "markdownDescription": "Path to the enrolled reviewer's Ed25519 **private** key (PKCS#8 PEM) used to sign a reviewer visual verdict IN the VM. Keep this file local to the reviewer station; never commit it. Required by **Render Reviewer Verdict**.",
         "type": "string"
+      },
+      "labviewBenchmarkActor.runClassification": {
+        "default": "none",
+        "enum": [
+          "none",
+          "labview-icon-editor-test",
+          "labview-icon-editor-benchmark",
+          "actor-framework-test",
+          "actor-framework-benchmark"
+        ],
+        "enumDescriptions": [
+          "Not for filing: no finding of this capture can be filed as a public issue.",
+          "A test run of the LabVIEW icon editor.",
+          "A benchmark run of the LabVIEW icon editor.",
+          "A test run of the Actor Framework.",
+          "A benchmark run of the Actor Framework."
+        ],
+        "markdownDescription": "What the captures of this workspace are for. Each capture records this value in its `capture.json` when it starts; changing it later does not change a recorded capture. A finding can be filed as a public GitHub issue only when its capture recorded an icon editor or Actor Framework test or benchmark run that matches the filing. Set it in the workspace settings.",
+        "type": "string"
       }
     },
     "title": "LabVIEW Benchmark Actor"

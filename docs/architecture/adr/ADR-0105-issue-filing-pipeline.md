@@ -20,9 +20,11 @@ transport is unresolved (#221).
 ## Decision
 
 - `fileWithConfirmation(request, deps)` in `src/issueFiling.ts` is the only
-  pipeline. Before any GitHub request it refuses: a run whose declared subject
-  is not `labview-icon-editor`/`actor-framework` or whose purpose is not
-  `test`/`benchmark`; any attachment; an unknown kind; a fingerprint that is
+  pipeline. Before any GitHub request it refuses: a run whose subject is not
+  `labview-icon-editor`/`actor-framework` or whose purpose is not
+  `test`/`benchmark`; a run whose capture did not record that same
+  classification at Start (`labviewBenchmarkActor.runClassification`, default
+  `none`, read from `capture.json` through `deps.recordedRun`); any attachment; an unknown kind; a fingerprint that is
   not 16 lowercase hex digits; a multi-line title; evidence outside decision
   7; an excerpt that already carries a fingerprint or SBOM line; and a
   missing, failing or malformed machine-SBOM digest (`deps.machineSbom`,
@@ -83,6 +85,8 @@ transport is unresolved (#221).
 No command calls the pipeline yet (#205, #208), and no machine-SBOM provider
 exists yet (ecosystem installer work), so live filing is impossible until
 both land. That is intended. Screenshots stay refused until #221 is resolved.
-The developer declares the run's subject; nothing in a capture records it
-today. `test/issue-filing.mjs` (T-131 to T-133) uses a fake GitHub transport
+A request cannot reclassify a run: on 10 Dec the operator required the
+classification recorded at capture Start, so a capture made before the
+setting existed, or under `none`, can never be filed. The record is a local
+file, so it guards against mistakes, not a developer who edits it. `test/issue-filing.mjs` (T-131 to T-133) uses a fake GitHub transport
 and fake authentication with no network.

@@ -129,6 +129,12 @@ and refuses with the path and the numbers when:
 
 The Output channel logs the folder and its free space when a capture starts.
 
+Each capture also records `labviewBenchmarkActor.runClassification` in its `capture.json` at Start and
+logs it as `Run classification: <value>`. Set it in the workspace settings to `labview-icon-editor-test`,
+`labview-icon-editor-benchmark`, `actor-framework-test` or `actor-framework-benchmark` for a workspace
+whose findings may be filed as public GitHub issues. The default `none` means not for filing. Changing the
+setting later does not change a capture already recorded.
+
 Frames go through RAM before they reach that folder. ffmpeg streams each PNG frame into a ring of
 `labviewBenchmarkActor.captureRingMiB` (default 256 MiB, 16 to 8192), and the extension writes frames from the
 ring to `frame-<n>.png` while later ones keep arriving, so a drive that pauses uses ring space instead of

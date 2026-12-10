@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import type { RunClassification } from './runClassification';
 
 export type CaptureWorkload = 'labview-launch' | 'desktop-capture';
 
@@ -18,6 +19,8 @@ export interface CaptureMetadata {
   /** LBA-REQ-141: capture-clock offsets, committed together at Stop (minutes east of UTC). */
   utcOffsetMinutes?: number;
   stopUtcOffsetMinutes?: number;
+  /** LBA-REQ-133: labviewBenchmarkActor.runClassification at Start; only a recorded IE/AF test or benchmark run may be filed. */
+  runClassification?: RunClassification;
 }
 
 /**

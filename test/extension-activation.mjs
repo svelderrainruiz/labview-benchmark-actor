@@ -2972,10 +2972,20 @@ try {
         const ubuntu2204 = await launch(1.3, 'ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright (c) 2000-2021 the FFmpeg developers\n');
         assert(ubuntu2204.args === '-y -f gdigrab -framerate 1.3 -i desktop -vsync passthrough -f image2pipe -c:v png pipe:1' && ubuntu2204.meta.framesPerSecond === 1.3,
           `ffmpeg 4.4, which has no -fps_mode, takes -vsync passthrough (got ${ubuntu2204.args})`);
+        // LBA-REQ-133: Start records labviewBenchmarkActor.runClassification; an unknown value records none.
+        assert(modern.meta.runClassification === 'none' && modern.record.meta.runClassification === 'none'
+          && modern.lines.some((line) => line.startsWith('Run classification: none (labviewBenchmarkActor.runClassification;')),
+          `unset, the capture records none (got ${JSON.stringify(modern.record.meta)})`);
+        configStore.runClassification = 'actor-framework-benchmark';
         const high = await launch(240, 'ffmpeg version 7.1 Copyright (c) 2000-2024 the FFmpeg developers\n');
+        assert(high.meta.runClassification === 'actor-framework-benchmark' && high.record.meta.runClassification === 'actor-framework-benchmark',
+          `the capture records the workspace's classification (got ${JSON.stringify(high.record.meta)})`);
+        configStore.runClassification = 'Actor-Framework-Benchmark';
         assert(high.args === '-y -f gdigrab -framerate 240 -i desktop -fps_mode passthrough -f image2pipe -c:v png pipe:1' && high.meta.framesPerSecond === 240 && high.record.fps === 240,
           `a maximum above 30 is accepted and recorded, since the maximum has no upper limit (got ${high.args})`);
         const unset = await launch(undefined, '');
+        assert(unset.record.meta.runClassification === 'none', 'an unknown classification records none');
+        delete configStore.runClassification;
         assert(unset.args === '-y -f gdigrab -framerate 12 -i desktop -vsync passthrough -f image2pipe -c:v png pipe:1' && unset.meta.framesPerSecond === 12 && unset.record.fps === 12,
           `with captureMaxFps unset the maximum is 12, and an ffmpeg that names no version takes -vsync (got ${unset.args})`);
         delete configStore.labviewPath;
