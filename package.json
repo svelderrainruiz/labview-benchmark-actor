@@ -345,6 +345,15 @@
           ],
           "markdownDescription": "What the captures of this workspace are for. Each capture records this value in its `capture.json` when it starts; changing it later does not change a recorded capture. A finding can be filed as a public GitHub issue only when its capture recorded an icon editor or Actor Framework test or benchmark run that matches the filing. Set it in the workspace settings: a value in User or folder settings is ignored, and the capture records `none`."
         },
+        "labviewBenchmarkActor.machineSbomCopies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine",
+          "markdownDescription": "Absolute folders of this machine's icon editor and Actor Framework plugins copies. At every capture Start, LBA rebuilds the machine SBOM `%LOCALAPPDATA%\\VITechnologies\\ecosystem\\sbom\\machine.cdx.json` (CycloneDX 1.5) from each copy's `runner_dependencies.vipc` with the VIPM CLI, which needs VIPM Pro. The SBOM stays on this machine; a filed issue carries only its SHA-256. When the list is empty, VIPM is not Pro or the VIPM CLI fails, the capture still starts but the SBOM is absent, and no finding can be filed as an issue until a later Start writes it."
+        },
         "labviewBenchmarkActor.captureStorageRoot": {
           "type": "string",
           "default": "",
@@ -468,7 +477,7 @@
     "release:check-components": "node scripts/release-components.mjs",
     "ci:local:quick": "node scripts/local-continuous-kpi.mjs --quick",
     "ci:local": "node scripts/local-continuous-kpi.mjs",
-    "test": "npm run compile && node test/approvals.mjs && node test/approvals-helper.mjs && node test/extension-activation.mjs && node test/trace-inbox.mjs && node test/trace-collect.mjs && node test/trace-lifecycle.mjs && node test/frame-source-watch.mjs && node test/frame-grab-times.mjs && node test/capture-tdms.mjs && node test/viewer-render.mjs && node test/viewer-plain-render.mjs && node test/panels-render.mjs && node test/active-capture-mcp.mjs && node test/correlated-capture.mjs && node test/local-model-loop.mjs && node test/local-model-loop-reference.mjs && node test/mcp-server.mjs && node test/ollama-mcp-bridge.mjs && node test/human-task-runner.mjs && node test/process-command.mjs && node test/lbabus-path.mjs && node test/local-kpi-core.mjs && node test/branch-coverage.mjs && node test/experiment-governance.mjs && node test/release-risk.mjs && node test/release-components.mjs && node test/drs-pin.mjs && node test/drs-runtime.mjs && node test/drs-trace-check-real.mjs && node test/github-issue-writer.mjs && node test/issue-filing.mjs && node test/finding-drafts.mjs && node test/verify-reviewer-infrastructure.mjs && node test/normalize-vsix.mjs && node test/verify-published-vsix.mjs && node test/wiki-submission.mjs && node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md",
+    "test": "npm run compile && node test/approvals.mjs && node test/approvals-helper.mjs && node test/extension-activation.mjs && node test/trace-inbox.mjs && node test/trace-collect.mjs && node test/trace-lifecycle.mjs && node test/frame-source-watch.mjs && node test/frame-grab-times.mjs && node test/capture-tdms.mjs && node test/viewer-render.mjs && node test/viewer-plain-render.mjs && node test/panels-render.mjs && node test/active-capture-mcp.mjs && node test/correlated-capture.mjs && node test/local-model-loop.mjs && node test/local-model-loop-reference.mjs && node test/mcp-server.mjs && node test/ollama-mcp-bridge.mjs && node test/human-task-runner.mjs && node test/process-command.mjs && node test/lbabus-path.mjs && node test/local-kpi-core.mjs && node test/branch-coverage.mjs && node test/experiment-governance.mjs && node test/release-risk.mjs && node test/release-components.mjs && node test/drs-pin.mjs && node test/drs-runtime.mjs && node test/drs-trace-check-real.mjs && node test/github-issue-writer.mjs && node test/issue-filing.mjs && node test/finding-drafts.mjs && node test/machine-sbom.mjs && node test/verify-reviewer-infrastructure.mjs && node test/normalize-vsix.mjs && node test/verify-published-vsix.mjs && node test/wiki-submission.mjs && node scripts/mcpToolDoc.mjs --check docs/mcp-tools.md",
     "approve": "node scripts/approve.mjs",
     "package": "vsce package --out labview-benchmark-actor.vsix && node scripts/normalize-vsix.mjs labview-benchmark-actor.vsix",
     "test:coverage": "node scripts/coverage.mjs",

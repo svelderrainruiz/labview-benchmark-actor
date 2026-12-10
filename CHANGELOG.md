@@ -13,8 +13,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   capture recorded a matching icon editor or Actor Framework test or benchmark run.
 - **File Findings from Run** (#205, LBA-REQ-134; Windows): the pinned DIAdem Reviewer Station (v0.3.0 or later)
   drafts a run's findings read-only; you choose which to file and in which allowlisted repository, and each is
-  previewed and confirmed on its own, or added as a comment to the open issue with the same fingerprint. Filing stays
-  refused until the machine SBOM (#242) is in place.
+  previewed and confirmed on its own, or added as a comment to the open issue with the same fingerprint. Filing needs the
+  machine SBOM that the run's capture Start recorded (#242).
+- Machine SBOM at capture Start (#242, LBA-REQ-142). Every capture Start rebuilds
+  `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`, one CycloneDX 1.5 document for the machine, from the
+  `runner_dependencies.vipc` of each plugins copy listed in the new `labviewBenchmarkActor.machineSbomCopies` setting,
+  with `vipm sbom` (VIPM Pro required). The SBOM stays on the machine. When it cannot be built (no copies, VIPM
+  Community, a VIPM error or timeout), the capture still starts, the SBOM is absent, and `capture.json` records why.
+  Issue filing gets only the SHA-256, from the exported `machineSbomProvider`, which is bound to the run's recorded
+  digest and is refused while the SBOM is absent, invalid or rebuilt by a later Start. An OS-held named pipe serializes
+  rebuilds across VS Code windows.
 
 ## [3.1.0] - 2026-12-10
 

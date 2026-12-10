@@ -82,9 +82,11 @@ transport is unresolved (#221).
 
 ## Consequences and verification
 
-No command calls the pipeline yet (#205, #208), and no machine-SBOM provider
-exists yet (ecosystem installer work), so live filing is impossible until
-both land. That is intended. Screenshots stay refused until #221 is resolved.
+File Findings from Run (#205, LBA-REQ-134) calls the pipeline, so a confirmed
+preview writes to the public repository. It passes the LBA-REQ-142 provider
+(`machineSbomProvider`, #242) bound to the SBOM digest that the run's capture
+Start recorded, and the provider is checked again after confirmation; #208 must
+pass it too. Native end-to-end filing on a real station is not yet accepted. Screenshots stay refused until #221 is resolved.
 A request cannot reclassify a run: on 10 Dec the operator required the
 classification recorded at capture Start, so a capture made before the
 setting existed, or under `none`, can never be filed. The record is a local

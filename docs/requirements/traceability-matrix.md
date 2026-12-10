@@ -142,5 +142,6 @@
 | LBA-REQ-133 | Public evidence is limited, redacted and previewed, and needs the machine's SBOM | Planned | §3.13 Issue-filing pipeline | ADR-0105 | T-133 | 4 |
 | LBA-REQ-134 | Findings drafts from the pinned station are chosen and filed one by one | Planned | §3.14 Findings-draft | — | T-134 | 7 |
 | LBA-REQ-141 | Post-Stop NI trace inbox attachment | Planned | §3.12 Trace inbox boundary | ADR-0102, ADR-0103, ADR-0104 | T-141 | 18 |
+| LBA-REQ-142 | The machine SBOM is rebuilt at every capture Start and gates filing | Planned | §3.13 Issue-filing pipeline | — | T-142 | 6 |
 
-_Generated for 135 requirements._
+_Generated for 136 requirements._

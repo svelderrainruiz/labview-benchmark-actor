@@ -27,6 +27,9 @@ const brokenGsRoot = join(tmpdir(), 'lba-nonexistent-gs2-xyz');
 // LBA-REQ-141: a Windows host's own %USERPROFILE%\NITraces would switch the capture tests to the trace inbox, so they
 // run under a synthetic profile without one (the T-141 test below creates its own).
 if (process.platform === 'win32') process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'lba-test-profile-'));
+// LBA-REQ-142: every capture Start rebuilds %LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json, so the
+// tests use a synthetic LOCALAPPDATA and never touch the host's machine SBOM.
+if (process.platform === 'win32') process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), 'lba-test-localappdata-'));
 
 const compiled = join(here, '..', 'out', 'extension.js');
 if (!existsSync(compiled)) {
@@ -77,6 +80,7 @@ const configStore = { captureMinFreeGiB: 0, captureRingMiB: 16 };
 const userConfigStore = {};
 const taskProviders = [];
 let agentsContentProvider = null;
+let githubSession;
 const mockVscode = {
   window: {
     createOutputChannel: () => ({ append() {}, appendLine(line) { outputLines.push(String(line)); }, show() {}, dispose() {} }),
@@ -165,7 +169,11 @@ const mockVscode = {
     },
     parse: (s) => ({ toString: () => s, path: s, scheme: String(s).split(':')[0] }),
     file: (p) => ({ path: p, fsPath: p, scheme: 'file', toString: () => p }),
+    from: ({ scheme, path }) => ({ scheme, path, toString: () => `${scheme}:${path}` }),
   },
+  EventEmitter: class { event = () => ({ dispose() {} }); fire() {} dispose() {} },
+  // LBA-REQ-131: no GitHub session unless a test provides one.
+  authentication: { getSession: async (...args) => githubSession?.(...args) },
   commands: {
     registerCommand: (id, handler) => {
       registered.push({ id, handler });
@@ -200,8 +208,8 @@ const mockVscode = {
     clipboard: { writeText: async (text) => { clipboardWrites.push(text); } },
   },
   workspace: {
-    registerTextDocumentContentProvider: (_scheme, provider) => {
-      agentsContentProvider = provider;
+    registerTextDocumentContentProvider: (scheme, provider) => {
+      if (scheme !== 'lba-filing-preview') agentsContentProvider = provider;
       return { dispose() {} };
     },
     getConfiguration: () => ({
@@ -667,6 +675,62 @@ try {
         'the preselected draft is checked and the run\'s plugin repository is proposed first among the allowed targets');
         assert(/1 refused/.test(warnMessages.at(-1)) && outputLines.some((line) => line.includes(fingerprint) && /refused: Issue filing refused: sign in to GitHub/.test(line)),
           'without a VS Code GitHub session the finding is refused, with its fingerprint in Output');
+        // #242: signed in, the SBOM record of this run's capture Start decides whether anything reaches GitHub.
+        {
+          const savedLad = process.env.LOCALAPPDATA;
+          const savedFetch = globalThis.fetch;
+          const { showInformationMessage, showWarningMessage } = mockVscode.window;
+          process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), 'lba-test-filing-lad-'));
+          const sbomDir = join(process.env.LOCALAPPDATA, 'VITechnologies', 'ecosystem', 'sbom');
+          mkdirSync(sbomDir, { recursive: true });
+          const sbomBytes = JSON.stringify({ bomFormat: 'CycloneDX', specVersion: '1.5', metadata: {}, components: [{ type: 'library', name: 'oglib' }] });
+          writeFileSync(join(sbomDir, 'machine.cdx.json'), sbomBytes);
+          const digest = createHash('sha256').update(sbomBytes).digest('hex');
+          const ie = 'labview-benchmark-actor-plugins/labview-icon-editor';
+          const requests = [];
+          globalThis.fetch = async (url, init) => {
+            requests.push({ url, method: init.method, body: init.body, auth: init.headers.Authorization });
+            const { pathname } = new URL(url);
+            const body = init.method === 'GET'
+              ? (pathname.endsWith('/issues') ? [] : { full_name: pathname.replace('/repos/', ''), permissions: { push: true } })
+              : { number: 77, html_url: `https://github.com/${ie}/issues/77`, labels: (JSON.parse(init.body).labels ?? []).map((name) => ({ name })) };
+            return { status: init.method === 'GET' ? 200 : 201, json: async () => body };
+          };
+          githubSession = async () => ({ accessToken: 'test-token', account: { id: '7', label: 'octo-dev' } });
+          mockVscode.window.showInformationMessage = (message, ...rest) => (/^Read the whole preview/.test(message)
+            ? Promise.resolve('Review complete') : showInformationMessage(message, ...rest));
+          mockVscode.window.showWarningMessage = (message, ...rest) => (rest[0]?.modal && /^File this issue on /.test(message)
+            ? Promise.resolve(`File issue on ${ie}`) : showWarningMessage(message, ...rest));
+          const fileWithRecord = async (machineSbom) => {
+            const meta = { runClassification: 'labview-icon-editor-test', ...(machineSbom ? { machineSbom } : {}) };
+            writeFileSync(join(runDirs[1], 'capture.json'), JSON.stringify({ meta }));
+            utimesSync(join(runDirs[1], 'capture.json'), 2, 2);
+            requests.length = 0;
+            quickPickQueue.push((items) => items.filter((item) => item.picked), (items) => items[0]);
+            await fileFindings('latest');
+          };
+          try {
+            for (const [record, why] of [[undefined, 'no record'], [{ status: 'absent', reason: 'VIPM Pro not found' }, 'an absent record'],
+              [{ status: 'present', sha256: 'b'.repeat(64) }, 'a stale record']]) {
+              const lines = outputLines.length;
+              await fileWithRecord(record);
+              assert(requests.length === 0 && /1 refused/.test(warnMessages.at(-1))
+                && outputLines.slice(lines).some((line) => line.includes(fingerprint) && /no valid SBOM exists for this machine/.test(line)),
+              `${why} refuses with zero GitHub requests`);
+            }
+            await fileWithRecord({ status: 'present', sha256: digest });
+            const posts = requests.filter((r) => r.method === 'POST');
+            assert(posts.length === 1 && posts[0].url === `https://api.github.com/repos/${ie}/issues`
+              && JSON.parse(posts[0].body).body.includes(`LBA machine SBOM: sha256:${digest}`)
+              && requests.every((r) => r.auth === 'Bearer test-token') && /1 filed/.test(infoMessages.at(-1)),
+            'the matching record files one issue as the signed-in account, carrying the recorded SBOM digest');
+          } finally {
+            githubSession = undefined;
+            globalThis.fetch = savedFetch;
+            Object.assign(mockVscode.window, { showInformationMessage, showWarningMessage });
+            if (savedLad === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = savedLad;
+          }
+        }
         // #205: reopening the run clears the earlier review's root before the station starts; this fake station records
         // no new root, so the earlier one can no longer be used.
         await capture('latest');
@@ -3058,6 +3122,10 @@ try {
         assert(modern.meta.runClassification === 'none' && modern.record.meta.runClassification === 'none'
           && modern.lines.some((line) => line.startsWith('Run classification: none (labviewBenchmarkActor.runClassification in workspace settings;')),
           `unset, the capture records none (got ${JSON.stringify(modern.record.meta)})`);
+        // LBA-REQ-142: with no plugins copies configured, Start still captures and records the machine SBOM as absent.
+        assert(modern.meta.machineSbom?.status === 'absent' && modern.record.meta.machineSbom?.status === 'absent' && modern.meta.machineSbom.sha256 === undefined
+          && modern.lines.some((line) => line.startsWith('Machine SBOM: absent (') && line.endsWith('issue filing is refused until a capture Start writes it.')),
+          `without copies, the machine SBOM is recorded absent (got ${JSON.stringify(modern.record.meta.machineSbom)})`);
         configStore.runClassification = 'actor-framework-benchmark';
         const high = await launch(240, 'ffmpeg version 7.1 Copyright (c) 2000-2024 the FFmpeg developers\n');
         assert(high.meta.runClassification === 'actor-framework-benchmark' && high.record.meta.runClassification === 'actor-framework-benchmark',

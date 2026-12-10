@@ -296,14 +296,14 @@ The controlled state of the repository's configuration items, derived from the r
 
 | Configuration item class | Count | Register |
 | --- | --- | --- |
-| Requirements (total) | 135 | docs/requirements/srs.md, rtm.csv |
-| — Status: Planned | 20 | rtm.csv |
+| Requirements (total) | 136 | docs/requirements/srs.md, rtm.csv |
+| — Status: Planned | 21 | rtm.csv |
 | — Status: Proven | 114 | rtm.csv |
 | — Status: Superseded | 1 | rtm.csv |
 | Architecture decisions (ADRs) | 105 | docs/architecture/adr/README.md |
 | Governed gates | 224 | experiments/verify-local-gates.mjs |
 | Correspondence rules | 7 | experiments/reqs-coverage/verify-correspondences.mjs |
-| Governed test items | 135 | docs/testing/test-plan.md |
+| Governed test items | 136 | docs/testing/test-plan.md |
 
 Baselines are cut on the `main` branch via SemVer tags (GitFlow); each release is keyless-signed and
 corroborated across planes before publication (see `docs/cm/cm-plan.md` and the release procedure).
@@ -320,4 +320,4 @@ the same correspondence graph (ADR-0013).
 `node experiments/reqs-coverage/generate-test-report.mjs` rewrites this file; `--check` (the
 `test-report-current` gate) fails closed on drift, so the report can never silently lag the apparatus.
 
-_Generated from 224 gates, 7 correspondence rules, 135 requirements, 105 ADRs, 135 test items._
+_Generated from 224 gates, 7 correspondence rules, 136 requirements, 105 ADRs, 136 test items._

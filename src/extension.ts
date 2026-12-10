@@ -103,6 +103,7 @@ import { fileFindingsFromRun, findingsResultLines } from './findingDrafts';
 import { GitHubIssueWriter } from './githubIssueWriter';
 import { fileWithConfirmation } from './issueFiling';
 import { createVsCodeConfirm, type FilingIdentity, signInForFiling } from './issueFilingVsCode';
+import { machineSbomPath, machineSbomProvider, readRecordedMachineSbom, regenerateMachineSbom } from './machineSbom';
 
 // Re-exported: these moved into vscode-free modules shared with the local-model loop CLI (#134 slice 4).
 export { assembleCaptureFromDir, AssembleCaptureExtras, frameFilesInSequence, readResourceSamples } from './captureAssemble';
@@ -1571,6 +1572,12 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
       return;
     }
   }
+  // LBA-REQ-142: rebuild the machine SBOM before anything is launched; a failure leaves it absent and never stops Start.
+  output.appendLine('Machine SBOM: rebuilding it with the VIPM CLI.');
+  const machineSbom = await regenerateMachineSbom({ file: machineSbomPath(), copies: captureCfg<unknown>('machineSbomCopies', []) });
+  output.appendLine(machineSbom.status === 'present'
+    ? `Machine SBOM: sha256:${machineSbom.sha256} (VIPM ${machineSbom.vipmEdition}; the SBOM stays on this machine).`
+    : `Machine SBOM: absent (${machineSbom.reason}); issue filing is refused until a capture Start writes it.`);
   const runId = newCaptureRunId();
   const dir = path.join(capturesDir, `run-${runId}`);
   const framePattern = path.join(dir, 'frame-%05d.png');
@@ -1616,6 +1623,7 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
   // Only a workspace-level value classifies a run; a User-settings value would classify every workspace.
   const classificationSetting = vscode.workspace.getConfiguration('labviewBenchmarkActor').inspect<string>('runClassification');
   captureMetadata.runClassification = runClassificationSetting(classificationSetting?.workspaceValue);
+  captureMetadata.machineSbom = machineSbom;
   output.appendLine(`Run classification: ${captureMetadata.runClassification} (labviewBenchmarkActor.runClassification in workspace settings; only a test or benchmark classification can be filed as an issue).`);
   writeFileSync(
     path.join(dir, 'capture-meta.json'),
@@ -3412,6 +3420,7 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
             redaction: { userNames: [userInfo().username, path.basename(homedir())].filter(Boolean) },
             confirm: findingsConfirm,
             recordedRun,
+            machineSbom: machineSbomProvider(readRecordedMachineSbom(capture.dir)),
             beforeWrite: () => signedIn.assertUnchanged(),
           });
         },
