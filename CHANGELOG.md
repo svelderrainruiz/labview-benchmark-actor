@@ -17,8 +17,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   with `vipm sbom` (VIPM Pro required). The SBOM stays on the machine. When it cannot be built (no copies, VIPM
   Community, a VIPM error or timeout), the capture still starts, the SBOM is absent, and `capture.json` records why.
   Issue filing gets only the SHA-256, from the exported `machineSbomProvider`, which is bound to the run's recorded
-  digest and is refused while the SBOM is absent, invalid or rebuilt by a later Start. A lock file serializes rebuilds
-  across VS Code windows.
+  digest and is refused while the SBOM is absent, invalid or rebuilt by a later Start. An OS-held named pipe serializes
+  rebuilds across VS Code windows.
 
 ## [3.1.0] - 2026-12-10
 

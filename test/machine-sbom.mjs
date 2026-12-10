@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -322,10 +323,9 @@ try {
     cases++;
   }
 
-  // One lock file serializes delete, generate, publish and hash across VS Code windows on this machine.
-  const lockFile = `${sbomFile}.lock`;
+  // One OS-held lock (a named pipe or abstract socket) serializes delete, generate, publish and hash across processes.
   {
-    // Two Starts at once: the second waits for the first, then rebuilds; each records its own generation's digest.
+    // Two Starts at once in one process: the second waits for the first, then rebuilds; each records its own digest.
     write(valid());
     const [first, second] = await Promise.all([regenerate(fakeVipm(), [ie]), regenerate(fakeVipm(), [ie])]);
     assert.equal(first.status, 'present');
@@ -333,34 +333,89 @@ try {
     assert.notEqual(first.sha256, second.sha256);
     assert.deepEqual(checkMachineSbom(sbomFile), { ok: true, sha256: second.sha256 });
     await assert.rejects(machineSbomProvider(first, sbomFile)(), /record is stale/);
-    assert.deepEqual(readdirSync(dirname(sbomFile)), ['machine.cdx.json'], 'the lock is released');
+    assert.deepEqual(readdirSync(dirname(sbomFile)), ['machine.cdx.json'], 'nothing but the SBOM is left');
     cases++;
   }
+  const child = (script, ...args) => {
+    const proc = spawn(process.execPath, ['--input-type=module', '-e', script, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let stdout = '';
+    proc.stdout.on('data', (chunk) => { stdout += chunk; });
+    const line = () => new Promise((resolve) => { const poll = () => (stdout.includes('\n') ? resolve(stdout) : setTimeout(poll, 20)); poll(); });
+    const exit = new Promise((resolve) => proc.on('exit', (code) => resolve({ code, stdout })));
+    return { proc, line, exit };
+  };
+  const moduleUrl = JSON.stringify(new URL('../out/machineSbom.js', import.meta.url).href);
   {
-    // A live lock held past the wait: absent, and the other Start's lock and file are left alone.
-    writeFileSync(lockFile, 'other');
+    // Another process holds the lock: this Start waits, then records absent without calling VIPM. When that process
+    // dies (a crash), the OS releases the lock and the next Start rebuilds; there is no lock file to recover.
+    const holder = child(`import { createServer } from 'node:net'; import m from ${moduleUrl};
+      createServer().listen(m.machineSbomLockName(process.argv[1]), () => console.log('held'));`, sbomFile);
+    assert.match(await holder.line(), /held/);
     const vipm = fakeVipm();
-    const record = await regenerateMachineSbom({ file: sbomFile, copies: [ie], run: vipm.run, now, lockWaitMs: 0 });
+    const record = await regenerateMachineSbom({ file: sbomFile, copies: [ie], run: vipm.run, now, lockWaitMs: 300 });
     assert.equal(record.status, 'absent');
     assert.match(record.reason, /another capture Start is still rebuilding the machine SBOM/);
     assert.equal(vipm.calls.length, 0);
-    assert.equal(readFileSync(lockFile, 'utf8'), 'other');
-    assert.equal(checkMachineSbom(sbomFile).ok, true);
-    // A lock left by a crash (older than lockStaleMs) is removed and the rebuild goes ahead.
-    utimesSync(lockFile, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+    assert.equal(checkMachineSbom(sbomFile).ok, true, 'the other Start\'s SBOM is left alone');
+    holder.proc.kill('SIGKILL');
+    await holder.exit;
     assert.equal((await regenerate(fakeVipm(), [ie])).status, 'present');
-    assert.equal(existsSync(lockFile), false);
     cases++;
   }
   {
-    // A lock removed by someone else mid-rebuild is not an error; the folder cannot be created: absent.
-    const vipm = fakeVipm({ sbom: () => { rmSync(lockFile, { force: true }); return { code: 0 }; } });
-    assert.equal((await regenerate(vipm, [ie])).status, 'present');
+    // Two separate processes rebuild at once: their VIPM calls never overlap, and each records a valid generation.
+    const log = join(root, 'overlap.log');
+    writeFileSync(log, '');
+    const script = `import { appendFileSync, writeFileSync } from 'node:fs'; import m from ${moduleUrl};
+      const [file, copy, log, bom] = process.argv.slice(1);
+      const run = async (args) => {
+        appendFileSync(log, 'start\\n');
+        await new Promise((r) => setTimeout(r, 150));
+        if (args[0] === 'sbom') writeFileSync(args[args.indexOf('--output') + 1], bom);
+        appendFileSync(log, 'end\\n');
+        return { code: 0, stdout: JSON.stringify({ edition: 'Professional' }), timedOut: false };
+      };
+      console.log(JSON.stringify(await m.regenerateMachineSbom({ file, copies: [copy], run })));`;
+    const bom = JSON.stringify(boms['labview-icon-editor']);
+    const runs = [child(script, sbomFile, ie, log, bom), child(script, sbomFile, ie, log, bom)];
+    const records = (await Promise.all(runs.map((r) => r.exit))).map(({ code, stdout }) => { assert.equal(code, 0); return JSON.parse(stdout); });
+    assert.deepEqual(records.map((r) => r.status), ['present', 'present']);
+    assert.notEqual(records[0].sha256, records[1].sha256);
+    assert.ok(records.some((r) => r.sha256 === checkMachineSbom(sbomFile).sha256));
+    assert.match(readFileSync(log, 'utf8'), /^(start\nend\n){4}$/, 'no VIPM call overlaps another process\'s rebuild');
+    cases++;
+  }
+  {
+    // The folder cannot be created: absent.
     const blocker = join(root, 'a-file');
     writeFileSync(blocker, '');
     const record = await regenerateMachineSbom({ file: join(blocker, 'sbom', 'machine.cdx.json'), copies: [ie], run: fakeVipm().run, now });
     noPath(record);
     assert.match(record.reason, /the machine SBOM folder could not be created \([A-Z]+\)/);
+    cases++;
+  }
+  {
+    // Copies in folders of the same name get distinct product names, so their products and dependencies stay apart.
+    const twin = copy(join('other', 'labview-icon-editor'), join('.github', 'actions', 'apply-vipc', 'runner_dependencies.vipc'));
+    const vipm = fakeVipm({ sbom: (name) => ({ code: 0, text: JSON.stringify(vipmBom(name, name === 'labview-icon-editor' ? [shared] : [])) }) });
+    const record = await regenerate(vipm, [ie, twin]);
+    assert.equal(record.status, 'present');
+    assert.deepEqual(vipm.calls.slice(1).map((c) => c.args[c.args.indexOf('--product-name') + 1]), ['labview-icon-editor', 'labview-icon-editor-2']);
+    assert.deepEqual(JSON.parse(readFileSync(sbomFile, 'utf8')).dependencies, [
+      { ref: 'lba-machine', dependsOn: ['pkg:vipm/labview-icon-editor', 'pkg:vipm/labview-icon-editor-2'] },
+      { ref: 'pkg:vipm/labview-icon-editor', dependsOn: [shared['bom-ref']] },
+      { ref: 'pkg:vipm/labview-icon-editor-2', dependsOn: [] },
+    ]);
+    // Combined directly, two identical products still stay two components with their own dependency rows.
+    const same = combineCycloneDx([
+      { name: 'src', bom: vipmBom('src', [shared]) }, { name: 'src', bom: vipmBom('src', []) },
+    ], 't', 'urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79');
+    assert.deepEqual(same.components.map((c) => c['bom-ref']), ['pkg:vipm/src', shared['bom-ref'], 'copy-1:pkg:vipm/src']);
+    assert.deepEqual(same.dependencies, [
+      { ref: 'lba-machine', dependsOn: ['pkg:vipm/src', 'copy-1:pkg:vipm/src'] },
+      { ref: 'pkg:vipm/src', dependsOn: [shared['bom-ref']] },
+      { ref: 'copy-1:pkg:vipm/src', dependsOn: [] },
+    ]);
     cases++;
   }
 

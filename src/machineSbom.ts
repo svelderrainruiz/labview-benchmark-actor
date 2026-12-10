@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
 import * as path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -19,7 +20,6 @@ export const RUNNER_VIPC_CANDIDATES: readonly string[] = Object.freeze([
   'runner_dependencies.vipc',
 ]);
 export const VIPM_TIMEOUT_SECONDS = 120;
-export const MACHINE_SBOM_LOCK_STALE_MS = 30 * 60 * 1000;
 const LOCK_POLL_MS = 200;
 const MACHINE_REF = 'lba-machine';
 
@@ -151,8 +151,6 @@ export interface RegenerateMachineSbomOptions {
   readonly timeoutSeconds?: number;
   /** How long to wait for another window's rebuild; default the per-call VIPM timeout plus 30 s. */
   readonly lockWaitMs?: number;
-  /** A lock file older than this is left over from a crash and is removed; default 30 minutes. */
-  readonly lockStaleMs?: number;
 }
 
 const vipmFailure = (command: string, result: VipmRun): string => {
@@ -208,36 +206,37 @@ export async function regenerateMachineSbom(options: RegenerateMachineSbomOption
   } catch (error) {
     return absent(`the machine SBOM folder could not be created (${(error as NodeJS.ErrnoException).code})`);
   }
-  // Every VS Code window on this machine shares the file, so delete, generate, publish and hash run under one lock file.
-  const lock = `${file}.lock`;
-  const token = randomUUID();
+  // Every VS Code window on this machine shares the file, so delete, generate, publish and hash run while this process
+  // listens on a named pipe (Windows) or abstract socket (Linux) derived from the file. Listening is exclusive and the
+  // OS releases it when the process ends, so a crash leaves no lock to recover and no process can take another's.
   const deadline = Date.now() + (options.lockWaitMs ?? timeoutMs);
-  const staleMs = options.lockStaleMs ?? MACHINE_SBOM_LOCK_STALE_MS;
+  let lock: Server;
   for (;;) {
-    try {
-      writeFileSync(lock, token, { flag: 'wx' });
-      break;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST') return absent(`the machine SBOM lock could not be taken (${code})`);
-    }
-    try {
-      if (Date.now() - statSync(lock).mtimeMs > staleMs) rmSync(lock, { force: true });
-    } catch {
-      // Released meanwhile: try again.
-    }
+    lock = createServer();
+    const code = await new Promise<string | undefined>((resolve) => {
+      const failed = (error: NodeJS.ErrnoException): void => resolve(error.code);
+      lock.once('error', failed);
+      lock.listen(machineSbomLockName(file), () => {
+        lock.off('error', failed);
+        resolve(undefined);
+      });
+    });
+    if (code === undefined) break;
+    if (code !== 'EADDRINUSE') return absent(`the machine SBOM lock could not be taken (${code})`);
     if (Date.now() >= deadline) return absent('another capture Start is still rebuilding the machine SBOM');
     await delay(LOCK_POLL_MS);
   }
   try {
     return await rebuildMachineSbom(file, options, timeoutSeconds, timeoutMs, generatedAt, absent);
   } finally {
-    try {
-      if (readFileSync(lock, 'utf8') === token) rmSync(lock, { force: true });
-    } catch {
-      // Already removed as stale by another Start.
-    }
+    lock.close();
   }
+}
+
+/** The cross-process lock for one machine SBOM file: a Windows named pipe, or a Linux abstract socket. */
+export function machineSbomLockName(file: string): string {
+  const id = createHash('sha256').update(process.platform === 'win32' ? file.toLowerCase() : file).digest('hex').slice(0, 32);
+  return process.platform === 'win32' ? `\\\\?\\pipe\\lba-machine-sbom-${id}` : `\0lba-machine-sbom-${id}`;
 }
 
 type Absent = (reason: string, extra?: Partial<MachineSbomRecord>) => MachineSbomRecord;
@@ -262,7 +261,11 @@ async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOp
   for (const copy of copies) {
     const vipc = runnerVipc(copy);
     if (!vipc) return absent(`the copy ${path.basename(copy)} has no single runner_dependencies.vipc`);
-    inputs.push({ name: path.basename(copy), vipc });
+    // VIPM derives the product's bom-ref from --product-name, so copies in folders of the same name get -2, -3, ...
+    const base = path.basename(copy);
+    let name = base;
+    for (let n = 2; inputs.some((input) => input.name.toLowerCase() === name.toLowerCase()); n += 1) name = `${base}-${n}`;
+    inputs.push({ name, vipc });
   }
 
   const about = await run(['--json', 'about'], timeoutMs);
@@ -332,7 +335,7 @@ export function combineCycloneDx(parts: readonly { readonly name: string; readon
   const toolComponents: unknown[] = [];
   const legacyTools: unknown[] = [];
   const rootDependsOn: string[] = [];
-  const add = (component: Record<string, unknown>, rename: Map<string, string>, prefix: string): string | undefined => {
+  const add = (component: Record<string, unknown>, rename: Map<string, string>, prefix: string, distinct = false): string | undefined => {
     const ref = typeof component['bom-ref'] === 'string' ? component['bom-ref'] : undefined;
     if (ref === undefined) {
       const key = canonical(component);
@@ -344,7 +347,7 @@ export function combineCycloneDx(parts: readonly { readonly name: string; readon
     }
     const content = canonical(component);
     const existing = byRef.get(ref);
-    if (existing === undefined || existing === content) {
+    if (existing === undefined || (!distinct && existing === content)) {
       if (existing === undefined) {
         byRef.set(ref, content);
         components.push(component);
@@ -367,7 +370,8 @@ export function combineCycloneDx(parts: readonly { readonly name: string; readon
       ? { ...metadata.component }
       : { type: 'application', name: part.name };
     if (typeof product['bom-ref'] !== 'string') product['bom-ref'] = `${prefix}:${part.name}`;
-    const productRef = add(product, rename, prefix);
+    // Each copy's product stays its own component, so its dependency row is never merged with another copy's.
+    const productRef = add(product, rename, prefix, true);
     if (productRef) rootDependsOn.push(productRef);
     for (const component of Array.isArray(part.bom.components) ? part.bom.components : []) {
       if (isObject(component)) add(component, rename, prefix);
