@@ -386,6 +386,16 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
     const decision = await deps.confirm(preview);
     if (decision !== 'confirm') return { outcome: 'cancelled', preview };
     if (deps.beforeWrite) await deps.beforeWrite();
+    // A capture Start may rebuild or remove the SBOM while the preview is open; publish only the digest shown.
+    let sbomNow: { readonly sha256: string } | undefined;
+    try {
+      sbomNow = await deps.machineSbom();
+    } catch {
+      sbomNow = undefined;
+    }
+    if (sbomNow?.sha256 !== preview.machineSbomSha256) {
+      refuse('the machine SBOM changed while the preview was open; file again to see a fresh preview.');
+    }
     // Someone may have filed the same fingerprint while the preview was open.
     const recheck = (await deps.writer.findOpenIssuesWithLine(preview.target, footer))[0];
     if (recheck?.number !== preview.duplicate?.number) {

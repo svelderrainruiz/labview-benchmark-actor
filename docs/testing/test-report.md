@@ -296,8 +296,8 @@ The controlled state of the repository's configuration items, derived from the r
 
 | Configuration item class | Count | Register |
 | --- | --- | --- |
-| Requirements (total) | 137 | docs/requirements/srs.md, rtm.csv |
-| — Status: Planned | 22 | rtm.csv |
+| Requirements (total) | 136 | docs/requirements/srs.md, rtm.csv |
+| — Status: Planned | 21 | rtm.csv |
 | — Status: Proven | 114 | rtm.csv |
 | — Status: Superseded | 1 | rtm.csv |
 | Architecture decisions (ADRs) | 105 | docs/architecture/adr/README.md |
@@ -320,4 +320,4 @@ the same correspondence graph (ADR-0013).
 `node experiments/reqs-coverage/generate-test-report.mjs` rewrites this file; `--check` (the
 `test-report-current` gate) fails closed on drift, so the report can never silently lag the apparatus.
 
-_Generated from 224 gates, 7 correspondence rules, 137 requirements, 105 ADRs, 136 test items._
+_Generated from 224 gates, 7 correspondence rules, 136 requirements, 105 ADRs, 136 test items._

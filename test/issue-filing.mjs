@@ -314,6 +314,16 @@ for (const evidence of [undefined, 'text', { ...ok, body: 'whole run dump' }, { 
   cases++;
 }
 
+// The SBOM is checked again after confirmation; a rebuilt or removed SBOM refuses with zero writes.
+for (const second of [async () => ({ sha256: 'c'.repeat(64) }), async () => { throw new Error('removed'); }]) {
+  let calls = 0;
+  const github = fakeGitHub();
+  await refused(fileWithConfirmation(request(), deps(github, { machineSbom: () => (calls++ === 0 ? Promise.resolve({ sha256: SBOM }) : second()) })), /machine SBOM changed while the preview was open/);
+  assert.equal(calls, 2);
+  assert.deepEqual(github.writes(), []);
+  cases++;
+}
+
 // The duplicate check is repeated after confirmation; a change refuses with zero writes.
 for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
   let listed = 0;
