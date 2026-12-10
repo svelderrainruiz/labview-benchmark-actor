@@ -184,11 +184,21 @@ const corpus = [
   ['see https://host//x and km/h', 'see https://host//x and km/h'],
   ['log ///home/alice/SecretClient/run.log', 'log <local path>'],
   ['log ////srv/SecretClient', 'log <local path>'],
+  ['src vscode-resource:///home/alice/SecretClient/x and cwd=:///home/q', 'src vscode-resource:<local path>'],
+  ['keep smb://srv/share and http://x//srv/a', 'keep smb://srv/share and http://x//srv/a'],
+  ['open / SecretClient/run.vi and \\ Secret Client\\x', 'open <local path>'],
+  ['- C:  Secret Client\\run.vi', '- <local path>'],
+  ['Verdict: OK / FAIL, 3 / 4 steps, T: ok', 'Verdict: OK / FAIL, 3 / 4 steps, T: ok'],
 ];
 {
   // Linear: trailing punctuation is trimmed by a backward scan, not a regex retried at every position.
   const started = Date.now();
   assert.equal(redact('/a' + ' '.repeat(400000) + 'b', ctx), '<local path>');
+  for (const spaced of ['x / ' + ' '.repeat(200000) + 'b', 'x C: ' + ' '.repeat(200000) + 'b', '/ ' + 'a '.repeat(100000), 'a: b'.repeat(40000)]) {
+    assert.equal(redact(spaced, ctx), spaced);
+  }
+  const spacedSlashes = 'x / a'.repeat(40000);
+  assert.equal(redact(spacedSlashes, ctx), spacedSlashes);
   assert.ok(Date.now() - started < 1000, 'redaction stays linear');
   cases++;
 }
@@ -395,6 +405,16 @@ for (const [before, after] of [[[], [9]], [[9], []], [[9], [7]]]) {
     times: many.map((value) => ({ label: 't', value })), durations: many.map((value) => ({ label: 'd', value })),
     excerpts: Array(5).fill({ source: 'dett', text: 'y'.repeat(4000) }) } }), deps(github)), /65536-character limit/);
   assert.deepEqual(github.calls, []);
+  cases++;
+}
+
+// GitHub rejects titles over 256 characters; 256 previews, 257 refuses before any request.
+{
+  const github = fakeGitHub();
+  await refused(fileWithConfirmation(request({ title: 'x'.repeat(257) }), deps(github)), /longer than GitHub's 256 characters/);
+  assert.deepEqual(github.calls, []);
+  const ok = fakeGitHub();
+  assert.equal((await fileWithConfirmation(request({ title: 'x'.repeat(256) }), deps(ok))).outcome, 'filed');
   cases++;
 }
 

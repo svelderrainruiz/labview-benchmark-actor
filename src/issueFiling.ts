@@ -104,6 +104,7 @@ export class IssueFilingRefusal extends Error {}
 
 const LINE_BREAK = /\r\n|\r|\n/;
 const GITHUB_BODY_LIMIT = 65536;
+const GITHUB_TITLE_LIMIT = 256;
 // Where a path starts: a file URI; a drive, absolute or drive-relative (C:x); a UNC
 // share (\\host, or //host and ///path, never scheme://host); '~' or '~user' then a separator; or
 // a '/' or '\' that is not inside a word, number or URL.
@@ -112,8 +113,13 @@ const PATH_START = new RegExp([
   String.raw`(?<![A-Za-z0-9])[A-Za-z]:(?=[^\s:])`,
   String.raw`\\\\(?=\S)`,
   String.raw`(?<![A-Za-z0-9:/])\/{2,}(?=[^\s/])`,
+  // An empty URL host (scheme:///x) is always a local path.
+  String.raw`(?<=:)\/{3,}(?=[^\s/])`,
   String.raw`(?<![A-Za-z0-9])~[A-Za-z0-9._-]*[\\/]`,
   String.raw`(?<![A-Za-z0-9\\/])[\\/](?=[^\s\\/])`,
+  // A root or drive then spaces counts only when a later separator is glued to a name ("/ Secret Client/x").
+  String.raw`(?<![A-Za-z0-9\\/])[\\/](?=[ \t]+[^\s\\/](?:[^\\/]*[^\s\\/])?[\\/])`,
+  String.raw`(?<![A-Za-z0-9])[A-Za-z]:(?=[ \t]+[^\s\\/:](?:[^\\/:]*[^\s\\/:])?[\\/])`,
 ].join('|'), 'gi');
 const TRAILING = ` \t.,;:)*]`;
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -306,6 +312,7 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
   const redaction = { userNames: [...userNames, account] };
   const title = redact(snap.title, redaction).trim();
   if (!title) refuse('the title is empty.');
+  if (title.length > GITHUB_TITLE_LIMIT) refuse(`the title is longer than GitHub's ${GITHUB_TITLE_LIMIT} characters.`);
   const runId = redact(snap.run.id, redaction);
   const redactedBody = renderEvidence(snap.kind, snap.run.id, snap.evidence, (text) => redact(text, redaction));
   if (redactedBody.split(LINE_BREAK).some((line) => {

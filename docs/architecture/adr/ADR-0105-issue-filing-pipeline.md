@@ -38,13 +38,13 @@ transport is unresolved (#221).
   refused (`EVIDENCE_LIMITS`). Each field is redacted on its own; every field
   but the fenced excerpts is then backslash-escaped (Markdown, HTML, `@` and
   `#`), so it renders as plain text and embeds no image, link, tag, mention
-  or issue reference. A body, footer included, over GitHub's 65,536
+  or issue reference. A title over GitHub's 256 characters is refused. A body, footer included, over GitHub's 65,536
   characters is refused before any request.
 - Redaction runs before the preview, so the preview shows what is sent. In
   each line, everything from the first path start to the line end (minus
   trailing punctuation) becomes `<local path>`. A path starts at a `file://`
   URI, a drive letter followed by anything but a space or colon (`C:\x`,
-  `C:/x`, drive-relative `C:dir`), a UNC share (`\\host` or two or more slashes such as `//host` or `///home`, never
+  `C:/x`, drive-relative `C:dir`), a UNC share (`\\host`, two or more slashes such as `//host` or `///home`, or `scheme:///`; never
   `scheme://host`), `~` or `~user` then a separator, or a `/` or `\` not
   inside a word, number or URL. A file name may hold spaces, dots,
   apostrophes, quotes, backticks, `|` and extension-like text
