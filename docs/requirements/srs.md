@@ -192,7 +192,7 @@ progressively.
 | LBA-REQ-133 | The extension shall put in a filed issue or attachment only the evidence fields of operator decision 7, with local paths and user names redacted and screenshots limited to LabVIEW and icon editor or actor-framework windows, and only for runs whose capture recorded an icon editor or actor-framework test or benchmark run at Start, and only when a valid SBOM exists for the run's machine; any other run is refused for public repositories. | All four targets are public; decision 7 is a scoped exception to the metadata-only rule, and filing needs the machine's SBOM (operator, 10 Dec; ADR-0105). | Windows drive, UNC, forward-slash, drive-relative and home paths, POSIX absolute paths (from the path start to the line end), the OS user names and the GitHub login are replaced before preview; any run whose capture did not record a matching IE/AF test or benchmark classification at Start is refused before any request; the body is built only from decision 7's structured fields, with free text and unknown fields refused, one-line fields escaped to plain text, and titles over 256 and bodies over 65,536 characters refused; attachments are refused while #221 holds; no valid machine SBOM refuses before any request, and only its SHA-256 is public. | Host-free redaction corpus and refusal tests (T-133); the machine-SBOM provider is LBA-REQ-142; native acceptance pending. |
 | LBA-REQ-134 | The extension shall file a finished run's findings only from the pinned station's `drs-findings-draft@1` drafts for that run, after the developer chooses each finding and its target repository, and only through the LBA-REQ-131 to LBA-REQ-133 pipeline. |
 | LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; DRS v0.3.0 pinned (#216); VMware acceptance pending. |
-| LBA-REQ-142 | The extension shall rebuild the machine SBOM `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json` with the VIPM CLI at every capture Start, and give issue filing its lowercase SHA-256 only while that file is a CycloneDX 1.5 document whose digest is the one the run's capture Start recorded. | Filing is refused until a valid SBOM exists for the machine; it is one combined CycloneDX document built from each plugins copy's `runner_dependencies.vipc` (VIPM Pro, no Grype), stays local and is regenerated at every Start (operator, 10 Dec; #242, ecosystem#106). | Start removes the previous file, checks `vipm --json about` reports Pro, runs `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name <copy> --output <file> --timeout 120` per copy listed in `labviewBenchmarkActor.machineSbomCopies`, combines them and renames the result into place, all under a lock the OS holds for one process at a time (a named pipe); any failure leaves the SBOM absent without stopping the capture and is recorded in `capture.json` without a path; the vscode-free provider, bound to the run's recorded `machineSbom`, returns the SHA-256 of the validated bytes or a one-line refusal (record absent or stale, missing, not JSON, not CycloneDX 1.5, no metadata or components, a component type outside the 1.5 enumeration). | Host-free scripted-VIPM tests (T-142); laptop run with VIPM 26.3.2 Pro and the Community refusal. |
+| LBA-REQ-142 | The extension shall rebuild the machine SBOM `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json` with the VIPM CLI at every capture Start, and give issue filing its lowercase SHA-256 only while that file is a CycloneDX 1.5 document whose digest is the one the run's capture Start recorded. | Filing is refused until a valid SBOM exists for the machine; it is one combined CycloneDX document built from each plugins copy's `runner_dependencies.vipc` (VIPM Pro, no Grype), stays local and is regenerated at every Start (operator, 10 Dec; #242, ecosystem#106). | Start removes the previous file, checks `vipm --json about` reports Pro, runs `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name <copy> --output <file> --timeout 120` per copy listed in `labviewBenchmarkActor.machineSbomCopies` (or, when empty, the installer's `%ProgramData%\VITechnologies\ecosystem\filing.json`), merges the installer inventory `sbom\inventory.cdx.json` when present, adds the running LBA and pinned DRS as components, combines them and renames the result into place, all under a lock the OS holds for one process at a time (a named pipe); any failure leaves the SBOM absent without stopping the capture and is recorded in `capture.json` without a path; the vscode-free provider, bound to the run's recorded `machineSbom`, returns the SHA-256 of the validated bytes or a one-line refusal (record absent or stale, missing, not JSON, not CycloneDX 1.5, no metadata or components, a component type outside the 1.5 enumeration). | Host-free scripted-VIPM tests (T-142); laptop run with VIPM 26.3.2 Pro and the Community refusal. |
 
 ---
 
@@ -5203,6 +5203,26 @@ progressively.
     absent) and a crash leaves no lock to recover. Copies in folders of the
     same name get `--product-name` `<name>-2`, `-3`, and each copy's product
     stays its own component with its own dependency row.
+  - When `labviewBenchmarkActor.machineSbomCopies` is empty, the copies are
+    the `pluginsCopies` of the ecosystem installer's
+    `%ProgramData%\VITechnologies\ecosystem\filing.json` (`schema`
+    `ecosystem-filing@1`, at most 1 MiB); a missing, unreadable, non-JSON or
+    other-schema file, or an empty or non-absolute `pluginsCopies`, is
+    absent with a reason naming only `%ProgramData%` and makes no VIPM call
+    (#247, ecosystem#106).
+  - The installer inventory
+    `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json`
+    (subjects 2-4: plugins copies at pinned commits, installed programs,
+    installer kit) is merged as one more part when present: its product is a
+    component the `lba-machine` root depends on, and the combining rules
+    above apply. An inventory that exists but is not a CycloneDX 1.5 document
+    is absent before any VIPM call. A missing inventory is accepted until the
+    installer ships; it will then be required.
+  - Subject 5: the running LBA (`labview-benchmark-actor`, the extension
+    version) and the pinned DRS (`diadem-reviewer-station`, the `drs-pin.json`
+    version, with the pinned package SHA-256 as a `SHA-256` hash) are
+    `application` components the root depends on (bom-refs
+    `lba-subject:<name>`, numbered if taken). An unreadable DRS pin is absent.
   - Any failure (no copies, a copy without a single vipc, `%LOCALAPPDATA%`
     unset, VIPM not Pro, a non-zero exit, a timeout, an invalid per-copy
     document) leaves the SBOM absent; Start still captures. Start records
@@ -5226,9 +5246,10 @@ progressively.
   26.3.2 Pro built the SBOM from the two copies' vipc files and
   `VIPM_COMMUNITY_EDITION=1` gave the refusal (exit 6).
 - Change Guidance: File Findings from Run (LBA-REQ-134) passes the provider
-  the run's recorded `meta.machineSbom`; #208 must do the same. The other ecosystem#106 subjects (IE/AF build,
-  installed-programs metadata, installer kit, LBA VSIX and DRS) are not
-  claimed here; the kit must set `labviewBenchmarkActor.machineSbomCopies`.
+  the run's recorded `meta.machineSbom`; #208 must do the same. Subjects 2-4
+  come only from the installer inventory (ecosystem#106); LBA does not
+  inventory installed programs itself. Once the installer ships, a missing
+  inventory shall make the SBOM absent (#247).
 
 ## Traceability (requirement → architecture view / test)
 

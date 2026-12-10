@@ -9,6 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
  * LBA-REQ-142 (#242, operator 10 Dec): the machine SBOM that issue filing needs. One combined CycloneDX 1.5 document
  * per machine, built at every capture Start from each plugins copy's runner_dependencies.vipc with the VIPM CLI
  * (VIPM Pro required). It stays on this machine; only its SHA-256 is ever public. No vscode import: host-free.
+ * #247: when the copies setting is empty, the copies come from the ecosystem installer's filing.json; the installer's
+ * inventory SBOM (subjects 2-4) is merged in when present; the running LBA and pinned DRS are added as subject 5.
  */
 export const MACHINE_SBOM_DISPLAY_PATH = String.raw`%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`;
 export const MACHINE_SBOM_MAX_BYTES = 64 * 1024 * 1024;
@@ -28,6 +30,22 @@ export function machineSbomPath(env: NodeJS.ProcessEnv = process.env): string | 
   const base = env.LOCALAPPDATA;
   if (typeof base !== 'string' || base === '' || !path.isAbsolute(base)) return undefined;
   return path.join(base, 'VITechnologies', 'ecosystem', 'sbom', 'machine.cdx.json');
+}
+
+export const ECOSYSTEM_FILING_DISPLAY_PATH = String.raw`%ProgramData%\VITechnologies\ecosystem\filing.json`;
+export const ECOSYSTEM_INVENTORY_DISPLAY_PATH = String.raw`%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json`;
+export const ECOSYSTEM_FILING_SCHEMA = 'ecosystem-filing@1';
+const ECOSYSTEM_FILE_MAX_BYTES = 1024 * 1024;
+
+/**
+ * What the ecosystem installer (svelderrainruiz/ecosystem#106) writes under %ProgramData%: filing.json and the inventory
+ * SBOM. Undefined when ProgramData is not an absolute path.
+ */
+export function ecosystemInstallerFiles(env: NodeJS.ProcessEnv = process.env): { readonly filing: string; readonly inventory: string } | undefined {
+  const base = env.ProgramData ?? env.PROGRAMDATA;
+  if (typeof base !== 'string' || base === '' || !path.isAbsolute(base)) return undefined;
+  const root = path.join(base, 'VITechnologies', 'ecosystem');
+  return { filing: path.join(root, 'filing.json'), inventory: path.join(root, 'sbom', 'inventory.cdx.json') };
 }
 
 export type MachineSbomCheck = { readonly ok: true; readonly sha256: string } | { readonly ok: false; readonly refusal: string };
@@ -158,6 +176,10 @@ export interface RegenerateMachineSbomOptions {
   readonly file: string | undefined;
   /** labviewBenchmarkActor.machineSbomCopies: absolute folders of the icon editor and Actor Framework copies. */
   readonly copies: unknown;
+  /** The installer's filing.json and inventory SBOM (ecosystemInstallerFiles); undefined when %ProgramData% is not set. */
+  readonly installer?: { readonly filing: string; readonly inventory: string };
+  /** Subject 5: the running LBA and the pinned DRS, or why they could not be read (the SBOM is then absent). */
+  readonly subjects: readonly MachineSubject[] | string;
   readonly run?: VipmRunner;
   readonly now?: () => Date;
   readonly timeoutSeconds?: number;
@@ -172,13 +194,20 @@ const vipmFailure = (command: string, result: VipmRun): string => {
   return `${command} failed with exit code ${result.code}`;
 };
 
-/** The copies setting as unique absolute folders, or a reason it cannot be used. */
-export function machineSbomCopies(value: unknown): readonly string[] | string {
-  if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
-    return 'labviewBenchmarkActor.machineSbomCopies lists no plugins copies';
-  }
+/** A component the machine itself depends on, beside the plugins copies: the running LBA and the pinned DRS. */
+export interface MachineSubject {
+  readonly name: string;
+  readonly version: string;
+  readonly sha256?: string;
+}
+
+const emptyList = (value: unknown): boolean => value === undefined || value === null || (Array.isArray(value) && value.length === 0);
+
+/** The copies setting (or the installer's pluginsCopies, named by `source`) as unique absolute folders, or why it cannot be used. */
+export function machineSbomCopies(value: unknown, source = 'labviewBenchmarkActor.machineSbomCopies'): readonly string[] | string {
+  if (emptyList(value)) return `${source} lists no plugins copies`;
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || !path.isAbsolute(entry))) {
-    return 'labviewBenchmarkActor.machineSbomCopies must list absolute folders';
+    return `${source} must list absolute folders`;
   }
   const seen = new Set<string>();
   return (value as string[]).map((entry) => path.resolve(entry)).filter((entry) => {
@@ -264,6 +293,88 @@ export function machineSbomLockName(file: string): string {
 
 type Absent = (reason: string, extra?: Partial<MachineSbomRecord>) => MachineSbomRecord;
 
+/** A small installer file as bytes, or undefined when it does not exist; throws a path-free reason otherwise. */
+function readInstallerFile(file: string, display: string, maxBytes: number): Buffer | undefined {
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile()) throw new MachineSbomRefusal(`${display} is not a regular file`);
+    if (stat.size > maxBytes) throw new MachineSbomRefusal(`${display} is larger than ${maxBytes / (1024 * 1024)} MiB`);
+    return readFileSync(file);
+  } catch (error) {
+    if (error instanceof MachineSbomRefusal) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return undefined;
+    throw new MachineSbomRefusal(`${display} could not be read (${code ?? 'error'})`);
+  }
+}
+
+const parseJson = (bytes: Buffer, display: string): unknown => {
+  try {
+    return JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    throw new MachineSbomRefusal(`${display} is not JSON`);
+  }
+};
+
+/** The plugins copies: the setting when it lists any, otherwise the installer's filing.json pluginsCopies. */
+function resolveCopies(setting: unknown, installer: RegenerateMachineSbomOptions['installer']): readonly string[] | string {
+  if (!emptyList(setting)) return machineSbomCopies(setting);
+  const none = `labviewBenchmarkActor.machineSbomCopies lists no plugins copies and ${ECOSYSTEM_FILING_DISPLAY_PATH}`;
+  if (installer === undefined) return `${none} cannot be found (%ProgramData% is not set)`;
+  try {
+    const bytes = readInstallerFile(installer.filing, ECOSYSTEM_FILING_DISPLAY_PATH, ECOSYSTEM_FILE_MAX_BYTES);
+    if (bytes === undefined) return `${none} does not exist`;
+    const filing = parseJson(bytes, ECOSYSTEM_FILING_DISPLAY_PATH);
+    if (!isObject(filing) || filing.schema !== ECOSYSTEM_FILING_SCHEMA) {
+      return `${ECOSYSTEM_FILING_DISPLAY_PATH} is not an ${ECOSYSTEM_FILING_SCHEMA} document`;
+    }
+    return machineSbomCopies(filing.pluginsCopies, `${ECOSYSTEM_FILING_DISPLAY_PATH} pluginsCopies`);
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+/**
+ * The installer inventory (subjects 2-4), or undefined while no installer has written it. An inventory that exists but
+ * does not validate makes the SBOM absent.
+ */
+function readInventory(installer: RegenerateMachineSbomOptions['installer']): Record<string, unknown> | undefined | string {
+  if (installer === undefined) return undefined;
+  try {
+    const bytes = readInstallerFile(installer.inventory, ECOSYSTEM_INVENTORY_DISPLAY_PATH, MACHINE_SBOM_MAX_BYTES);
+    if (bytes === undefined) return undefined;
+    const bom = parseJson(bytes, ECOSYSTEM_INVENTORY_DISPLAY_PATH);
+    const problem = cycloneDxProblem(bom);
+    if (problem) return `${ECOSYSTEM_INVENTORY_DISPLAY_PATH} is not a CycloneDX ${MACHINE_SBOM_SPEC_VERSION} document (${problem})`;
+    return bom as Record<string, unknown>;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+const SUBJECT_SHA256 = /^[0-9a-f]{64}$/;
+
+/** Subject 5 as CycloneDX components the machine depends on, or why a subject is invalid. */
+function subjectComponents(subjects: readonly MachineSubject[] | string, taken: ReadonlySet<string>): Record<string, unknown>[] | string {
+  if (typeof subjects === 'string') return subjects;
+  const used = new Set(taken);
+  const components: Record<string, unknown>[] = [];
+  for (const subject of subjects) {
+    if (typeof subject.name !== 'string' || subject.name === '' || typeof subject.version !== 'string' || subject.version === '') {
+      return 'an LBA or DRS subject has no name or version';
+    }
+    if (subject.sha256 !== undefined && !SUBJECT_SHA256.test(subject.sha256)) return `the ${subject.name} digest is not a lowercase SHA-256`;
+    let ref = `lba-subject:${subject.name}`;
+    for (let n = 2; used.has(ref); n += 1) ref = `lba-subject-${n}:${subject.name}`;
+    used.add(ref);
+    components.push({
+      'bom-ref': ref, type: 'application', name: subject.name, version: subject.version,
+      ...(subject.sha256 ? { hashes: [{ alg: 'SHA-256', content: subject.sha256 }] } : {}),
+    });
+  }
+  return components;
+}
+
 async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOptions, timeoutSeconds: number, timeoutMs: number,
   generatedAt: string, absent: Absent): Promise<MachineSbomRecord> {
   const run = options.run ?? runVipm;
@@ -278,8 +389,11 @@ async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOp
     }
     return absent('the previous machine SBOM could not be removed');
   }
-  const copies = machineSbomCopies(options.copies);
+  const copies = resolveCopies(options.copies, options.installer);
   if (typeof copies === 'string') return absent(copies);
+  const inventory = readInventory(options.installer);
+  if (typeof inventory === 'string') return absent(inventory);
+  if (typeof options.subjects === 'string') return absent(options.subjects);
   const inputs: { name: string; vipc: string }[] = [];
   for (const copy of copies) {
     const vipc = runnerVipc(copy);
@@ -323,7 +437,13 @@ async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOp
       if (problem) return absent(`vipm sbom for ${input.name} wrote no CycloneDX ${MACHINE_SBOM_SPEC_VERSION} document (${problem})`, { vipmEdition: edition });
       parts.push({ name: input.name, bom: bom as Record<string, unknown> });
     }
+    if (inventory !== undefined) parts.push({ name: 'ecosystem-inventory', bom: inventory });
     const combined = combineCycloneDx(parts, generatedAt, `urn:uuid:${randomUUID()}`);
+    const components = combined.components as Record<string, unknown>[];
+    const subjects = subjectComponents(options.subjects, new Set(components.map((c) => String(c['bom-ref']))));
+    if (typeof subjects === 'string') return absent(subjects, { vipmEdition: edition });
+    components.push(...subjects);
+    (combined.dependencies as { dependsOn: string[] }[])[0].dependsOn.push(...subjects.map((c) => String(c['bom-ref'])));
     const staged = path.join(work, 'machine.cdx.json');
     writeFileSync(staged, `${JSON.stringify(combined, null, 2)}\n`);
     renameSync(staged, file);

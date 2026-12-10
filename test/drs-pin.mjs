@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import yazl from 'yazl';
 import { readZipEntries } from '../scripts/verify-vsix-links.mjs';
 
-const { installPinnedDrs, verifyDrsInstallation } = createRequire(import.meta.url)('../out/drsPin.js');
+const { installPinnedDrs, readDrsPinIdentity, verifyDrsInstallation } = createRequire(import.meta.url)('../out/drsPin.js');
 const dir = await mkdtemp(path.join(os.tmpdir(), 'lba-drs-pin-'));
 try {
   const root = path.join(dir, 'station');
@@ -105,6 +105,8 @@ try {
   for (const version of ['v01.1.0', 'v0.00.0', 'v0.0.0']) {
     await writePin({ ...pin, version });
     await assert.rejects(verify, /invalid release metadata/);
+    // #247: the machine SBOM's DRS subject comes only from a valid pin.
+    await assert.rejects(() => readDrsPinIdentity(dir), /The DRS pin is invalid/);
   }
   await writePin({ ...pin, version: 'v0.2.0' });
   await assert.rejects(verify, /archive name does not match the pinned release version/);
@@ -150,6 +152,7 @@ try {
   assert.equal(pin.version, 'v0.3.0');
   assert.equal(pin.archive, 'diadem-reviewer-station-v0.3.0.zip');
   assert.equal(pin.sha256, '7c341b42b758ec2970bb9f5c9483ca0f6704eed4b6b08ddd520520ad42e3e2e3');
+  assert.deepEqual(await readDrsPinIdentity(shipped), { version: 'v0.3.0', sha256: pin.sha256 });
   // The pinned release carries the read-only trace check (LBA-REQ-129), first pinned with DRS v0.2.0.
   await readFile(path.join(installationRoot, 'tools', 'check-traces.ps1'));
   await verifyDrsInstallation(path.join(shipped, 'drs-pin.json'), path.join(shipped, pin.archive), installationRoot);

@@ -50,6 +50,13 @@ function isPin(pin: unknown): pin is DrsPin {
     && 'sha256' in pin && typeof pin.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(pin.sha256);
 }
 
+/** The pinned DRS version and archive SHA-256 from drs-pin.json, without opening the archive; throws when the pin is invalid. */
+export async function readDrsPinIdentity(packageDirectory: string): Promise<{ readonly version: string; readonly sha256: string }> {
+  const pin: unknown = JSON.parse((await readPackageFile(join(packageDirectory, 'drs-pin.json'), 'DRS pin')).toString('utf8'));
+  if (!isPin(pin)) throw refuse('The DRS pin is invalid.');
+  return { version: pin.version, sha256: pin.sha256.toLowerCase() };
+}
+
 async function readPackageFile(path: string, label: string): Promise<Buffer> {
   try {
     if ((await lstat(path)).isFile()) return await readFile(path);
