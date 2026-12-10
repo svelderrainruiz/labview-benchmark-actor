@@ -628,9 +628,18 @@ try {
         const latestFile = join(runDirs[1], 'capture.json');
         writeFileSync(latestFile, JSON.stringify({ meta: { runClassification: 'labview-icon-editor-test' } }));
         utimesSync(latestFile, 2, 2);
+        const draftsBeforeReview = drsFindingsDrafts.length;
+        await fileFindings('latest');
+        assert(drsFindingsDrafts.length === draftsBeforeReview && /has not been reviewed/.test(warnMessages.at(-1)),
+          'a run never reviewed in the station is refused before drafting');
+        // #205: the root the station confirmed for this run's review is the one the draft uses, not today's setting.
+        const review = drsLaunches.findLast((launch) => launch.request.runFolder === runDirs[1]);
+        const reviewRoot = join(drsTestRoot, 'reviewed-station');
+        mkdirSync(reviewRoot, { recursive: true });
+        await review.request.reviewed(reviewRoot);
         await fileFindings('latest');
         const asked = drsFindingsDrafts.at(-1)?.request;
-        assert(asked?.runFolder === runDirs[1] && asked.stationRoot === configStore.drsStationRoot
+        assert(asked?.runFolder === runDirs[1] && asked.stationRoot === reviewRoot && asked.stationRoot !== configStore.drsStationRoot
           && /cannot draft findings/.test(warnMessages.at(-1)), 'a station without the draft entry says so and files nothing');
         const runId = `run-${runIds[1]}`;
         const locator = 'group:0|channel:1|sample:4';

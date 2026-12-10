@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileRunner, type ClipRunner } from './captureClip';
@@ -25,7 +25,12 @@ type DrsRequest = {
    */
   beforeLaunch?: () => Promise<boolean>;
 } & (
-  { kind: 'capture'; runFolder: string }
+  {
+    kind: 'capture';
+    runFolder: string;
+    /** #205: called with the validated station root once the station confirms the review opened. */
+    reviewed?: (stationRoot: string) => Promise<void>;
+  }
   | { kind: 'requirements'; snapshot: unknown }
 );
 
@@ -330,6 +335,7 @@ export async function runDrs(
   if (![expected, `${expected}\n`, `${expected}\r\n`].includes(result.stdout) || result.stderr.trim()) {
     throw new Error('The station did not return its one-line open confirmation. Check the DRS entrypoint and its local diagnostics.');
   }
+  if (request.kind === 'capture') await request.reviewed?.(stationRoot);
   return expected;
 }
 
@@ -371,7 +377,8 @@ export async function checkDrsTraces(
  * LBA-REQ-134: asks the pinned station for the finished run's finding drafts (DRS-REQ-027). It only reads the run and
  * its converted artifacts under the validated station root. A pinned station without `tools/draft-findings.ps1`
  * cannot draft findings, and the result says so; a refusal gives the station's cause without paths. DRS names a run by its
- * folder's name (un-<uuid>), so every draft must belong to that name.
+ * folder's name (`run-<uuid>`), so every draft must belong to that name. #205: it runs only against the station
+ * root recorded when this run was reviewed, and refuses when that root is unavailable or now resolves elsewhere.
  */
 export async function draftDrsFindings(
   paths: DrsPaths,
@@ -384,7 +391,11 @@ export async function draftDrsFindings(
   const { pin, installationRoot: root } = await installPinnedDrs(paths.packageDirectory, join(paths.storageDirectory, 'drs-packages'));
   const script = join(root, 'tools', FINDINGS_SCRIPT);
   if (!await stat(script).then((info) => info.isFile(), () => false)) return { status: 'unsupported' };
+  if (typeof request.stationRoot !== 'string' || !await stat(request.stationRoot).then((info) => info.isDirectory(), () => false)) {
+    throw new Error(REVIEW_ROOT_UNAVAILABLE);
+  }
   const stationRoot = await validateDrsStationRoot(request.stationRoot, [...new Set([...request.captureDirectories, request.runFolder])], request.captureRoots);
+  if (sameFolderName(stationRoot) !== sameFolderName(request.stationRoot)) throw new Error(REVIEW_ROOT_UNAVAILABLE);
   const offset = request.expectUtcOffset === undefined ? [] : [`-ExpectUtcOffset:${request.expectUtcOffset}`];
   let result: { stdout: string; stderr: string };
   try {
@@ -398,6 +409,37 @@ export async function draftDrsFindings(
   }
   if (result.stderr.trim()) throw new Error('The station findings draft wrote a cause beside its result. Reinstall the pinned station release.');
   return { status: 'drafted', drafts: parseFindingDrafts(result.stdout, basename(request.runFolder)), drsVersion: pin.version };
+}
+
+const REVIEWED_ROOTS_FILE = 'drs-reviewed-station-roots.json';
+const REVIEW_ROOT_UNAVAILABLE = 'The station root used to review this run is unavailable or now resolves to another folder. '
+  + 'Reconnect it, or open the run in DIAdem Reviewer Station again, then file its findings.';
+const sameFolderName = (folder: string): string => (process.platform === 'win32' ? folder.toLowerCase() : folder);
+const reviewedRunKey = async (runFolder: string): Promise<string> => sameFolderName(await realpath(runFolder));
+
+async function reviewedRoots(storageDirectory: string): Promise<Record<string, string>> {
+  try {
+    const value: unknown = JSON.parse(await readFile(join(storageDirectory, REVIEWED_ROOTS_FILE), 'utf8'));
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  } catch {
+    return {};
+  }
+}
+
+/** #205: remembers the validated station root a run was last reviewed with, keyed by the run folder's real path. */
+export async function recordReviewedStationRoot(storageDirectory: string, runFolder: string, stationRoot: string): Promise<void> {
+  const roots = { ...await reviewedRoots(storageDirectory), [await reviewedRunKey(runFolder)]: stationRoot };
+  await mkdir(storageDirectory, { recursive: true });
+  const file = join(storageDirectory, REVIEWED_ROOTS_FILE);
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(roots, null, 2)}\n`, 'utf8');
+  await rename(temporary, file);
+}
+
+/** #205: the station root recorded when this run was reviewed, or undefined when it never was. */
+export async function reviewedStationRoot(storageDirectory: string, runFolder: string): Promise<string | undefined> {
+  return (await reviewedRoots(storageDirectory))[await reviewedRunKey(runFolder)];
 }
 
 export const DETT_EXPORT_HINT = 'Save the DETT trace as a .det and .txt pair in the run\'s NITraces folder: after saving the .det, '

@@ -9,7 +9,10 @@ import yazl from 'yazl';
 
 const require = createRequire(import.meta.url);
 const fsPromises = require('node:fs/promises');
-const { checkDrsTraces, DETT_EXPORT_HINT, detectDrs, draftDrsFindings, drsFailureMessage, resolveDrsSnapshot, runDrs, validateDrsStationRoot } = require('../out/drsRuntime.js');
+const {
+  checkDrsTraces, DETT_EXPORT_HINT, detectDrs, draftDrsFindings, drsFailureMessage, recordReviewedStationRoot, resolveDrsSnapshot,
+  reviewedStationRoot, runDrs, validateDrsStationRoot,
+} = require('../out/drsRuntime.js');
 const {
   captureUtcOffset, hasNoTraces, listTraceFiles, MAX_CAUSE_LENGTH, parseTraceCheck, TRACE_CHECK_UNSUPPORTED, TRACE_GUIDE_STEPS, traceCheckFailure,
   traceCheckLines, TraceCheckQueue, TraceFolderWatcher, traceFindingsText, traceGate, traceInputsText, traceSetComplete, traceRunKey, traceSetIdentity, traceStatusText, TRUNCATED_MARKER, utcOffsetText,
@@ -255,6 +258,13 @@ try {
     order.length = 0;
     assert.equal(await runDrs(paths, request, spawn), 'DRS Review opened');
     assert.deepEqual(order, ['spawn'], 'without the hook the launch is unchanged');
+    // #205: the validated station root is reported only after the station confirms the review opened.
+    const reported = [];
+    await runDrs(paths, { ...request, reviewed: async (stationRoot) => { reported.push(stationRoot); } }, spawn);
+    assert.deepEqual(reported, [await validateDrsStationRoot(request.stationRoot, [capture])], 'a confirmed review reports its validated root');
+    await assert.rejects(() => runDrs(paths, { ...request, reviewed: async (stationRoot) => { reported.push(stationRoot); } },
+      async () => ({ stdout: 'unexpected', stderr: '' })), /open confirmation/);
+    assert.equal(reported.length, 1, 'an unconfirmed review records no station root');
   }
   const failure = drsFailureMessage(Object.assign(new Error('process failed'), { stderr: 'Policy refused\nContact the administrator' }));
   assert.match(failure, /Policy refused Contact the administrator/);
@@ -784,8 +794,24 @@ try {
     version: 'v0.3.0', archive: 'diadem-reviewer-station-v0.3.0.zip', sha256: hash(findingBytes),
   }));
   const findingPaths = { packageDirectory: findingPackage, storageDirectory: path.join(root, 'finding storage') };
-  await assert.rejects(() => draftDrsFindings(findingPaths, { ...findingRequest, stationRoot: 'relative' }, noProcess), /absolute/,
-    'the station root is validated before the station runs');
+  await mkdir(findingRequest.stationRoot, { recursive: true });
+  for (const stationRoot of ['relative', path.join(root, 'unplugged station'), undefined]) {
+    await assert.rejects(() => draftDrsFindings(findingPaths, { ...findingRequest, stationRoot }, noProcess), /used to review this run is unavailable/,
+      'a missing review root is refused before the station runs');
+  }
+  await assert.rejects(() => draftDrsFindings(findingPaths, { ...findingRequest, stationRoot: root }, noProcess), /overlap/,
+    'the review root is validated again before the station runs');
+  // #205: the review root is remembered per run folder, by its real path.
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'a run never reviewed has no root');
+  await recordReviewedStationRoot(findingPaths.storageDirectory, runFolder, findingRequest.stationRoot);
+  await recordReviewedStationRoot(findingPaths.storageDirectory, capture, path.join(root, 'other station'));
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), findingRequest.stationRoot);
+  if (process.platform === 'win32') {
+    assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder.toUpperCase()), findingRequest.stationRoot,
+      'a differently cased path to the same run finds its root');
+  }
+  await writeFile(path.join(findingPaths.storageDirectory, 'drs-reviewed-station-roots.json'), 'not json');
+  assert.equal(await reviewedStationRoot(findingPaths.storageDirectory, runFolder), undefined, 'an unreadable record means not reviewed');
   await assert.rejects(() => draftDrsFindings(findingPaths, { ...findingRequest, expectUtcOffset: '5:00' }, noProcess), /UTC offset/);
   let findingArgs;
   const drafted = await draftDrsFindings(findingPaths, { ...findingRequest, expectUtcOffset: '-05:00' }, async (command, argv) => {

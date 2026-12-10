@@ -32,7 +32,9 @@ import { CaptureTdmsSink, TDMS_RAM_RESERVE_BYTES, tdmsFailureLines, tdmsStartFai
 import { ffmpegMetadataFilterHelpText, ffmpegRunnable, ffmpegVersionText, resolveFfmpegCommand } from './captureHost';
 import { type FrameClockState, frameGrabMaxAgeMs, FrameGrabStamper, FrameGrabTimesReader } from './frameGrabTimes';
 import { registerHumanTasks } from './humanTasks';
-import { checkDrsTraces, detectDrs, draftDrsFindings, type DrsPaths, drsFailureMessage, runDrs } from './drsRuntime';
+import {
+  checkDrsTraces, detectDrs, draftDrsFindings, type DrsPaths, drsFailureMessage, recordReviewedStationRoot, reviewedStationRoot, runDrs,
+} from './drsRuntime';
 import {
   captureUtcOffset,
   hasNoTraces,
@@ -3277,7 +3279,13 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
         if (!await traceAttachmentAllows(context, output, capture, 'launch')) return;
         const traces = traceLaunchGate(context, output, capture);
         if (!await traces.settle()) return;
-        const opened = await runDrs(paths, { ...options, kind, runFolder: capture.dir, beforeLaunch: traces.settle });
+        const opened = await runDrs(paths, {
+          ...options, kind, runFolder: capture.dir, beforeLaunch: traces.settle,
+          // #205: File Findings from Run drafts only against the station root of this review.
+          reviewed: (stationRoot) => recordReviewedStationRoot(paths.storageDirectory, capture.dir, stationRoot).catch(() => {
+            output.appendLine('[DIAdem] The review opened, but its station root could not be recorded, so File Findings from Run will ask you to open the run again.');
+          }),
+        });
         if (opened === undefined) return;
         message = opened;
       } else {
@@ -3347,7 +3355,6 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
       const capture = await pickCapture(root, runId, 'Run whose findings to file');
       if (!capture) return;
       label = `[Findings] run ${capture.runId}`;
-      const config = vscode.workspace.getConfiguration('labviewBenchmarkActor');
       const recordedRun = async () => readRecordedRunClassification(capture.dir);
       let identity: Promise<FilingIdentity> | undefined;
       const result = await fileFindingsFromRun({
@@ -3355,10 +3362,15 @@ function registerDrsCommands(context: vscode.ExtensionContext, output: vscode.Ou
         runId: path.basename(capture.dir),
         recordedRun,
         lbaVersion: extensionVersion(context),
-        draft: () => {
+        draft: async () => {
+          const stationRoot = await reviewedStationRoot(paths.storageDirectory, capture.dir);
+          if (stationRoot === undefined) {
+            throw new Error('This run has not been reviewed in DIAdem Reviewer Station from this VS Code. Open it there first '
+              + '(Open Capture in DIAdem Reviewer Station); findings are drafted only against the station root of that review.');
+          }
           const expectUtcOffset = captureUtcOffset(capture.dir);
           return draftDrsFindings(paths, {
-            stationRoot: config.get<unknown>('drsStationRoot', ''),
+            stationRoot,
             captureDirectories: activeCapture ? [activeCapture.dir] : [],
             captureRoots: [...new Set([
               root, path.join(context.globalStorageUri.fsPath, 'captures'),

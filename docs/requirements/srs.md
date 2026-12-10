@@ -4959,8 +4959,13 @@ progressively.
     one the developer picks, or a programmatic `"latest"` or run ID. A run
     whose `capture.json` records no icon editor or actor-framework test or
     benchmark classification is refused before the station runs.
-  - The station runs as `draft-findings.ps1 -RunFolder <run> -StationRoot
-    <validated root>` from the pinned release. A release without that script
+  - **Open Capture in DIAdem Reviewer Station** records, per run folder, the
+    validated station root once the station confirms the review opened. The
+    station runs as `draft-findings.ps1 -RunFolder <run> -StationRoot
+    <that root>` from the pinned release, never with the current
+    `drsStationRoot` setting. A run without a recorded review, or whose root
+    is missing or now resolves to another folder, is refused before the
+    station runs; LBA never recovers the root from TDMS metadata. A release without that script
     says so and files nothing; a station refusal, a non-zero exit or any
     stderr output files nothing and shows the cause without local paths.
   - The output is accepted only when it is exactly `drs-findings-draft@1`:
