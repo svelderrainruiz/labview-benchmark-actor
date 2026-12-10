@@ -105,11 +105,11 @@ export class IssueFilingRefusal extends Error {}
 const PATH_CHARS = String.raw`[^\\/\s"'\x60<>|*?:,;()\[\]]`;
 const FILE_URI = /\bfile:\/{2,}[^\s"'\x60<>|]*/gi;
 // Where a path starts: a drive; a UNC share (\\host\ or //host/, never scheme://host);
-// '~'; or a '/' that is not inside a word, number or URL.
+// '~'; or a '/' or drive-relative '\' that is not inside a word, number or URL.
 const WINDOWS_START = new RegExp(
   String.raw`(?:\b[A-Za-z]:|\\\\${PATH_CHARS}+|(?<![A-Za-z0-9:/])//${PATH_CHARS}+)[\\/]`, 'g');
 const HOME_START = /~[\\/]/g;
-const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9/])/${PATH_CHARS}+`, 'g');
+const POSIX_START = new RegExp(String.raw`(?<![A-Za-z0-9\\/])[\\/]${PATH_CHARS}+`, 'g');
 const PATH_STOP = /[\r\n"'\x60<>|]/;
 // Lowercase only: a capitalised dotted name (J.Smith Jr) is not an extension and over-redacts.
 // The last one wins, so 'acme.com Merger Draft.docx' is redacted whole.

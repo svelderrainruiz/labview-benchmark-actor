@@ -38,7 +38,7 @@ transport is unresolved (#221).
   refused (`EVIDENCE_LIMITS`). The rendered body is redacted as a whole.
 - Redaction runs before the preview, so the preview shows what is sent:
   `file://` URIs, drive-letter (either slash), UNC (`\\host\` or
-  `//host/`), `~` and POSIX absolute paths, single-segment ones such as
+  `//host/`), `~`, POSIX absolute and drive-relative `\` paths, single-segment ones such as
   `/secret.txt` included (also inside Markdown code or after `:`), become
   `<local path>`. A
   path may contain spaces and dots; it runs to the next quote, backtick, `<`,

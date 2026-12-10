@@ -160,6 +160,8 @@ const corpus = [
   ['12/09/2026 and 1.5 s/step stay', '12/09/2026 and 1.5 s/step stay'],
   ['copy //fileserver/team/run.log ok', 'copy <local path> ok'],
   ['read /secret.txt now', 'read <local path> now'],
+  ['read \\secret.txt\n\\Users\\alice\\x.log now', 'read <local path>\n<local path> now'],
+  ['- C: \\Users\\alice\\x', '- C: <local path>'],
   ['open "C:\\x\\My Report.txt" and \'/home/a/Q3 Report.txt\'', 'open "<local path>" and \'<local path>\''],
   ['see https://host//x and km/h', 'see https://host//x and km/h'],
 ];
