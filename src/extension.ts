@@ -1573,21 +1573,6 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
       return;
     }
   }
-  // LBA-REQ-142: rebuild the machine SBOM before anything is launched; a failure leaves it absent and never stops Start.
-  output.appendLine('Machine SBOM: rebuilding it with the VIPM CLI.');
-  const subjects = await readDrsPinIdentity(drsPaths(context).packageDirectory).then(
-    (drs): MachineSubject[] => [
-      { name: 'labview-benchmark-actor', version: extensionVersion(context) },
-      { name: 'diadem-reviewer-station', version: drs.version, sha256: drs.sha256 },
-    ],
-    () => 'the pinned DRS version could not be read from the extension package',
-  );
-  const machineSbom = await regenerateMachineSbom({
-    file: machineSbomPath(), copies: captureCfg<unknown>('machineSbomCopies', []), installer: ecosystemInstallerFiles(), subjects,
-  });
-  output.appendLine(machineSbom.status === 'present'
-    ? `Machine SBOM: sha256:${machineSbom.sha256} (VIPM ${machineSbom.vipmEdition}; the SBOM stays on this machine).`
-    : `Machine SBOM: absent (${machineSbom.reason}); issue filing is refused until a capture Start writes it.`);
   const runId = newCaptureRunId();
   const dir = path.join(capturesDir, `run-${runId}`);
   const framePattern = path.join(dir, 'frame-%05d.png');
@@ -1625,6 +1610,23 @@ async function startCaptureLaunch(context: vscode.ExtensionContext, output: vsco
     : metadataHelp.trim() === ''
       ? 'ffmpeg did not say whether it can list the time it grabs each frame (-hide_banner -h filter=metadata printed nothing within 5 s)'
       : 'this ffmpeg cannot list the time it grabs each frame (its metadata filter has no direct option, which ffmpeg 4.3 added)';
+  // LBA-REQ-142 (#251): rebuild the machine SBOM only once nothing can refuse the Start any more, before anything is
+  // launched. A refused Start would otherwise make the previous run's record stale. A failure leaves it absent and never
+  // stops Start.
+  output.appendLine('Machine SBOM: rebuilding it with the VIPM CLI.');
+  const subjects = await readDrsPinIdentity(drsPaths(context).packageDirectory).then(
+    (drs): MachineSubject[] => [
+      { name: 'labview-benchmark-actor', version: extensionVersion(context) },
+      { name: 'diadem-reviewer-station', version: drs.version, sha256: drs.sha256 },
+    ],
+    () => 'the pinned DRS version could not be read from the extension package',
+  );
+  const machineSbom = await regenerateMachineSbom({
+    file: machineSbomPath(), copies: captureCfg<unknown>('machineSbomCopies', []), installer: ecosystemInstallerFiles(), subjects,
+  });
+  output.appendLine(machineSbom.status === 'present'
+    ? `Machine SBOM: sha256:${machineSbom.sha256} (VIPM ${machineSbom.vipmEdition}; the SBOM stays on this machine).`
+    : `Machine SBOM: absent (${machineSbom.reason}); issue filing is refused until a capture Start writes it.`);
   const resourcesFile = path.join(dir, 'resources.jsonl');
   const captureMetadata = captureMetadataForPlatform(process.platform, sessionType);
   captureMetadata.workload = workload;

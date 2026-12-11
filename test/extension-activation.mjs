@@ -1839,6 +1839,27 @@ try {
           // and a Start the operator cancels at its prompt disarms and removes that folder while it is still empty.
           {
             const answer = mockVscode.window.showInformationMessage;
+            const savedLad = process.env.LOCALAPPDATA;
+            const savedCopies = configStore.machineSbomCopies;
+            const savedExecFileHandler = execFileHandler;
+            const lad = realpathSync(mkdtempSync(join(tmpdir(), 'lba-refused-start-lad-')));
+            const refusedSbomDir = join(lad, 'VITechnologies', 'ecosystem', 'sbom');
+            mkdirSync(refusedSbomDir, { recursive: true });
+            const refusedSbomFile = join(refusedSbomDir, 'machine.cdx.json');
+            const refusedSbomBytes = JSON.stringify({ bomFormat: 'CycloneDX', specVersion: '1.5', metadata: {}, components: [{ type: 'library', name: 'oglib' }] });
+            writeFileSync(refusedSbomFile, refusedSbomBytes);
+            const previousRecord = { status: 'present', sha256: createHash('sha256').update(refusedSbomBytes).digest('hex') };
+            const sbomCopy = join(lad, 'plugins', 'labview-icon-editor');
+            const runnerVipc = join(sbomCopy, '.github', 'actions', 'apply-vipc', 'runner_dependencies.vipc');
+            mkdirSync(dirname(runnerVipc), { recursive: true });
+            writeFileSync(runnerVipc, 'synthetic VIPC');
+            const vipmCalls = [];
+            process.env.LOCALAPPDATA = lad;
+            configStore.machineSbomCopies = [sbomCopy];
+            execFileHandler = (file, args) => {
+              if (file === 'vipm') vipmCalls.push(args);
+              throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: 'ENOENT' });
+            };
             let folderAtPrompt;
             mockVscode.window.showInformationMessage = (message, ...rest) => {
               if (message !== TRACE_INBOX_ARMED_MESSAGE) return answer(message, ...rest);
@@ -1852,10 +1873,21 @@ try {
               await desktopCommand.handler();
             } finally {
               mockVscode.window.showInformationMessage = answer;
+              execFileHandler = savedExecFileHandler;
+              if (savedCopies === undefined) delete configStore.machineSbomCopies;
+              else configStore.machineSbomCopies = savedCopies;
+              if (savedLad === undefined) delete process.env.LOCALAPPDATA;
+              else process.env.LOCALAPPDATA = savedLad;
             }
             assert(typeof folderAtPrompt === 'string', 'the run folder exists (empty) when Start arms the inbox and asks for the NI writers');
             assert(!existsSync(reservation) && !existsSync(folderAtPrompt) && readdirSync(captures).length === 0,
               'a cancelled Start disarms the inbox and removes its empty run folder, so it never becomes the latest run');
+            assert(vipmCalls.length === 0 && existsSync(refusedSbomFile) && readFileSync(refusedSbomFile, 'utf8') === refusedSbomBytes,
+              'a Start cancelled at the NI-writer confirmation makes no VIPM calls and leaves the previous SBOM bytes unchanged (#251)');
+            const { machineSbomProvider } = require('../out/machineSbom.js');
+            assert((await machineSbomProvider(previousRecord, refusedSbomFile)()).sha256 === previousRecord.sha256,
+              'the previous run\'s SBOM record still passes machineSbomProvider after a cancelled Start (#251)');
+            rmSync(lad, { recursive: true, force: true });
           }
           // Round 14: a capture storage root reached through a junction (`mklink /J`) is refused before the inbox is armed,
           // as the collector would refuse every collection of the run, and the run folder Start made is removed.

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // T-142 (LBA-REQ-142, #242): the machine SBOM provider and its regeneration at capture Start, host-free (fake VIPM CLI).
 const require = createRequire(import.meta.url);
@@ -626,6 +627,25 @@ try {
     assert.equal(stubborn.timedOut, true);
     assert.equal(stubborn.code, null);
     assert.deepEqual(await vipmRunner(join(root, 'no-such-vipm'))(['about'], 30_000), { code: null, stdout: '', timedOut: false });
+    cases++;
+  }
+
+  // #251: Start rebuilds the SBOM only after every step that can refuse it (trace inbox arm, ffmpeg arguments), so a
+  // refused Start leaves the previous run's record valid. Checked on the source because the Start needs LabVIEW and ffmpeg.
+  {
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'extension.ts'), 'utf8');
+    const start = source.indexOf('async function startCaptureLaunch(');
+    assert.ok(start >= 0, 'startCaptureLaunch exists');
+    const end = source.indexOf('\nasync function ', start + 1);
+    const body = source.slice(start, end < 0 ? undefined : end);
+    const rebuild = body.indexOf('regenerateMachineSbom(');
+    assert.ok(rebuild > 0, 'Start rebuilds the machine SBOM');
+    assert.equal(body.indexOf('regenerateMachineSbom(', rebuild + 1), -1, 'Start rebuilds it once');
+    for (const refusing of ['armTraceInbox(', 'ffmpegPipeCaptureArgsForPlatform(', 'resolveFfmpegChecked(', 'preflightCapturesRoot(']) {
+      const at = body.indexOf(refusing);
+      assert.ok(at > 0 && at < rebuild, `${refusing} runs before the SBOM rebuild`);
+    }
+    assert.ok(rebuild < body.indexOf('captureMetadata.machineSbom = machineSbom'), 'the rebuilt record is the one written to capture-meta.json');
     cases++;
   }
 } finally {
