@@ -22,7 +22,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   Community, a VIPM error or timeout), the capture still starts, the SBOM is absent, and `capture.json` records why.
   Issue filing gets only the SHA-256, from the exported `machineSbomProvider`, which is bound to the run's recorded
   digest and is refused while the SBOM is absent, invalid or rebuilt by a later Start. An OS-held named pipe serializes
-  rebuilds across VS Code windows.
+  rebuilds across VS Code windows. Start rebuilds it only once nothing can refuse the Start any more (after the trace
+  inbox is armed and ffmpeg is ready), so a refused or cancelled Start keeps the previous run fileable (#251).
 - Ecosystem installer inputs to the machine SBOM (#247, LBA-REQ-142). When `labviewBenchmarkActor.machineSbomCopies`
   is empty, Start reads the plugins copies from the installer's `%ProgramData%\VITechnologies\ecosystem\filing.json`
   (`ecosystem-filing@1`; missing or invalid leaves the SBOM absent). The installer's
