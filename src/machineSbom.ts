@@ -34,18 +34,32 @@ export function machineSbomPath(env: NodeJS.ProcessEnv = process.env): string | 
 
 export const ECOSYSTEM_FILING_DISPLAY_PATH = String.raw`%ProgramData%\VITechnologies\ecosystem\filing.json`;
 export const ECOSYSTEM_INVENTORY_DISPLAY_PATH = String.raw`%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json`;
+export const ECOSYSTEM_RECEIPT_DISPLAY_PATH = String.raw`%ProgramData%\VITechnologies\ecosystem\receipts\detection.json`;
 export const ECOSYSTEM_FILING_SCHEMA = 'ecosystem-filing@1';
+export const ECOSYSTEM_RECEIPT_SCHEMA = 'ecosystem-filing-detection@1';
+/** The refusal reasons the filing kit's receipt can record (ecosystem D-F4); only these are named in an LBA reason. */
+export const ECOSYSTEM_REFUSAL_REASONS: readonly string[] = Object.freeze(['vipm-absent', 'vipm-not-pro', 'labview-absent', 'labview-activation-not-proven']);
 const ECOSYSTEM_FILE_MAX_BYTES = 1024 * 1024;
 
+export interface EcosystemInstallerFiles {
+  readonly filing: string;
+  readonly inventory: string;
+  /** The kit's detection receipt, which says whether VIPM Pro and an activated LabVIEW 2025 Q3 64-bit were found (#259). */
+  readonly receipt: string;
+}
+
 /**
- * What the ecosystem installer (svelderrainruiz/ecosystem#106) writes under %ProgramData%: filing.json and the inventory
- * SBOM. Undefined when ProgramData is not an absolute path.
+ * What the ecosystem installer (svelderrainruiz/ecosystem#106) writes under %ProgramData%: filing.json, the inventory
+ * SBOM and the detection receipt. Undefined when ProgramData is not an absolute path.
  */
-export function ecosystemInstallerFiles(env: NodeJS.ProcessEnv = process.env): { readonly filing: string; readonly inventory: string } | undefined {
+export function ecosystemInstallerFiles(env: NodeJS.ProcessEnv = process.env): EcosystemInstallerFiles | undefined {
   const base = env.ProgramData ?? env.PROGRAMDATA;
   if (typeof base !== 'string' || base === '' || !path.isAbsolute(base)) return undefined;
   const root = path.join(base, 'VITechnologies', 'ecosystem');
-  return { filing: path.join(root, 'filing.json'), inventory: path.join(root, 'sbom', 'inventory.cdx.json') };
+  return {
+    filing: path.join(root, 'filing.json'), inventory: path.join(root, 'sbom', 'inventory.cdx.json'),
+    receipt: path.join(root, 'receipts', 'detection.json'),
+  };
 }
 
 export type MachineSbomCheck = { readonly ok: true; readonly sha256: string } | { readonly ok: false; readonly refusal: string };
@@ -181,8 +195,8 @@ export interface RegenerateMachineSbomOptions {
   readonly file: string | undefined;
   /** labviewBenchmarkActor.machineSbomCopies: absolute folders of the icon editor and Actor Framework copies. */
   readonly copies: unknown;
-  /** The installer's filing.json and inventory SBOM (ecosystemInstallerFiles); undefined when %ProgramData% is not set. */
-  readonly installer?: { readonly filing: string; readonly inventory: string };
+  /** The installer's filing.json, inventory SBOM and receipt (ecosystemInstallerFiles); undefined when %ProgramData% is not set. */
+  readonly installer?: EcosystemInstallerFiles;
   /** Subject 5: the running LBA and the pinned DRS, or why they could not be read (the SBOM is then absent). */
   readonly subjects: readonly MachineSubject[] | string;
   readonly run?: VipmRunner;
@@ -385,6 +399,31 @@ function readInventory(installer: RegenerateMachineSbomOptions['installer'], req
   }
 }
 
+/**
+ * #259: whenever the SBOM uses the installer's files, the kit's receipt must say that it found every prerequisite (VIPM
+ * Pro, activated; LabVIEW 2025 Q3 64-bit, its activation proven). Undefined when it does; otherwise a path-free reason
+ * naming the kit's known refusal reasons. The kit still writes filing.json and the inventory when it refuses (D-F4).
+ */
+function receiptRefusal(installer: EcosystemInstallerFiles): string | undefined {
+  try {
+    const bytes = readInstallerFile(installer.receipt, ECOSYSTEM_RECEIPT_DISPLAY_PATH, ECOSYSTEM_FILE_MAX_BYTES);
+    if (bytes === undefined) return `${ECOSYSTEM_RECEIPT_DISPLAY_PATH} does not exist; install the ecosystem kit`;
+    const receipt = parseJson(bytes, ECOSYSTEM_RECEIPT_DISPLAY_PATH);
+    if (!isObject(receipt) || receipt.schema !== ECOSYSTEM_RECEIPT_SCHEMA) {
+      return `${ECOSYSTEM_RECEIPT_DISPLAY_PATH} is not an ${ECOSYSTEM_RECEIPT_SCHEMA} document`;
+    }
+    const capabilities = isObject(receipt.capabilities) ? receipt.capabilities : {};
+    const recorded = Array.isArray(capabilities.refusalReasons) ? capabilities.refusalReasons : undefined;
+    // The kit writes prerequisitesMet = not refusalReasons, so a met receipt always has an empty list; anything else refuses.
+    if (capabilities.prerequisitesMet === true && recorded?.length === 0) return undefined;
+    const named = ECOSYSTEM_REFUSAL_REASONS.filter((reason) => recorded?.includes(reason));
+    return named.length > 0 ? `the filing kit found: ${named.join(', ')}`
+      : `${ECOSYSTEM_RECEIPT_DISPLAY_PATH} does not record that the filing kit's prerequisites are met`;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
 const SUBJECT_SHA256 = /^[0-9a-f]{64}$/;
 
 /** Subject 5 as CycloneDX components the machine depends on, or why a subject is invalid. */
@@ -427,6 +466,10 @@ async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOp
   if (typeof copies === 'string') return absent(copies);
   const inventory = readInventory(options.installer, installerCopies);
   if (typeof inventory === 'string') return absent(inventory);
+  if (options.installer !== undefined && (installerCopies || inventory !== undefined)) {
+    const refused = receiptRefusal(options.installer);
+    if (refused !== undefined) return absent(refused);
+  }
   if (typeof options.subjects === 'string') return absent(options.subjects);
   const inputs: { name: string; vipc: string }[] = [];
   for (const copy of copies) {

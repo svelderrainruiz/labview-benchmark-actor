@@ -379,16 +379,25 @@ try {
   assert.deepEqual(ecosystemInstallerFiles({ ProgramData: join(root, 'PD') }), {
     filing: join(root, 'PD', 'VITechnologies', 'ecosystem', 'filing.json'),
     inventory: join(root, 'PD', 'VITechnologies', 'ecosystem', 'sbom', 'inventory.cdx.json'),
+    receipt: join(root, 'PD', 'VITechnologies', 'ecosystem', 'receipts', 'detection.json'),
   });
   assert.equal(ecosystemInstallerFiles({ PROGRAMDATA: join(root, 'PD') }).filing, join(root, 'PD', 'VITechnologies', 'ecosystem', 'filing.json'));
   for (const env of [{}, { ProgramData: '' }, { ProgramData: 'relative' }]) assert.equal(ecosystemInstallerFiles(env), undefined);
   cases++;
-  const installer = { filing: join(root, 'PD', 'filing.json'), inventory: join(root, 'PD', 'sbom', 'inventory.cdx.json') };
-  const putInstaller = (filing, inventory) => {
+  const installer = {
+    filing: join(root, 'PD', 'filing.json'), inventory: join(root, 'PD', 'sbom', 'inventory.cdx.json'), receipt: join(root, 'PD', 'receipts', 'detection.json'),
+  };
+  // #259: the kit's receipt, as filing/provision.py writes it (prerequisitesMet is `not refusalReasons`).
+  const receiptDoc = (refusalReasons, prerequisitesMet = refusalReasons.length === 0) => ({
+    schema: 'ecosystem-filing-detection@1', capabilities: { prerequisitesMet, refusalReasons },
+  });
+  const putInstaller = (filing, inventory, receipt = receiptDoc([])) => {
     rmSync(join(root, 'PD'), { recursive: true, force: true });
     mkdirSync(join(root, 'PD', 'sbom'), { recursive: true });
+    mkdirSync(join(root, 'PD', 'receipts'), { recursive: true });
     if (filing !== undefined) writeFileSync(installer.filing, typeof filing === 'string' ? filing : JSON.stringify(filing));
     if (inventory !== undefined) writeFileSync(installer.inventory, typeof inventory === 'string' ? inventory : JSON.stringify(inventory));
+    if (receipt !== null) writeFileSync(installer.receipt, typeof receipt === 'string' ? receipt : JSON.stringify(receipt));
   };
   const filingDoc = (pluginsCopies) => ({ schema: 'ecosystem-filing@1', pluginsCopies, labview: '2025 Q3 64-bit' });
   {
@@ -479,6 +488,53 @@ try {
     assert.deepEqual(combined.dependencies[0].dependsOn, ['pkg:vipm/labview-icon-editor', 'pkg:vipm/actor-framework', 'kit:ecosystem-installer',
       'lba-subject:labview-benchmark-actor', 'lba-subject:diadem-reviewer-station']);
     assert.deepEqual(combined.dependencies.at(-1), { ref: 'kit:ecosystem-installer', dependsOn: ['git:labview-icon-editor@0123abc', 'msi:labview-2025-q3-64'] });
+    assert.deepEqual(checkMachineSbom(sbomFile), { ok: true, sha256: record.sha256 });
+    cases++;
+  }
+  // #259: whenever the installer's files are used, the receipt must record that the kit found every prerequisite.
+  // Otherwise the SBOM is absent, before VIPM is called, with a path-free reason naming only the kit's known reasons.
+  const receiptAbsent = async (receipt, reason, copies = [], inventory = valid()) => {
+    putInstaller(filingDoc([ie, af]), inventory, receipt);
+    const calls = await absent(fakeVipm(), copies, reason, {}, { installer });
+    assert.equal(calls.length, 0, 'VIPM is not called');
+  };
+  for (const reason of ['vipm-absent', 'vipm-not-pro', 'labview-absent', 'labview-activation-not-proven']) {
+    await receiptAbsent(receiptDoc([reason]), new RegExp(`^the filing kit found: ${reason}$`));
+  }
+  await receiptAbsent(receiptDoc(['labview-activation-not-proven', 'vipm-absent', 'labview-absent']), /^the filing kit found: vipm-absent, labview-absent, labview-activation-not-proven$/);
+  // A reason the kit does not define is never echoed (it could carry a path); a contradictory or partial receipt refuses.
+  const unmet = /^%ProgramData%\\VITechnologies\\ecosystem\\receipts\\detection\.json does not record that the filing kit's prerequisites are met$/;
+  await receiptAbsent(receiptDoc([join(root, 'secret')]), unmet);
+  await receiptAbsent(receiptDoc(['labview-absent'], true), /^the filing kit found: labview-absent$/);
+  await receiptAbsent(receiptDoc([], 'true'), unmet);
+  await receiptAbsent(receiptDoc([], false), unmet);
+  await receiptAbsent({ schema: 'ecosystem-filing-detection@1', capabilities: { prerequisitesMet: true } }, unmet);
+  await receiptAbsent({ schema: 'ecosystem-filing-detection@1' }, unmet);
+  await receiptAbsent(null, /^%ProgramData%\\VITechnologies\\ecosystem\\receipts\\detection\.json does not exist; install the ecosystem kit$/);
+  await receiptAbsent('{', /receipts\\detection\.json is not JSON/);
+  await receiptAbsent({ ...receiptDoc([]), schema: 'ecosystem-filing-detection@2' }, /receipts\\detection\.json is not an ecosystem-filing-detection@1 document/);
+  await receiptAbsent([receiptDoc([])], /receipts\\detection\.json is not an ecosystem-filing-detection@1 document/);
+  await receiptAbsent(' '.repeat(1024 * 1024 + 1), /receipts\\detection\.json is larger than 1 MiB/);
+  {
+    putInstaller(filingDoc([ie, af]), valid(), null);
+    mkdirSync(installer.receipt);
+    assert.equal((await absent(fakeVipm(), [], /receipts\\detection\.json is not a regular file/, {}, { installer })).length, 0);
+  }
+  // A setting's copies with a merged inventory still use the installer's files, so the receipt is required.
+  await receiptAbsent(receiptDoc(['labview-absent']), /^the filing kit found: labview-absent$/, [ie]);
+  {
+    // The setting's copies without an installer inventory are unchanged: the receipt is not read.
+    putInstaller(filingDoc([ie, af]), undefined, receiptDoc(['labview-absent']));
+    assert.equal((await regenerate(fakeVipm(), [ie], { installer })).status, 'present');
+    putInstaller(undefined, undefined, '{');
+    assert.equal((await regenerate(fakeVipm(), [ie], { installer })).status, 'present');
+    cases++;
+  }
+  {
+    // A met receipt with installer copies and inventory: present.
+    putInstaller(filingDoc([ie]), valid(), receiptDoc([]));
+    const record = await regenerate(fakeVipm(), [], { installer });
+    assert.equal(record.status, 'present');
     assert.deepEqual(checkMachineSbom(sbomFile), { ok: true, sha256: record.sha256 });
     cases++;
   }
