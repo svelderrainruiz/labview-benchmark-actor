@@ -44,7 +44,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   `%ProgramData%\VITechnologies\ecosystem\receipts\detection.json` before calling VIPM. The SBOM is absent, so nothing
   can be filed, when the receipt is missing or invalid or the kit did not find every prerequisite; the reason names
   what the kit found, for example `the filing kit found: labview-absent`. Before, a PC with VIPM Pro but no proven
-  LabVIEW 2025 Q3 64-bit could still file.
+  LabVIEW 2025 Q3 64-bit could still file through the installer's files.
 - Release seal attestation citation (#238, LBA-REQ-020): `record-release-agreement.mjs` refuses, and writes nothing,
   when a plane note cites a 64-hex value the signed visual verdict does not bind (an evidence ref or the VSIX
   SHA-256), however the value is delimited (`attestation_<hex>.json`, `0x<hex>`). The 3.1.0 LINUX note cited the

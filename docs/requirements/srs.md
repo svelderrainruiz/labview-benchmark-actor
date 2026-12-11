@@ -5287,7 +5287,9 @@ progressively.
   `machineSbomCopies` keeps it optional. Since #259, the kit's receipt
   decides whether its files may be used at all: LBA keeps its own `vipm
   --json about` Pro check, and relies on the receipt for what it cannot
-  check itself (LabVIEW 2025 Q3 64-bit installed and its activation proven).
+  check itself (LabVIEW 2025 Q3 64-bit installed and its activation proven),
+  as of the kit's last run: a later LabVIEW uninstall or lapsed activation
+  is not seen until the kit runs again (#261).
 
 ## Traceability (requirement → architecture view / test)
 
