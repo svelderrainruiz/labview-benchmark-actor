@@ -411,6 +411,20 @@ try {
     assert.equal(vipm.calls.length, 2);
     cases++;
   }
+  {
+    // The setting still wins over a valid filing.json: only its copy is built, and the missing inventory stays optional.
+    putInstaller(filingDoc([ie, af]));
+    const vipm = fakeVipm();
+    assert.equal((await regenerate(vipm, [af], { installer })).status, 'present');
+    assert.equal(vipm.calls.length, 2);
+    cases++;
+  }
+  {
+    // A required inventory that exists but cannot be read is refused like a missing one, before VIPM is called.
+    putInstaller(filingDoc([ie]));
+    mkdirSync(installer.inventory);
+    assert.equal((await absent(fakeVipm(), [], /inventory\.cdx\.json is not a regular file/, {}, { installer })).length, 0);
+  }
   // filing.json or required inventory missing/invalid: absent with a path-free reason, and VIPM is never called.
   const installerAbsent = async (filingContent, reason, inventory) => {
     putInstaller(filingContent, inventory);
