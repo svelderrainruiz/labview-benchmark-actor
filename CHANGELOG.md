@@ -45,6 +45,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   can be filed, when the receipt is missing or invalid or the kit did not find every prerequisite; the reason names
   what the kit found, for example `the filing kit found: labview-absent`. Before, a PC with VIPM Pro but no proven
   LabVIEW 2025 Q3 64-bit could still file through the installer's files.
+- Filing kit receipt for `filing.json` (#263, LBA-REQ-142): when the machine SBOM takes its copies from the installer's
+  `filing.json`, the receipt must also record that `filing.json` is current (`filingJson.state` `current`: the kit's
+  last run wrote it or found it unchanged). When no
+  plugins copy was ready, the kit kept the previous `filing.json` and recorded `not-written`; LBA built the SBOM from
+  those older copies anyway. Now the SBOM is absent with `... records that the filing kit did not write filing.json
+  (no-plugins-copy-ready)`. Listed `machineSbomCopies` are unaffected.
 - Release seal attestation citation (#238, LBA-REQ-020): `record-release-agreement.mjs` refuses, and writes nothing,
   when a plane note cites a 64-hex value the signed visual verdict does not bind (an evidence ref or the VSIX
   SHA-256), however the value is delimited (`attestation_<hex>.json`, `0x<hex>`). The 3.1.0 LINUX note cited the

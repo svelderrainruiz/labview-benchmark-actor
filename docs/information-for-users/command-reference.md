@@ -142,10 +142,21 @@ before anything is launched. List the absolute folders of this machine's icon ed
 copies in `labviewBenchmarkActor.machineSbomCopies` (User settings; machine scope). LBA checks that VIPM is Pro
 (`vipm --json about`), runs `vipm sbom <copy>\...\runner_dependencies.vipc --format cyclonedx --schema-version 1.5`
 for each copy and combines the results into one CycloneDX 1.5 document. The SBOM never leaves the machine; a filed
-issue carries only its SHA-256. The Output channel logs `Machine SBOM: sha256:<digest>`, or
-`Machine SBOM: absent (<reason>)` when the list is empty, VIPM is not Pro or the VIPM CLI fails or times out. The
-capture still starts, but issue filing is refused until a later Start writes a valid SBOM. Filing for a run also
-requires that the file is still the one that run's Start wrote; after a later Start, file from the newer run.
+issue carries only its SHA-256.
+
+When the list is empty, the copies come from the ecosystem filing kit's `%ProgramData%\VITechnologies\ecosystem\filing.json`.
+The kit's inventory `sbom\inventory.cdx.json` must then exist, and its receipt `receipts\detection.json` must record
+that it found VIPM Pro and an activated LabVIEW 2025 Q3 64-bit and that `filing.json` is current (`filingJson.state`
+`current`: the kit's last run wrote it, or found it unchanged). Whenever the inventory exists, also with listed copies,
+it is added to the SBOM and the receipt must record those prerequisites. The kit's exit code does not tell you
+whether an empty list gives an SBOM, because the kit exits 0 also when it finds a prerequisite missing: what counts
+is what the receipt on disk records.
+
+The Output channel logs `Machine SBOM: sha256:<digest>`, or `Machine SBOM: absent (<reason>)` when no copies are
+found, a kit file is missing or invalid, the receipt does not allow its files to be used, VIPM is not Pro or the VIPM
+CLI fails or times out. The capture still starts, but issue filing is refused until a later Start writes a valid SBOM.
+Filing for a run also requires that the file is still the one that run's Start wrote; after a later Start, file from
+the newer run.
 
 Frames go through RAM before they reach that folder. ffmpeg streams each PNG frame into a ring of
 `labviewBenchmarkActor.captureRingMiB` (default 256 MiB, 16 to 8192), and the extension writes frames from the
