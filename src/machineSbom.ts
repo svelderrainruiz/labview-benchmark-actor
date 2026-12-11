@@ -39,6 +39,8 @@ export const ECOSYSTEM_FILING_SCHEMA = 'ecosystem-filing@1';
 export const ECOSYSTEM_RECEIPT_SCHEMA = 'ecosystem-filing-detection@1';
 /** The refusal reasons the filing kit's receipt can record (ecosystem D-F4); only these are named in an LBA reason. */
 export const ECOSYSTEM_REFUSAL_REASONS: readonly string[] = Object.freeze(['vipm-absent', 'vipm-not-pro', 'labview-absent', 'labview-activation-not-proven']);
+/** Why the kit's receipt can say it did not write filing.json (#263); only these are named in an LBA reason. */
+export const ECOSYSTEM_FILING_NOT_WRITTEN_REASONS: readonly string[] = Object.freeze(['no-plugins-copy-ready']);
 const ECOSYSTEM_FILE_MAX_BYTES = 1024 * 1024;
 
 export interface EcosystemInstallerFiles {
@@ -403,8 +405,10 @@ function readInventory(installer: RegenerateMachineSbomOptions['installer'], req
  * #259: whenever the SBOM uses the installer's files, the kit's receipt must say that it found every prerequisite (VIPM
  * Pro, activated; LabVIEW 2025 Q3 64-bit, its activation proven). Undefined when it does; otherwise a path-free reason
  * naming the kit's known refusal reasons. The kit still writes filing.json and the inventory when it refuses (D-F4).
+ * #263: when the copies came from filing.json, the receipt must also record `filingJson.state` `current`. With no plugins
+ * copy ready, the kit keeps the previous filing.json and records `not-written`, so those copies are not the ones it checked.
  */
-function receiptRefusal(installer: EcosystemInstallerFiles): string | undefined {
+function receiptRefusal(installer: EcosystemInstallerFiles, copiesFromFiling: boolean): string | undefined {
   try {
     const bytes = readInstallerFile(installer.receipt, ECOSYSTEM_RECEIPT_DISPLAY_PATH, ECOSYSTEM_FILE_MAX_BYTES);
     if (bytes === undefined) return `${ECOSYSTEM_RECEIPT_DISPLAY_PATH} does not exist; install the ecosystem kit`;
@@ -415,10 +419,17 @@ function receiptRefusal(installer: EcosystemInstallerFiles): string | undefined 
     const capabilities = isObject(receipt.capabilities) ? receipt.capabilities : {};
     const recorded = Array.isArray(capabilities.refusalReasons) ? capabilities.refusalReasons : undefined;
     // The kit writes prerequisitesMet = not refusalReasons, so a met receipt always has an empty list; anything else refuses.
-    if (capabilities.prerequisitesMet === true && recorded?.length === 0) return undefined;
-    const named = ECOSYSTEM_REFUSAL_REASONS.filter((reason) => recorded?.includes(reason));
-    return named.length > 0 ? `the filing kit found: ${named.join(', ')}`
-      : `${ECOSYSTEM_RECEIPT_DISPLAY_PATH} does not record that the filing kit's prerequisites are met`;
+    if (capabilities.prerequisitesMet !== true || recorded?.length !== 0) {
+      const named = ECOSYSTEM_REFUSAL_REASONS.filter((reason) => recorded?.includes(reason));
+      return named.length > 0 ? `the filing kit found: ${named.join(', ')}`
+        : `${ECOSYSTEM_RECEIPT_DISPLAY_PATH} does not record that the filing kit's prerequisites are met`;
+    }
+    if (!copiesFromFiling) return undefined;
+    const filingJson = isObject(receipt.filingJson) ? receipt.filingJson : {};
+    if (filingJson.state === 'current') return undefined;
+    if (filingJson.state !== 'not-written') return `${ECOSYSTEM_RECEIPT_DISPLAY_PATH} does not record that the filing kit wrote filing.json`;
+    const why = ECOSYSTEM_FILING_NOT_WRITTEN_REASONS.find((reason) => reason === filingJson.reason);
+    return `${ECOSYSTEM_RECEIPT_DISPLAY_PATH} records that the filing kit did not write filing.json${why ? ` (${why})` : ''}`;
   } catch (error) {
     return (error as Error).message;
   }
@@ -467,7 +478,7 @@ async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOp
   const inventory = readInventory(options.installer, installerCopies);
   if (typeof inventory === 'string') return absent(inventory);
   if (options.installer !== undefined && (installerCopies || inventory !== undefined)) {
-    const refused = receiptRefusal(options.installer);
+    const refused = receiptRefusal(options.installer, installerCopies);
     if (refused !== undefined) return absent(refused);
   }
   if (typeof options.subjects === 'string') return absent(options.subjects);

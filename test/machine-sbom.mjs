@@ -387,9 +387,9 @@ try {
   const installer = {
     filing: join(root, 'PD', 'filing.json'), inventory: join(root, 'PD', 'sbom', 'inventory.cdx.json'), receipt: join(root, 'PD', 'receipts', 'detection.json'),
   };
-  // #259: the kit's receipt, as filing/provision.py writes it (prerequisitesMet is `not refusalReasons`).
-  const receiptDoc = (refusalReasons, prerequisitesMet = refusalReasons.length === 0) => ({
-    schema: 'ecosystem-filing-detection@1', capabilities: { prerequisitesMet, refusalReasons },
+  // #259: the kit's receipt, as filing/provision.py writes it (prerequisitesMet is `not refusalReasons`; #263: filingJson).
+  const receiptDoc = (refusalReasons, prerequisitesMet = refusalReasons.length === 0, filingJson = { state: 'current' }) => ({
+    schema: 'ecosystem-filing-detection@1', capabilities: { prerequisitesMet, refusalReasons }, ...(filingJson === null ? {} : { filingJson }),
   });
   const putInstaller = (filing, inventory, receipt = receiptDoc([])) => {
     rmSync(join(root, 'PD'), { recursive: true, force: true });
@@ -536,6 +536,28 @@ try {
     const record = await regenerate(fakeVipm(), [], { installer });
     assert.equal(record.status, 'present');
     assert.deepEqual(checkMachineSbom(sbomFile), { ok: true, sha256: record.sha256 });
+    cases++;
+  }
+  // #263: copies from filing.json also need the receipt to record that the kit wrote it. With no plugins copy ready, the
+  // kit keeps the previous filing.json and records not-written (prerequisites met, exit 3); only its own reason is named.
+  const notWritten = (reason) => receiptDoc([], true, { state: 'not-written', ...(reason === undefined ? {} : { reason }) });
+  const receiptPath = String.raw`^%ProgramData%\\VITechnologies\\ecosystem\\receipts\\detection\.json`;
+  await receiptAbsent(notWritten('no-plugins-copy-ready'), new RegExp(`${receiptPath} records that the filing kit did not write filing\\.json \\(no-plugins-copy-ready\\)$`));
+  for (const reason of [undefined, join(root, 'secret')]) {
+    await receiptAbsent(notWritten(reason), new RegExp(`${receiptPath} records that the filing kit did not write filing\\.json$`));
+  }
+  const unwritten = new RegExp(`${receiptPath} does not record that the filing kit wrote filing\\.json$`);
+  for (const filingJson of [null, 'current', {}, { state: 'Current' }, { state: 'written' }]) {
+    await receiptAbsent(receiptDoc([], true, filingJson), unwritten);
+  }
+  // Unmet prerequisites are named first.
+  await receiptAbsent(receiptDoc(['labview-absent'], false, { state: 'not-written' }), /^the filing kit found: labview-absent$/);
+  {
+    // Listed copies do not come from filing.json, so its state is not checked, with or without a merged inventory.
+    for (const inventory of [valid(), undefined]) {
+      putInstaller(filingDoc([ie, af]), inventory, notWritten('no-plugins-copy-ready'));
+      assert.equal((await regenerate(fakeVipm(), [ie], { installer })).status, 'present');
+    }
     cases++;
   }
   rmSync(join(root, 'PD'), { recursive: true, force: true });
