@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { recordReleaseAgreement, insertReleaseEntry, buildReleaseEntry } from './record-release-agreement.mjs';
+import { recordReleaseAgreement, insertReleaseEntry, buildReleaseEntry, unboundNoteDigests } from './record-release-agreement.mjs';
 import { generateEnrolledKeypair, buildReviewerVerdict, signReviewerVerdict } from '../../experiments/handoff-beacon/reviewerVerdict.mjs';
 
 const cases = [];
@@ -174,6 +174,18 @@ ok('accepts notes citing the attestation digest and the VSIX SHA-256 the verdict
   });
   assert.equal(report.ok, true, `both gates must pass: ${JSON.stringify(report)}`);
   assert.ok(JSON.parse(readFileSync(file, 'utf8')).components.extension.releases['3.2.0'], 'entry recorded');
+});
+
+ok('checks a digest however it is delimited: underscores, an 0x prefix or a file name (#238)', () => {
+  const visualReview = { verdict: { evidence: [{ kind: 'attestation-sha256', ref: ATTESTATION_DIGEST }], target: { vsixSha256: 'a'.repeat(64) } } };
+  const wrapped = (hex) => [`attestation_${hex}.json`, `_${hex}_`, `0x${hex}`, `sha256:${hex};`];
+  for (const note of wrapped(ATTESTATION_FILE_SHA256)) {
+    assert.equal(unboundNoteDigests({ notes: { LINUX: note }, visualReview }).length, 1, `must refuse ${note}`);
+  }
+  for (const note of [...wrapped(ATTESTATION_DIGEST), ...wrapped('A'.repeat(64))]) {
+    assert.deepEqual(unboundNoteDigests({ notes: { WIN: note }, visualReview }), [], `must accept ${note}`);
+  }
+  assert.deepEqual(unboundNoteDigests({ notes: { LINUX: `sha512 ${'c'.repeat(128)}` }, visualReview }), [], 'a longer hex run is not a 64-hex digest');
 });
 
 let n = 0;

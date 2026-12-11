@@ -86,7 +86,8 @@ export function unboundNoteDigests({ notes, visualReview }) {
     : '';
   const messages = [];
   for (const [plane, note] of Object.entries(notes)) {
-    for (const hex of String(note ?? '').match(/\b[0-9a-fA-F]{64}\b/g) ?? []) {
+    // Hex-only boundaries: \b would skip a digest written as attestation_<hex>.json, _<hex>_ or 0x<hex>.
+    for (const hex of String(note ?? '').match(/(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])/g) ?? []) {
       if (!bound.has(hex.toLowerCase())) messages.push(`the ${plane} note cites ${hex}, which the signed visual verdict does not bind${hint}`);
     }
   }

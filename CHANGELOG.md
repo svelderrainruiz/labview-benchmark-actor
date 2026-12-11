@@ -42,8 +42,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   An explicitly configured `machineSbomCopies` setting does not require the installer inventory.
 - Release seal attestation citation (#238, LBA-REQ-020): `record-release-agreement.mjs` refuses, and writes nothing,
   when a plane note cites a 64-hex value the signed visual verdict does not bind (an evidence ref or the VSIX
-  SHA-256). The 3.1.0 LINUX note cited the attestation file's SHA-256 instead of its `digest` field. Release runbook
-  §5 now says which digest to cite.
+  SHA-256), however the value is delimited (`attestation_<hex>.json`, `0x<hex>`). The 3.1.0 LINUX note cited the
+  attestation file's SHA-256 instead of its `digest` field. Release runbook §5 now says which digest to cite.
 
 ## [3.1.0] - 2026-12-10
 

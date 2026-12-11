@@ -742,7 +742,8 @@ progressively.
   - The recorder `record-release-agreement.mjs` refuses, writing nothing, a plane
     note that cites a 64-hex value the signed visual verdict does not bind (an
     evidence `ref` or `target.vsixSha256`), so a seal cites one attestation digest
-    in both places (#238).
+    in both places (#238). A 64-hex value is a run of exactly 64 hex digits, however
+    it is delimited (`_`, `0x` and file names included).
 - Change Guidance: Keep the gate fail-closed and keep the release workflow
   calling it before publish. New required planes extend `requiredPlanes`. Authored
   under the `repo-standards-review` singular-requirement directive (one `shall`).
