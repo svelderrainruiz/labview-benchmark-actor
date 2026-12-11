@@ -146,9 +146,11 @@ issue carries only its SHA-256.
 
 When the list is empty, the copies come from the ecosystem filing kit's `%ProgramData%\VITechnologies\ecosystem\filing.json`.
 The kit's inventory `sbom\inventory.cdx.json` must then exist, and its receipt `receipts\detection.json` must record
-that it found VIPM Pro and an activated LabVIEW 2025 Q3 64-bit and that its last run wrote `filing.json`. Whenever
-the inventory exists, also with listed copies, it is added to the SBOM and the receipt must record those
-prerequisites. So on a machine where the kit is installed and its last run succeeded, an empty list gives an SBOM.
+that it found VIPM Pro and an activated LabVIEW 2025 Q3 64-bit and that `filing.json` is current (`filingJson.state`
+`current`: the kit's last run wrote it, or found it unchanged). Whenever the inventory exists, also with listed copies,
+it is added to the SBOM and the receipt must record those prerequisites. The kit's exit code does not tell you
+whether an empty list gives an SBOM, because the kit exits 0 also when it finds a prerequisite missing: what counts
+is what the receipt on disk records.
 
 The Output channel logs `Machine SBOM: sha256:<digest>`, or `Machine SBOM: absent (<reason>)` when no copies are
 found, a kit file is missing or invalid, the receipt does not allow its files to be used, VIPM is not Pro or the VIPM

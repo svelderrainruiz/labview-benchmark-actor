@@ -46,7 +46,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   what the kit found, for example `the filing kit found: labview-absent`. Before, a PC with VIPM Pro but no proven
   LabVIEW 2025 Q3 64-bit could still file through the installer's files.
 - Filing kit receipt for `filing.json` (#263, LBA-REQ-142): when the machine SBOM takes its copies from the installer's
-  `filing.json`, the receipt must also record that the kit's last run wrote it (`filingJson.state` `current`). When no
+  `filing.json`, the receipt must also record that `filing.json` is current (`filingJson.state` `current`: the kit's
+  last run wrote it or found it unchanged). When no
   plugins copy was ready, the kit kept the previous `filing.json` and recorded `not-written`; LBA built the SBOM from
   those older copies anyway. Now the SBOM is absent with `... records that the filing kit did not write filing.json
   (no-plugins-copy-ready)`. Listed `machineSbomCopies` are unaffected.
