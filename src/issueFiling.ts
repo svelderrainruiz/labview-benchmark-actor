@@ -167,6 +167,13 @@ export function redact(text: string, context: RedactionContext): string {
   return result;
 }
 
+/** #250: the path-free reason of a MachineSbomRefusal ("No valid machine SBOM: <reason>."); other errors stay generic. */
+function machineSbomRefusalReason(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error.name !== 'MachineSbomRefusal') return undefined;
+  const reason = error.message.replace(/^No valid machine SBOM: /, '').replace(/\.$/, '').trim();
+  return reason.length > 0 ? reason : undefined;
+}
+
 function refuse(reason: string): never {
   throw new IssueFilingRefusal(`Issue filing refused: ${reason} Nothing was filed.`);
 }
@@ -356,13 +363,17 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
     if (recorded !== `${snap.run.subject}-${snap.run.purpose}`) refuse(`the run was recorded as ${recorded}, not ${snap.run.subject}-${snap.run.purpose}.`);
     if (typeof deps.machineSbom !== 'function') refuse('no valid SBOM exists for this machine.');
     let sbom: { readonly sha256: string } | undefined;
+    let sbomReason: string | undefined;
     try {
       sbom = await deps.machineSbom();
-    } catch {
+    } catch (error) {
       sbom = undefined;
+      sbomReason = machineSbomRefusalReason(error);
     }
     const machineSbomSha256 = sbom?.sha256;
-    if (typeof machineSbomSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(machineSbomSha256)) refuse('no valid SBOM exists for this machine.');
+    if (typeof machineSbomSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(machineSbomSha256)) {
+      refuse(sbomReason ? `no valid SBOM exists for this machine (${sbomReason}).` : 'no valid SBOM exists for this machine.');
+    }
 
     const footer = `${FINGERPRINT_PREFIX}${snap.fingerprint}`;
     const body = `${redactedBody}\n\n${SBOM_PREFIX}sha256:${machineSbomSha256}\n${footer}\n`;
@@ -394,13 +405,17 @@ export async function fileWithConfirmation(request: FilingRequest, deps: FilingD
     // A capture Start may rebuild or remove the SBOM while the preview is open; publish only the digest shown.
     // Checked after every other awaited preflight, so only the write itself follows.
     let sbomNow: { readonly sha256: string } | undefined;
+    let sbomNowReason: string | undefined;
     try {
       sbomNow = await deps.machineSbom();
-    } catch {
+    } catch (error) {
       sbomNow = undefined;
+      sbomNowReason = machineSbomRefusalReason(error);
     }
     if (sbomNow?.sha256 !== preview.machineSbomSha256) {
-      refuse('the machine SBOM changed while the preview was open; file again to see a fresh preview.');
+      refuse(sbomNowReason
+        ? `the machine SBOM changed while the preview was open (${sbomNowReason}); file again to see a fresh preview.`
+        : 'the machine SBOM changed while the preview was open; file again to see a fresh preview.');
     }
     if (preview.duplicate) {
       const comment = await deps.writer.createComment(preview.target, preview.duplicate.number, { body: preview.body });
