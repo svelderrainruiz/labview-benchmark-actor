@@ -37,6 +37,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   `runner_dependencies.vipc` or has more than one now gets its own reason, and an issue filing refused for the SBOM
   keeps the provider's path-free reason (for example a stale record) instead of only "no valid SBOM exists for this
   machine".
+- Installer inventory requirement (#249, LBA-REQ-142): when the machine SBOM uses plugin copies from the installer's
+  `filing.json`, a missing `inventory.cdx.json` now refuses the SBOM with an install hint before VIPM is called.
+  An explicitly configured `machineSbomCopies` setting does not require the installer inventory.
 
 ## [3.1.0] - 2026-12-10
 

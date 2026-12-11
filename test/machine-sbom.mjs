@@ -392,25 +392,26 @@ try {
   };
   const filingDoc = (pluginsCopies) => ({ schema: 'ecosystem-filing@1', pluginsCopies, labview: '2025 Q3 64-bit' });
   {
-    // An empty setting reads the copies from filing.json; no inventory yet is accepted until the installer ships.
+    // An empty setting reads the copies from filing.json; the installer inventory is required for these copies.
     putInstaller(filingDoc([ie, af]));
     write(valid());
     const vipm = fakeVipm();
     const record = await regenerate(vipm, [], { installer });
     noPath(record);
-    assert.equal(record.status, 'present');
-    assert.deepEqual(vipm.calls.slice(1).map((c) => c.args[c.args.indexOf('--product-name') + 1]), ['labview-icon-editor', 'actor-framework']);
+    assert.equal(record.status, 'absent');
+    assert.match(record.reason, /inventory\.cdx\.json does not exist; install the ecosystem kit/);
+    assert.equal(vipm.calls.length, 0);
     cases++;
   }
   {
-    // A non-empty setting wins: filing.json is not read, so even an invalid one does not matter.
+    // A non-empty setting wins: filing.json is not read, and a missing installer inventory is optional.
     putInstaller('not json');
     const vipm = fakeVipm();
     assert.equal((await regenerate(vipm, [af], { installer })).status, 'present');
     assert.equal(vipm.calls.length, 2);
     cases++;
   }
-  // filing.json missing or invalid: absent with a path-free reason, and VIPM is never called.
+  // filing.json or required inventory missing/invalid: absent with a path-free reason, and VIPM is never called.
   const installerAbsent = async (filingContent, reason, inventory) => {
     putInstaller(filingContent, inventory);
     assert.equal((await absent(fakeVipm(), [], reason, {}, { installer })).length, 0);

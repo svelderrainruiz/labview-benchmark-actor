@@ -5220,11 +5220,15 @@ progressively.
   - The installer inventory
     `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json`
     (subjects 2-4: plugins copies at pinned commits, installed programs,
-    installer kit) is merged as one more part when present: its product is a
+    installer kit) is required when the copies came from the installer's
+    `filing.json`; when missing, the SBOM is absent with the reason
+    `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json does not
+    exist; install the ecosystem kit`. With an explicit
+    `labviewBenchmarkActor.machineSbomCopies` setting, a missing inventory
+    remains optional. When present it is merged as one more part: its product is a
     component the `lba-machine` root depends on, and the combining rules
     above apply. An inventory that exists but is not a CycloneDX 1.5 document
-    is absent before any VIPM call. A missing inventory is accepted until the
-    installer ships; it will then be required.
+    is absent before any VIPM call.
   - Subject 5: the running LBA (`labview-benchmark-actor`, the extension
     version) and the pinned DRS (`diadem-reviewer-station`, the `drs-pin.json`
     version, with the pinned package SHA-256 as a `SHA-256` hash) are

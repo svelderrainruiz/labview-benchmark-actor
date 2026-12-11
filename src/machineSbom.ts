@@ -364,11 +364,13 @@ function resolveCopies(setting: unknown, installer: RegenerateMachineSbomOptions
  * The installer inventory (subjects 2-4), or undefined while no installer has written it. An inventory that exists but
  * does not validate makes the SBOM absent.
  */
-function readInventory(installer: RegenerateMachineSbomOptions['installer']): Record<string, unknown> | undefined | string {
+function readInventory(installer: RegenerateMachineSbomOptions['installer'], required: boolean): Record<string, unknown> | undefined | string {
   if (installer === undefined) return undefined;
   try {
     const bytes = readInstallerFile(installer.inventory, ECOSYSTEM_INVENTORY_DISPLAY_PATH, MACHINE_SBOM_MAX_BYTES);
-    if (bytes === undefined) return undefined;
+    if (bytes === undefined) {
+      return required ? `${ECOSYSTEM_INVENTORY_DISPLAY_PATH} does not exist; install the ecosystem kit` : undefined;
+    }
     const bom = parseJson(bytes, ECOSYSTEM_INVENTORY_DISPLAY_PATH);
     const problem = cycloneDxProblem(bom);
     if (problem) return `${ECOSYSTEM_INVENTORY_DISPLAY_PATH} is not a CycloneDX ${MACHINE_SBOM_SPEC_VERSION} document (${problem})`;
@@ -419,9 +421,10 @@ async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOp
     }
     return absent('the previous machine SBOM could not be removed');
   }
+  const installerCopies = emptyList(options.copies);
   const copies = resolveCopies(options.copies, options.installer);
   if (typeof copies === 'string') return absent(copies);
-  const inventory = readInventory(options.installer);
+  const inventory = readInventory(options.installer, installerCopies);
   if (typeof inventory === 'string') return absent(inventory);
   if (typeof options.subjects === 'string') return absent(options.subjects);
   const inputs: { name: string; vipc: string }[] = [];
