@@ -50,7 +50,10 @@ export function ecosystemInstallerFiles(env: NodeJS.ProcessEnv = process.env): {
 
 export type MachineSbomCheck = { readonly ok: true; readonly sha256: string } | { readonly ok: false; readonly refusal: string };
 
-export class MachineSbomRefusal extends Error {}
+export class MachineSbomRefusal extends Error {
+  // Issue filing recognizes it by name, without importing this module.
+  override readonly name = 'MachineSbomRefusal';
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 /** The CycloneDX 1.5 component type enumeration. */
@@ -222,14 +225,35 @@ export function machineSbomCopies(value: unknown, source = 'labviewBenchmarkActo
 
 /** The copy's runner_dependencies.vipc: exactly one of RUNNER_VIPC_CANDIDATES must be a file. */
 export function runnerVipc(copy: string): string | undefined {
-  const found = RUNNER_VIPC_CANDIDATES.map((relative) => path.join(copy, relative)).filter((candidate) => {
+  const found = runnerVipcFiles(copy);
+  return found.length === 1 ? path.join(copy, found[0]) : undefined;
+}
+
+function runnerVipcFiles(copy: string): string[] {
+  return RUNNER_VIPC_CANDIDATES.filter((relative) => {
     try {
-      return statSync(candidate).isFile();
+      return statSync(path.join(copy, relative)).isFile();
     } catch {
       return false;
     }
   });
-  return found.length === 1 ? found[0] : undefined;
+}
+
+/** #250: why the copy has no usable runner_dependencies.vipc, naming only the copy's folder name; undefined when it has one. */
+export function runnerVipcProblem(copy: string): string | undefined {
+  const name = path.basename(copy);
+  let folder = false;
+  try {
+    folder = statSync(copy).isDirectory();
+  } catch {
+    folder = false;
+  }
+  if (!folder) return `the copy ${name} is not an existing folder`;
+  const found = runnerVipcFiles(copy);
+  if (found.length === 1) return undefined;
+  if (found.length > 1) return `the copy ${name} has more than one runner_dependencies.vipc (${found.join(', ')})`;
+  const places = RUNNER_VIPC_CANDIDATES.map((relative) => path.dirname(relative)).filter((dir) => dir !== '.');
+  return `the copy ${name} has no runner_dependencies.vipc (looked in ${places.join(', ')} and the copy root)`;
 }
 
 /**
@@ -403,7 +427,7 @@ async function rebuildMachineSbom(file: string, options: RegenerateMachineSbomOp
   const inputs: { name: string; vipc: string }[] = [];
   for (const copy of copies) {
     const vipc = runnerVipc(copy);
-    if (!vipc) return absent(`the copy ${path.basename(copy)} has no single runner_dependencies.vipc`);
+    if (!vipc) return absent(runnerVipcProblem(copy) ?? `the copy ${path.basename(copy)} has no single runner_dependencies.vipc`);
     // VIPM derives the product's bom-ref from --product-name, so copies in folders of the same name get -2, -3, ...
     const base = path.basename(copy);
     let name = base;

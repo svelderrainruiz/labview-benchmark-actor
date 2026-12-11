@@ -31,6 +31,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   one leaves the SBOM absent. The running LBA version and the pinned DRS version and package SHA-256 are added as
   components (subject 5).
 
+### Fixed
+
+- Machine SBOM reasons (#250, LBA-REQ-142): a plugins copy that is not an existing folder, has no
+  `runner_dependencies.vipc` or has more than one now gets its own reason, and an issue filing refused for the SBOM
+  keeps the provider's path-free reason (for example a stale record) instead of only "no valid SBOM exists for this
+  machine".
+
 ## [3.1.0] - 2026-12-10
 
 ### Added

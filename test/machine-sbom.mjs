@@ -146,7 +146,7 @@ try {
   cases++;
 
   // Wired into the filing gate: a valid SBOM's digest is the one previewed; a missing one refuses with zero requests.
-  const filing = async (machineSbom) => {
+  const filing = async (machineSbom, decision = 'cancel') => {
     const requests = [];
     const writer = {
       findOpenIssuesWithLine: async (...args) => { requests.push(['find', ...args]); return []; },
@@ -159,7 +159,7 @@ try {
       evidence: { verdict: 'WARN', description: 'Synthetic.' }, run: { id: 'run-1', subject: 'actor-framework', purpose: 'test' },
     }, {
       writer, account: 'octo', redaction: { userNames: [] }, machineSbom, recordedRun: async () => 'actor-framework-test',
-      confirm: async (p) => { preview = p; return 'cancel'; },
+      confirm: async (p) => { preview = p; return decision; },
     });
     return { result, requests, preview: () => preview };
   };
@@ -169,8 +169,34 @@ try {
   assert.equal(accepted.preview().machineSbomSha256, sha(readFileSync(sbomFile)));
   rmSync(sbomFile);
   const missing = await filing(machineSbomProvider(recorded, sbomFile));
-  await assert.rejects(missing.result, (error) => error instanceof IssueFilingRefusal && /no valid SBOM exists for this machine/.test(error.message));
+  await assert.rejects(missing.result, (error) => error instanceof IssueFilingRefusal
+    && /no valid SBOM exists for this machine \(%LOCALAPPDATA%\\VITechnologies\\ecosystem\\sbom\\machine\.cdx\.json does not exist; a capture Start with VIPM Pro writes it\)\. Nothing was filed\./.test(error.message));
   assert.deepEqual(missing.requests, []);
+  // #250: a stale record keeps its own reason; a non-refusal error stays generic.
+  write(valid());
+  const stale = await filing(machineSbomProvider({ status: 'present', sha256: '0'.repeat(64) }, sbomFile));
+  await assert.rejects(stale.result, (error) => /no valid SBOM exists for this machine \(the machine SBOM changed after this run's capture Start, so the run's record is stale; start a new capture\)\./.test(error.message));
+  const broken = await filing(async () => { throw new Error('C:\\Users\\someone\\secret'); });
+  await assert.rejects(broken.result, (error) => error.message === 'Issue filing refused: no valid SBOM exists for this machine. Nothing was filed.');
+  // #250: the second check runs only after confirmation and the issue-list recheck; refusal prevents the write.
+  write(valid());
+  const secondCheck = async (failure) => {
+    let calls = 0;
+    return filing(async () => {
+      calls += 1;
+      if (calls === 1) return { sha256: sha(readFileSync(sbomFile)) };
+      throw failure;
+    }, 'confirm');
+  };
+  const secondRefusal = await secondCheck(new MachineSbomRefusal('No valid machine SBOM: the run record is stale; start a new capture.'));
+  await assert.rejects(secondRefusal.result, (error) => error.message
+    === 'Issue filing refused: the machine SBOM changed while the preview was open (the run record is stale; start a new capture); file again to see a fresh preview. Nothing was filed.');
+  assert(!secondRefusal.requests.some(([kind]) => kind === 'create'), 'a second-check MachineSbomRefusal prevents issue creation');
+  const secondBroken = await secondCheck(new Error('C:\\Users\\someone\\secret'));
+  await assert.rejects(secondBroken.result, (error) => error.message
+    === 'Issue filing refused: the machine SBOM changed while the preview was open; file again to see a fresh preview. Nothing was filed.');
+  assert(!secondBroken.requests.some(([kind]) => kind === 'create'), 'a second-check ordinary error stays generic and prevents issue creation');
+  rmSync(sbomFile);
   cases++;
 
   // Regeneration at capture Start, with a scripted VIPM CLI.
@@ -277,11 +303,14 @@ try {
     assert.equal((await absent(fakeVipm(), copies, /machineSbomCopies lists no plugins copies/)).length, 0);
   }
   for (const copies of [['relative'], [42], 'C:\\copies']) await absent(fakeVipm(), copies, /must list absolute folders/);
-  await absent(fakeVipm(), [ie, join(root, 'copies', 'no-vipc')], /the copy no-vipc has no single runner_dependencies\.vipc/);
+  await absent(fakeVipm(), [ie, join(root, 'copies', 'no-vipc')], /the copy no-vipc is not an existing folder/);
+  mkdirSync(join(root, 'copies', 'empty'), { recursive: true });
+  await absent(fakeVipm(), [ie, join(root, 'copies', 'empty')],
+    /the copy empty has no runner_dependencies\.vipc \(looked in \.github[\\/]actions[\\/]apply-vipc, Tooling[\\/]deployment and the copy root\)/);
   const both = copy('both', 'runner_dependencies.vipc');
   mkdirSync(join(both, 'Tooling', 'deployment'), { recursive: true });
   writeFileSync(join(both, 'Tooling', 'deployment', 'runner_dependencies.vipc'), 'vipc');
-  await absent(fakeVipm(), [both], /the copy both has no single runner_dependencies\.vipc/);
+  await absent(fakeVipm(), [both], /the copy both has more than one runner_dependencies\.vipc \(Tooling[\\/]deployment[\\/]runner_dependencies\.vipc, runner_dependencies\.vipc\)/);
   // VIPM Community: `--json` needs Pro, so `vipm --json about` exits 6 (ENTITLEMENT_ERROR); no SBOM is attempted.
   const community = await absent(fakeVipm({ about: { code: 6, stdout: '', timedOut: false } }), [ie],
     /vipm --json about refused: VIPM Pro is required \(exit 6/, { vipmExitCode: 6 });

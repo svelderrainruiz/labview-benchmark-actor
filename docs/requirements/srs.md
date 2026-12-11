@@ -5180,7 +5180,10 @@ progressively.
   - `labviewBenchmarkActor.machineSbomCopies` (machine scope) lists the
     absolute folders of the icon editor and Actor Framework copies. Each copy
     has exactly one `runner_dependencies.vipc` at
-    `.github\actions\apply-vipc\`, `Tooling\deployment\` or its root.
+    `.github\actions\apply-vipc\`, `Tooling\deployment\` or its root. A copy
+    that is not an existing folder, has none of the three, or has more than
+    one is absent with a distinct reason naming only the copy's folder name
+    (#250).
   - Start rebuilds the SBOM only after every step that can refuse the Start
     (capture folder, RAM ring, LabVIEW and ffmpeg checks, the trace inbox arm
     and its confirmation, the ffmpeg arguments), so a refused or cancelled
