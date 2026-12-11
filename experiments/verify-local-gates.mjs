@@ -4121,7 +4121,7 @@ check('acg-crossplane-composite-reseal', () => {
 // hand-edited JSON again.
 check('record-release-agreement-selftested', () => {
   execFileSync(process.execPath, [join(here, '..', 'tools', 'release-governance', 'record-release-agreement.selftest.mjs')], { stdio: 'pipe' });
-  return { helper: 'tools/release-governance/record-release-agreement.mjs', proof: 'records + minimal-diff + no-clobber + empty-seed (both gates pass)' };
+  return { helper: 'tools/release-governance/record-release-agreement.mjs', proof: 'records + minimal-diff + no-clobber + empty-seed + unbound-note-digest refusal (both gates pass)' };
 });
 
 // Stage 6 timing check (#20, LBA-REQ-117): the bounded MS-NRBF reader decodes the committed public DETT trace to

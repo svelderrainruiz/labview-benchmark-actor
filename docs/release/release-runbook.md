@@ -230,7 +230,8 @@ key material). Then:
    ```
    node tools/release-governance/record-release-agreement.mjs \
      --component extension --version X.Y.Z --commit <sha> \
-     --linux-note "..." --win-note "..." \
+     --linux-note "Cross-plane corroboration run <run-id> and attestation <attestation-digest> passed; repro run <repro-run-id> reproduced <vsix-sha256>" \
+     --win-note "..." \
      --visual-verdict ~/lba-vm-share/visual-verdict-X.Y.Z.json
    ```
 
@@ -239,6 +240,13 @@ key material). Then:
    `tools/release-governance/release-agreement.json`, refuses to clobber an existing version, and
    fails closed unless `tools/release-governance/verify-release-agreement.mjs` +
    `tools/release-governance/verify-visual-review.mjs` both pass for that version.
+
+   **Which attestation digest to cite.** `<attestation-digest>` is the attestation's own `digest` field. That is
+   the value the stage command put into the signed verdict's `attestation-sha256` evidence. Do not cite the
+   SHA-256 of the attestation file's bytes, which is a different value for the same attestation. The recorder
+   refuses, and writes nothing, when either note cites a 64-hex value that the signed verdict does not bind: an
+   evidence `ref` or `target.vsixSha256` (#238). The 3.1.0 LINUX note cites the file hash (`718a0c72…`); it stays
+   as recorded.
    These two generated sealing receipts are release evidence, not product-component source;
    the precommit version classifier therefore permits their post-signing update without
    forcing a new extension or `lbabus` identity.

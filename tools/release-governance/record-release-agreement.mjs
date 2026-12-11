@@ -19,6 +19,9 @@
 //
 // The --visual-verdict file is the collected reviewer verdict record: { verdict, signOff | signOffs } (the exact
 // object embedded as releases.<version>.visualReview). Exit: 0 = recorded + both gates pass; 1 = fail-closed; 2 = usage.
+//
+// Every 64-hex value a plane note cites must be one the signed verdict binds: an evidence ref (for the attestation,
+// `attestation-sha256` is the attestation's own `digest` field) or `target.vsixSha256`. Otherwise nothing is written (#238).
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -65,6 +68,29 @@ export function buildReleaseEntry({ summary, commit, at, linuxNote, winNote, vis
     signoffs[plane] = { agreed: true, reviewedCommit: commit, at, note: noteByPlane[plane] ?? '' };
   }
   return { summary, signoffs, visualReview };
+}
+
+/**
+ * Return one message for each 64-hex value in a plane note that the signed verdict does not bind. Bound values are
+ * the verdict's evidence refs and `target.vsixSha256`, so a note cannot cite a different digest for the same
+ * attestation (the 3.1.0 LINUX note cited the attestation file's SHA-256, not its `digest` field; #238).
+ */
+export function unboundNoteDigests({ notes, visualReview }) {
+  const verdict = visualReview?.verdict ?? {};
+  const evidence = Array.isArray(verdict.evidence) ? verdict.evidence : [];
+  const bound = new Set(evidence.filter((ev) => typeof ev?.ref === 'string').map((ev) => ev.ref.toLowerCase()));
+  if (typeof verdict.target?.vsixSha256 === 'string') bound.add(verdict.target.vsixSha256.toLowerCase());
+  const attestation = evidence.find((ev) => ev?.kind === 'attestation-sha256' && typeof ev.ref === 'string')?.ref;
+  const hint = attestation
+    ? ` (the verdict's attestation-sha256 is ${attestation}: cite the attestation's digest field, not the SHA-256 of the attestation file)`
+    : '';
+  const messages = [];
+  for (const [plane, note] of Object.entries(notes)) {
+    for (const hex of String(note ?? '').match(/\b[0-9a-fA-F]{64}\b/g) ?? []) {
+      if (!bound.has(hex.toLowerCase())) messages.push(`the ${plane} note cites ${hex}, which the signed visual verdict does not bind${hint}`);
+    }
+  }
+  return messages;
 }
 
 /**
@@ -139,6 +165,8 @@ export function recordReleaseAgreement({
   if (!visualReview || typeof visualReview !== 'object' || !visualReview.verdict) {
     throw new Error(`record-release-agreement: ${visualVerdictPath} is not a { verdict, signOff|signOffs } record`);
   }
+  const unbound = unboundNoteDigests({ notes: { LINUX: linuxNote, WIN: winNote }, visualReview });
+  if (unbound.length) throw new Error(`record-release-agreement: ${unbound.join('; ')}`);
 
   const entry = buildReleaseEntry({
     summary: summary || `${component} ${version} release agreement`,

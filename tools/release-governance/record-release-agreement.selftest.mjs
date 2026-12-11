@@ -6,7 +6,9 @@
 //   2. the edit is MINIMAL -- every pre-existing line survives verbatim except the previous last entry's `}`
 //      (which gains a trailing comma), and unrelated entries are byte-identical (no whole-file reformat);
 //   3. it REFUSES to clobber an existing version;
-//   4. it seeds an EMPTY releases map correctly.
+//   4. it seeds an EMPTY releases map correctly;
+//   5. it REFUSES a plane note citing a 64-hex value the signed verdict does not bind (#238), writing nothing,
+//      and accepts notes citing the verdict's attestation digest and VSIX SHA-256.
 // Run: `node tools/release-governance/record-release-agreement.selftest.mjs`.
 
 import assert from 'node:assert/strict';
@@ -23,13 +25,13 @@ const dir = mkdtempSync(join(tmpdir(), 'lba-record-agreement-'));
 const cleanup = () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } };
 
 // A signed, enrolled reviewer verdict record for the fixture version (self-contained -- no real keys).
-function makeSignedVerdict({ version, commit }) {
+function makeSignedVerdict({ version, commit, extraEvidence = [] }) {
   const { publicKeyPem, privateKeyPem } = generateEnrolledKeypair();
   const reviewer = 'selftest-reviewer@example.com';
   const verdict = buildReviewerVerdict({
     target: { component: 'extension', version, commit, vsixSha256: 'a'.repeat(64) },
     verdict: 'pass', reviewer, station: 'WINDOWS_VM', notes: '',
-    evidence: [{ kind: 'win-plane-validation', ref: `${version}@${commit.slice(0, 8)} winPlaneReady=true` }],
+    evidence: [{ kind: 'win-plane-validation', ref: `${version}@${commit.slice(0, 8)} winPlaneReady=true` }, ...extraEvidence],
     renderedAt: new Date().toISOString(),
   });
   const signOff = signReviewerVerdict(verdict, { privateKeyPem, reviewer, station: 'WINDOWS_VM' });
@@ -124,6 +126,54 @@ ok('seeds an EMPTY releases map correctly (valid JSON, entry present)', () => {
   const out = insertReleaseEntry({ text, component: 'extension', version: '0.0.1', entry });
   const doc = JSON.parse(out);
   assert.deepEqual(doc.components.extension.releases['0.0.1'], entry, 'entry seeded into an empty releases map');
+});
+
+// The 3.1.0 values (#238): the attestation's digest field, and the SHA-256 of the attestation file's bytes.
+const ATTESTATION_DIGEST = 'c6add2f1c797b974d0aff22d0c9eda9fafa1c0d441f77d185b27aa31262e6da5';
+const ATTESTATION_FILE_SHA256 = '718a0c72c2068454e9723010c523dabf5271a0165bf75aebd409edad1b321aeb';
+
+function attestationFixture(tag) {
+  const { record, allowlist } = makeSignedVerdict({
+    version: '3.2.0', commit: '1'.repeat(40), extraEvidence: [{ kind: 'attestation-sha256', ref: ATTESTATION_DIGEST }],
+  });
+  const file = join(dir, `agreement-${tag}.json`);
+  const allowFile = join(dir, `allowlist-${tag}.json`);
+  const verdictFile = join(dir, `visual-${tag}.json`);
+  writeFileSync(file, `${JSON.stringify(fixtureDoc({ '1.0.0': priorEntry }), null, 2)}\n`);
+  writeFileSync(allowFile, `${JSON.stringify(allowlist, null, 2)}\n`);
+  writeFileSync(verdictFile, `${JSON.stringify(record, null, 2)}\n`);
+  const args = { file, allowlist: allowFile, component: 'extension', version: '3.2.0', commit: '1'.repeat(40), visualVerdictPath: verdictFile, at: '2026-12-11T00:00:00.000Z' };
+  return { file, args };
+}
+
+ok('refuses a note citing a digest the signed verdict does not bind, and writes nothing (#238)', () => {
+  const { file, args } = attestationFixture('unbound');
+  const before = readFileSync(file, 'utf8');
+  const linuxNote = `Cross-plane corroboration run 1 and attestation ${ATTESTATION_FILE_SHA256} passed`;
+  for (const dryRun of [false, true]) {
+    assert.throws(
+      () => recordReleaseAgreement({ ...args, linuxNote, winNote: 'W', dryRun }),
+      (e) => e.message.includes(`the LINUX note cites ${ATTESTATION_FILE_SHA256}`) && e.message.includes(`attestation-sha256 is ${ATTESTATION_DIGEST}`),
+      `must refuse the attestation file hash (dryRun=${dryRun})`,
+    );
+  }
+  assert.throws(
+    () => recordReleaseAgreement({ ...args, linuxNote: 'L', winNote: `staged ${'b'.repeat(64)}` }),
+    /the WIN note cites b{64}, which the signed visual verdict does not bind/,
+    'the WIN note is checked too',
+  );
+  assert.equal(readFileSync(file, 'utf8'), before, 'a refused record leaves the agreement file byte-identical');
+});
+
+ok('accepts notes citing the attestation digest and the VSIX SHA-256 the verdict binds (#238)', () => {
+  const { file, args } = attestationFixture('bound');
+  const report = recordReleaseAgreement({
+    ...args,
+    linuxNote: `Cross-plane corroboration run 1 and attestation ${ATTESTATION_DIGEST.toUpperCase()} passed; repro run 2 reproduced ${'a'.repeat(64)}`,
+    winNote: `Offline Windows Sandbox staged exact VSIX SHA-256 ${'a'.repeat(64)}`,
+  });
+  assert.equal(report.ok, true, `both gates must pass: ${JSON.stringify(report)}`);
+  assert.ok(JSON.parse(readFileSync(file, 'utf8')).components.extension.releases['3.2.0'], 'entry recorded');
 });
 
 let n = 0;
