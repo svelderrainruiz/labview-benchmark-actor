@@ -40,6 +40,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 - Installer inventory requirement (#249, LBA-REQ-142): when the machine SBOM uses plugin copies from the installer's
   `filing.json`, a missing `inventory.cdx.json` now refuses the SBOM with an install hint before VIPM is called.
   An explicitly configured `machineSbomCopies` setting does not require the installer inventory.
+- Filing kit receipt (#259, LBA-REQ-142): whenever the machine SBOM uses the installer's files, Start reads
+  `%ProgramData%\VITechnologies\ecosystem\receipts\detection.json` before calling VIPM. The SBOM is absent, so nothing
+  can be filed, when the receipt is missing or invalid or the kit did not find every prerequisite; the reason names
+  what the kit found, for example `the filing kit found: labview-absent`. Before, a PC with VIPM Pro but no proven
+  LabVIEW 2025 Q3 64-bit could still file.
 - Release seal attestation citation (#238, LBA-REQ-020): `record-release-agreement.mjs` refuses, and writes nothing,
   when a plane note cites a 64-hex value the signed visual verdict does not bind (an evidence ref or the VSIX
   SHA-256), however the value is delimited (`attestation_<hex>.json`, `0x<hex>`). The 3.1.0 LINUX note cited the
