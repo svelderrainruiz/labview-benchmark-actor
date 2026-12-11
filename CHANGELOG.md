@@ -27,8 +27,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 - Ecosystem installer inputs to the machine SBOM (#247, LBA-REQ-142). When `labviewBenchmarkActor.machineSbomCopies`
   is empty, Start reads the plugins copies from the installer's `%ProgramData%\VITechnologies\ecosystem\filing.json`
   (`ecosystem-filing@1`; missing or invalid leaves the SBOM absent). The installer's
-  `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json` (subjects 2-4) is merged when present; an invalid
-  one leaves the SBOM absent. The running LBA version and the pinned DRS version and package SHA-256 are added as
+  `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json` (subjects 2-4) is merged; it is required for copies
+  read from `filing.json` (see Fixed, #249), and an invalid one leaves the SBOM absent. The running LBA version and the pinned DRS version and package SHA-256 are added as
   components (subject 5).
 
 ### Fixed

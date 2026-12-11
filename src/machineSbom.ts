@@ -361,8 +361,9 @@ function resolveCopies(setting: unknown, installer: RegenerateMachineSbomOptions
 }
 
 /**
- * The installer inventory (subjects 2-4), or undefined while no installer has written it. An inventory that exists but
- * does not validate makes the SBOM absent.
+ * The installer inventory (subjects 2-4), or a path-free reason the SBOM is absent. A missing inventory is that reason
+ * when `required` (the copies came from filing.json) and undefined otherwise. An inventory that exists but cannot be
+ * read or does not validate is always a reason.
  */
 function readInventory(installer: RegenerateMachineSbomOptions['installer'], required: boolean): Record<string, unknown> | undefined | string {
   if (installer === undefined) return undefined;
