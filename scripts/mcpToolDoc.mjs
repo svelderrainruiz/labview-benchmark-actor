@@ -108,6 +108,13 @@ function render() {
       'returned by a batch. The extension passes its Global Storage root only through the stdio process environment. ' +
       'Reads never control capture. See ADR-0084 / LBA-REQ-101.'
   );
+  lines.push(
+    'When the `labviewBenchmarkActor.ecosystemUiRoot` setting names a checkout of the ecosystem-ui package ' +
+      '(`ecosystem-ui-types`), the same server also lists `lba-ecosystem://ui/page` (`text/html`): the page that the ' +
+      'package\'s `src/page.ts` renders for its `examples/reference-reading.ts`. The server loads those two files from ' +
+      'that folder, which the extension passes only through the stdio process environment, and writes nothing. ' +
+      'See ADR-0106 / LBA-REQ-143.'
+  );
   lines.push('');
   lines.push(
     `The registry publishes ${BENCHMARK_ACTOR_MCP_TOOLS.length + ACG_GRID_TOOLS.length} tools: ` +

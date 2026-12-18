@@ -114,6 +114,7 @@
 | [ADR-0103](ADR-0103-trace-collection-transaction.md) | Windows post-Stop trace collection transaction | WIN | Proposed | LBA-REQ-141 |
 | [ADR-0104](ADR-0104-trace-collection-lifecycle.md) | Post-Stop trace collection lifecycle in the Windows manual runner | WIN | Proposed | LBA-REQ-141 |
 | [ADR-0105](ADR-0105-issue-filing-pipeline.md) | One previewed, confirmed, deduplicated and redacted issue-filing pipeline | WIN | Proposed | LBA-REQ-131, LBA-REQ-132, LBA-REQ-133 |
+| [ADR-0106](ADR-0106-ecosystem-ui-page-resource.md) | One read-only MCP resource for the ecosystem UI page | WIN | Proposed | LBA-REQ-143 |
 
 Numbering is split by owner to avoid collisions: WIN takes 0001–0002 (+0005, 0006, 0007, 0008, 0009),
 LINUX takes 0003–0004 (+0010, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024). Add new ADRs by extending your own range.
