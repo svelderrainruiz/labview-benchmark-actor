@@ -23,7 +23,11 @@ The server lists one more resource, `lba-ecosystem://ui/page`
 `labviewBenchmarkActor.ecosystemUiRoot` setting holds the ecosystem-ui
 package (`src/page.ts` and `examples/reference-reading.ts`). The stdio
 server loads the two files in its own process and returns the page the
-first renders for the reading the second exports. The resource takes no
+first renders for the reading the second exports. The two files are loaded by a require created from
+the package's own folder (`module.createRequire`): Node loads an ES module
+by `require()` from 22.12 and strips the types of a `.ts` file without a
+flag from 22.18, in the compiled CommonJS server and in the test alike.
+No code is built or run from a string. The resource takes no
 argument: its URI is fixed and pathless, the folder comes only through
 `LBA_ECOSYSTEM_UI_ROOT` in the environment the extension hands to the
 stdio server, and a read writes no file. A folder that does not hold a

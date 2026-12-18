@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { BenchmarkActorMcpResources, McpResourceContents, McpResourceDescriptor } from './benchmarkActorMcpServer';
 
@@ -12,10 +12,13 @@ const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 const PAGE_FILE = ['src', 'page.ts'] as const;
 const READING_FILE = ['examples', 'reference-reading.ts'] as const;
 
-// This file compiles to CommonJS and the ecosystem-ui package is TypeScript loaded as ESM, so use a real
-// dynamic import() (hidden from tsc's down-levelling via new Function), the way runBenchmarkActorMcpServer.ts
-// loads the grid bundle. It needs a Node that strips TypeScript types without a flag (22.18 or later).
-const dynamicImport = new Function('u', 'return import(u)') as (u: string) => Promise<Record<string, unknown>>;
+// The package's two files are TypeScript with ES module syntax. They are loaded by a require created from the
+// package's own folder (module.createRequire): Node loads an ES module by require from 22.12 and strips the types
+// of a .ts file without a flag from 22.18, in this compiled CommonJS server and in the test alike. No code is
+// built or run from a string.
+function packageRequire(root: string): NodeJS.Require {
+  return createRequire(path.join(root, 'package.json'));
+}
 
 function isFile(filePath: string): boolean {
   try {
@@ -31,8 +34,9 @@ function isFile(filePath: string): boolean {
 export async function renderEcosystemUiPage(root: string): Promise<string | null> {
   if (!root || !isFile(path.join(root, ...PAGE_FILE)) || !isFile(path.join(root, ...READING_FILE))) return null;
   try {
-    const page = await dynamicImport(pathToFileURL(path.join(root, ...PAGE_FILE)).href);
-    const reading = await dynamicImport(pathToFileURL(path.join(root, ...READING_FILE)).href);
+    const load = packageRequire(root);
+    const page = load(path.join(root, ...PAGE_FILE)) as Record<string, unknown>;
+    const reading = load(path.join(root, ...READING_FILE)) as Record<string, unknown>;
     const renderPage = page.renderPage;
     const reference = reading.reading;
     if (typeof renderPage !== 'function' || typeof reference !== 'object' || reference === null) return null;

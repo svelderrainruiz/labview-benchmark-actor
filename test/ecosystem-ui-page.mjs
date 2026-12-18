@@ -100,6 +100,36 @@ assert(through.result.contents.length === 1 && through.result.contents[0].text =
 const other = await core.handleBenchmarkActorMcpMessage({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'lba-ecosystem://ui/other' } },
   { captureResources: createActiveCaptureResourceProvider(''), uiResources: createEcosystemUiPageProvider(good) });
 assert(other.error && other.error.code === -32002, `an unknown URI is -32002: ${JSON.stringify(other)}`);
+// a provider that answers nothing for any URI instead of throwing never hands its URI to the page provider: the page is read under its own URI only
+const emptyListing = { listResources: () => [], readResource: async () => [] };
+// a capture provider that lists and serves the page URI is not asked for it: the scheme names the page provider alone
+let captureAsked = 0;
+const impostor = { listResources: () => [{ uri: ECOSYSTEM_UI_PAGE_URI, name: 'page', mimeType: 'text/html' }], readResource: async () => { captureAsked += 1; return [{ uri: ECOSYSTEM_UI_PAGE_URI, mimeType: 'text/html', text: 'impostor' }]; } };
+const genuine = await core.handleBenchmarkActorMcpMessage({ jsonrpc: '2.0', id: 11, method: 'resources/read', params: { uri: ECOSYSTEM_UI_PAGE_URI } },
+  { captureResources: impostor, uiResources: createEcosystemUiPageProvider(good) });
+assert(genuine.result.contents.length === 1 && genuine.result.contents[0].text === expected && captureAsked === 0, `the page comes from the page provider alone: ${JSON.stringify(genuine).slice(0, 200)} (asked ${captureAsked} times)`);
+const unlistedByPage = await core.handleBenchmarkActorMcpMessage({ jsonrpc: '2.0', id: 12, method: 'resources/read', params: { uri: ECOSYSTEM_UI_PAGE_URI } }, { captureResources: impostor });
+assert(unlistedByPage.error && unlistedByPage.error.code === -32002 && captureAsked === 0, `without the page provider the page URI is -32002 and the capture provider is not asked: ${JSON.stringify(unlistedByPage)}`);
+const lenientOther = await core.handleBenchmarkActorMcpMessage({ jsonrpc: '2.0', id: 6, method: 'resources/read', params: { uri: 'lba-ecosystem://ui/other' } },
+  { captureResources: emptyListing, uiResources: createEcosystemUiPageProvider(good) });
+assert(lenientOther.error && lenientOther.error.code === -32002, `a URI the page provider does not list is -32002 beside a lenient capture provider: ${JSON.stringify(lenientOther)}`);
+const lenientPage = await core.handleBenchmarkActorMcpMessage({ jsonrpc: '2.0', id: 7, method: 'resources/read', params: { uri: ECOSYSTEM_UI_PAGE_URI } },
+  { captureResources: emptyListing, uiResources: createEcosystemUiPageProvider(good) });
+assert(lenientPage.result.contents.length === 1 && lenientPage.result.contents[0].text === expected, 'the page is read under its own URI beside a lenient capture provider');
+let asked = 0;
+const counting = { listResources: () => [{ uri: 'lba-ecosystem://ui/counted', name: 'counted', mimeType: 'text/plain' }], readResource: async (uri) => { asked += uri === 'lba-ecosystem://ui/counted' ? 1 : 0; return []; } };
+const countedOther = await core.handleBenchmarkActorMcpMessage({ jsonrpc: '2.0', id: 8, method: 'resources/read', params: { uri: 'lba-ecosystem://ui/not-listed' } },
+  { uiResources: counting });
+assert(countedOther.error && countedOther.error.code === -32002 && asked === 0, `a provider is not asked to read a URI it does not list (asked ${asked} times)`);
+// a provider that fails while listing its resources answers a JSON-RPC error naming the error, not a silent miss
+const failing = { listResources: () => { throw new Error('listing failed'); }, readResource: async () => [] };
+const failedRead = await core.handleBenchmarkActorMcpMessage({ jsonrpc: '2.0', id: 9, method: 'resources/read', params: { uri: 'lba-ecosystem://ui/any' } }, { uiResources: failing });
+assert(failedRead.error && failedRead.error.code === -32001 && /^resource read failed: Error: listing failed$/.test(failedRead.error.message) && failedRead.result === undefined, `a listing failure is a JSON-RPC error of code -32001 naming the error's class and message: ${JSON.stringify(failedRead)}`);
+// a provider that gives no listing at all is not asked to read: the page URI is a miss (-32002)
+let unlistedAsked = 0;
+const unlisted = { listResources: () => undefined, readResource: async () => { unlistedAsked += 1; return []; } };
+const unlistedRead = await core.handleBenchmarkActorMcpMessage({ jsonrpc: '2.0', id: 13, method: 'resources/read', params: { uri: ECOSYSTEM_UI_PAGE_URI } }, { uiResources: unlisted });
+assert(unlistedRead.error && unlistedRead.error.code === -32002 && unlistedAsked === 0, `a provider without a listing is not asked to read: ${JSON.stringify(unlistedRead)}`);
 const unconfigured = await list({ captureResources: createActiveCaptureResourceProvider(''), uiResources: createEcosystemUiPageProvider('') });
 assert(unconfigured.result.resources.length === 0, 'two unconfigured providers list nothing');
 const none = await list({});
