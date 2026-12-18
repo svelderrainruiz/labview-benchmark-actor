@@ -193,6 +193,7 @@ progressively.
 | LBA-REQ-134 | The extension shall file a finished run's findings only from the pinned station's `drs-findings-draft@1` drafts for that run, after the developer chooses each finding and its target repository, and only through the LBA-REQ-131 to LBA-REQ-133 pipeline. |
 | LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; DRS v0.3.0 pinned (#216); VMware acceptance pending. |
 | LBA-REQ-142 | The extension shall rebuild the machine SBOM `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json` with the VIPM CLI at every capture Start, and give issue filing its lowercase SHA-256 only while that file is a CycloneDX 1.5 document whose digest is the one the run's capture Start recorded. | Filing is refused until a valid SBOM exists for the machine; it is one combined CycloneDX document built from each plugins copy's `runner_dependencies.vipc` (VIPM Pro, no Grype), stays local and is regenerated at every Start (operator, 10 Dec; #242, ecosystem#106). | Start, once nothing can refuse it any more (after the trace inbox arm and the ffmpeg checks, so a refused Start keeps the previous run fileable; #251), removes the previous file, checks `vipm --json about` reports Pro, runs `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name <copy> --output <file> --timeout 120` per copy listed in `labviewBenchmarkActor.machineSbomCopies` (or, when empty, the installer's `%ProgramData%\VITechnologies\ecosystem\filing.json`), merges the installer inventory `sbom\inventory.cdx.json` (required when the copies came from `filing.json`, where a missing one leaves the SBOM absent with an install hint before any VIPM call; optional with an explicit `machineSbomCopies`; #249), refuses the installer's files unless the kit's receipt `receipts\detection.json` records its prerequisites as met (#259) and, for copies from `filing.json`, `filingJson.state` `current` (#263), adds the running LBA and pinned DRS as components, combines them and renames the result into place, all under a lock the OS holds for one process at a time (a named pipe); any failure leaves the SBOM absent without stopping the capture and is recorded in `capture.json` without a path; the vscode-free provider, bound to the run's recorded `machineSbom`, returns the SHA-256 of the validated bytes or a one-line refusal (record absent or stale, missing, not JSON, not CycloneDX 1.5, no metadata or components, a component type outside the 1.5 enumeration). | Host-free scripted-VIPM tests (T-142); laptop run with VIPM 26.3.2 Pro and the Community refusal. |
+| LBA-REQ-143 | The MCP server shall list the read-only resource `lba-ecosystem://ui/page` (`text/html`), the page that `src/page.ts` of the ecosystem-ui package renders for the package's reference reading, only while the folder of the `labviewBenchmarkActor.ecosystemUiRoot` setting holds that package's `src/page.ts` and `examples/reference-reading.ts`, and shall read it without writing any file or taking any path from an MCP argument. | Operator decision of 18 Dec 2026: the UI of a release is attached to the server as one read-only resource (ADR-0106). |
 
 ---
 
@@ -5302,6 +5303,39 @@ progressively.
   as of the kit's last run: a later LabVIEW uninstall or lapsed activation
   is not seen until the kit next writes its receipt (#261, #263).
 
+### LBA-REQ-143: The ecosystem UI page as a read-only MCP resource
+
+- Status: Planned
+- Area: MCP server
+- Statement: The MCP server shall list the read-only resource
+  `lba-ecosystem://ui/page` (`text/html`), the page that `src/page.ts` of
+  the ecosystem-ui package (`ecosystem-ui-types`) renders for the package's
+  reference reading (`examples/reference-reading.ts`), only while the folder
+  of the `labviewBenchmarkActor.ecosystemUiRoot` setting holds both files,
+  and shall read it without writing any file or taking any path from an MCP
+  argument.
+- Rationale: On 18 Dec 2026 the operator decided that the UI of a release
+  (the TypeScript UI of the ecosystem-ui package, per the release rule of
+  UI-REQ-007 in ecosystem-ops issue 106) is attached to this server as one
+  read-only resource, built by a pull request. The resource follows
+  ADR-0084: a fixed pathless URI, side-effect-free reads, and the folder
+  given only through the stdio process environment.
+- Acceptance Criteria:
+  - `resources/list` lists `lba-ecosystem://ui/page` with `text/html` beside
+    the capture resources only while the configured folder holds a package
+    whose `src/page.ts` renders `examples/reference-reading.ts`. Any other
+    folder, an empty setting or a package that renders nothing lists no such
+    resource, and `resources/read` of its URI then answers -32002.
+  - `resources/read` of the URI returns the page `src/page.ts` renders for
+    the reading; the server writes no file and opens no network connection.
+  - Measured on Node 24.19.0 with the ecosystem-ui package at commit
+    6055ecd: 3088 bytes, equal to the output of its `npm run page` command.
+- Verification: `node test/ecosystem-ui-page.mjs` (also in `npm test`), with
+  stand-in packages written in a temporary folder; the real package's page
+  is covered by its own tests. The Node version of the VS Code extension
+  host is not measured by this change; a host that cannot load TypeScript
+  lists no resource.
+
 ## Traceability (requirement → architecture view / test)
 
 | Requirement | Architecture view | Test items |
@@ -5442,3 +5476,4 @@ progressively.
 | LBA-REQ-134 | Issue filing (findings drafts from the pinned station) | T-134 |
 | LBA-REQ-141 | Trace inbox boundary (partial; collection transaction and Windows lifecycle, native acceptance pending) | T-141 |
 | LBA-REQ-142 | Issue filing (machine SBOM at capture Start) | T-142 |
+| LBA-REQ-143 | The ecosystem UI page as a read-only MCP resource | T-143 |

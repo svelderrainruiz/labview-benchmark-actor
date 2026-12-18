@@ -143,5 +143,6 @@
 | LBA-REQ-134 | Findings drafts from the pinned station are chosen and filed one by one | Planned | §3.14 Findings-draft | — | T-134 | 7 |
 | LBA-REQ-141 | Post-Stop NI trace inbox attachment | Planned | §3.12 Trace inbox boundary | ADR-0102, ADR-0103, ADR-0104 | T-141 | 18 |
 | LBA-REQ-142 | The machine SBOM is rebuilt at every capture Start and gates filing | Planned | §3.13 Issue-filing pipeline | — | T-142 | 6 |
+| LBA-REQ-143 | The ecosystem UI page as a read-only MCP resource | Planned | §3.14 Ecosystem UI page resource view | ADR-0106 | T-143 | 6 |
 
 _Generated for 136 requirements._
