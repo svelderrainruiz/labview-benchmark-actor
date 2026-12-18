@@ -8,6 +8,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ### Added
 
+- The ecosystem UI page as one read-only MCP resource (LBA-REQ-143; operator decision of 18 Dec 2026 in ecosystem-ops issue 106, the release rule of UI-REQ-007). The new setting `labviewBenchmarkActor.ecosystemUiRoot` names a checkout of the ecosystem-ui package (`ecosystem-ui-types`); while it holds `src/page.ts` and `examples/reference-reading.ts`, the MCP server lists `lba-ecosystem://ui/page` (`text/html`) beside the capture resources and returns the page the first file renders for the reference reading. The server reads that folder and writes nothing; the folder reaches it only through the stdio process environment. Measured on Node 24.19.0 with the package at commit 6055ecd (3088 bytes, equal to its `npm run page` output). The approved snapshot of the package contributions (`test/approvals/package-contributes.approved.json`) gains the one setting.
 - `labviewBenchmarkActor.runClassification` (#204, LBA-REQ-133): each capture records what it is for in
   `capture.json` at Start (default `none`, not for filing). A finding can be filed as a public issue only when its
   capture recorded a matching icon editor or Actor Framework test or benchmark run.

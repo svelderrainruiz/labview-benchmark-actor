@@ -44,6 +44,7 @@ still counted; if there was no final reply, the final text hash is that of the e
 ## Active capture resources
 
 The same server lists bounded, pathless `lba-capture://session/{runId}` metadata resources and supports `resources/read` for session state, ordered frame/sample batches, and explicitly requested PNG frames. Batch and frame URI templates are listed by `resources/templates/list`; frame reads require the SHA-256 returned by a batch. The extension passes its Global Storage root only through the stdio process environment. Reads never control capture. See ADR-0084 / LBA-REQ-101.
+When the `labviewBenchmarkActor.ecosystemUiRoot` setting names a checkout of the ecosystem-ui package (`ecosystem-ui-types`), the same server also lists `lba-ecosystem://ui/page` (`text/html`): the page that the package's `src/page.ts` renders for its `examples/reference-reading.ts`. The server loads those two files from that folder, which the extension passes only through the stdio process environment, and writes nothing. See ADR-0106 / LBA-REQ-143.
 
 The registry publishes 16 tools: 7 core tools and 9 folded corroboration grid tools.
 

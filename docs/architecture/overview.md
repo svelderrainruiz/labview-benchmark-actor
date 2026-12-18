@@ -449,6 +449,21 @@ bound to one account, a read-only preview document, a non-modal
 `Review complete` step and then a modal. **File Findings from Run** (§3.14)
 is its first caller.
 
+### 3.14 Ecosystem UI page resource view — addresses LBA-REQ-143
+
+`createEcosystemUiPageProvider` (`src/mcp/ecosystemUiPage.ts`, ADR-0106)
+lists one read-only resource, `lba-ecosystem://ui/page` (`text/html`), only
+while the folder of the `labviewBenchmarkActor.ecosystemUiRoot` setting
+holds the ecosystem-ui package (`src/page.ts` and
+`examples/reference-reading.ts`). The stdio server loads the two files in its
+own process and returns the page the first renders for the reading the
+second exports; it writes nothing. The folder reaches the server only
+through the stdio process environment (`LBA_ECOSYSTEM_UI_ROOT`, set by
+`busEnvFromConfig`), never through an MCP argument. The stdio entry folds the
+provider into `resources/list` and `resources/read` beside the capture
+resources (`uiResources` of `BenchmarkActorMcpToolDeps`); the capture
+provider is unchanged.
+
 ### 3.14 Findings-draft view — addresses LBA-REQ-134
 
 **File Findings from Run** (`src/extension.ts`) reads the run's recorded

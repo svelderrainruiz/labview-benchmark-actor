@@ -75,3 +75,4 @@ mcp.verify_inclusion,mcp-tool,,LBA-REQ-029,
 mcp.verify_before_install,mcp-tool,,LBA-REQ-029,
 mcp.teardown,mcp-tool,,LBA-REQ-029,
 taskDefinition.labviewBenchmarkActor,file-format,,LBA-REQ-094,
+labviewBenchmarkActor.ecosystemUiRoot,setting,,LBA-REQ-143,T-143

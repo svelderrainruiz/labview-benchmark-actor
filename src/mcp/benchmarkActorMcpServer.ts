@@ -18,6 +18,11 @@ export const BENCHMARK_ACTOR_MCP_SERVER_NAME = 'labview-benchmark-actor';
 export const JSON_RPC_PARSE_ERROR = -32700;
 export const JSON_RPC_METHOD_NOT_FOUND = -32601;
 export const JSON_RPC_INVALID_PARAMS = -32602;
+/** The URI scheme of the ecosystem UI resources (read by the UI page provider alone). */
+export const ECOSYSTEM_UI_URI_SCHEME = 'lba-ecosystem:';
+/** `resources/read`: the URI is served by no provider (-32002); a provider failed while listing or reading (-32001). */
+export const MCP_RESOURCE_UNAVAILABLE = -32002;
+export const MCP_RESOURCE_READ_FAILED = -32001;
 
 export interface JsonRpcRequest {
   jsonrpc?: string;
@@ -236,6 +241,8 @@ export interface BenchmarkActorMcpToolDeps {
   dispatchExtraTool?(name: string, args: unknown): Promise<unknown> | unknown;
   /** Read-only active-capture MCP resources; independent of the core tool registry. */
   readonly captureResources?: BenchmarkActorMcpResources;
+  /** Read-only ecosystem UI page resource (LBA-REQ-143), listed and read beside the capture resources. */
+  readonly uiResources?: BenchmarkActorMcpResources;
 }
 
 export interface ExportCaptureClipArgs {
@@ -448,6 +455,26 @@ async function callTool(
  * structured -32602; genuine tool-execution failures stay inside the result envelope (`isError`) per MCP,
  * so the agent can read the message rather than seeing a transport error.
  */
+/** The contents a resource provider gives for a URI, or undefined when it throws or has nothing for that URI. */
+async function resourceContentsOf(provider: BenchmarkActorMcpResources | undefined, uri: string): Promise<McpResourceContents[] | undefined> {
+  try {
+    const contents = await provider?.readResource(uri);
+    return contents && contents.length > 0 ? contents : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The contents the UI page provider gives for a URI it lists itself, or undefined for any other URI (it is not asked to read then). */
+async function listedResourceContentsOf(provider: BenchmarkActorMcpResources | undefined, uri: string): Promise<McpResourceContents[] | undefined> {
+  // A URI of another scheme is never the page's, whatever a listing holds; a failure of the listing is not a miss:
+  // it propagates to the caller, which answers it as a JSON-RPC error.
+  if (!uri.startsWith(ECOSYSTEM_UI_URI_SCHEME)) return undefined;
+  if (!provider) return undefined; // no page provider is configured (the setting is empty): nothing is served, a miss
+  const listed = (await provider.listResources())?.some((resource) => resource.uri === uri) === true;
+  return listed ? resourceContentsOf(provider, uri) : undefined;
+}
+
 export async function handleBenchmarkActorMcpMessage(
   message: JsonRpcRequest,
   deps: BenchmarkActorMcpToolDeps
@@ -473,7 +500,9 @@ export async function handleBenchmarkActorMcpMessage(
       return success(id, { tools: [...BENCHMARK_ACTOR_MCP_TOOLS, ...(deps.extraTools ?? [])] });
 
     case 'resources/list':
-      return success(id, { resources: await deps.captureResources?.listResources() ?? [] });
+      return success(id, {
+        resources: [...((await deps.captureResources?.listResources()) ?? []), ...((await deps.uiResources?.listResources()) ?? [])]
+      });
 
     case 'resources/templates/list':
       return success(id, {
@@ -498,13 +527,23 @@ export async function handleBenchmarkActorMcpMessage(
       if (typeof params.uri !== 'string' || params.uri.length > 2048) {
         return failure(id, JSON_RPC_INVALID_PARAMS, 'resources/read requires a bounded string "uri"');
       }
-      try {
-        const contents = await deps.captureResources?.readResource(params.uri);
-        if (!contents) return failure(id, -32002, 'resource unavailable');
-        return success(id, { contents });
-      } catch {
-        return failure(id, -32002, 'resource unavailable');
+      // The URI's scheme names the one provider asked for it: an ecosystem UI URI is read by the UI page
+      // provider under its own listing alone; every other URI is read by the capture provider, as before
+      // (a capture provider's own failure is a miss there, as it always was: resourceContentsOf catches it).
+      let contents: McpResourceContents[] | undefined;
+      if (params.uri.startsWith(ECOSYSTEM_UI_URI_SCHEME)) {
+        try {
+          contents = await listedResourceContentsOf(deps.uiResources, params.uri);
+        } catch (error) {
+          // A page provider that fails while listing or reading is a failure of the request, not a miss: it is
+          // answered as a JSON-RPC error of its own code naming the cause, apart from the code of a miss.
+          return failure(id, MCP_RESOURCE_READ_FAILED, `resource read failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+        }
+      } else {
+        contents = await resourceContentsOf(deps.captureResources, params.uri);
       }
+      if (!contents || contents.length === 0) return failure(id, MCP_RESOURCE_UNAVAILABLE, 'resource unavailable');
+      return success(id, { contents });
     }
 
     case 'tools/call': {
