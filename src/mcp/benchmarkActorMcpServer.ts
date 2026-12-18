@@ -236,6 +236,8 @@ export interface BenchmarkActorMcpToolDeps {
   dispatchExtraTool?(name: string, args: unknown): Promise<unknown> | unknown;
   /** Read-only active-capture MCP resources; independent of the core tool registry. */
   readonly captureResources?: BenchmarkActorMcpResources;
+  /** Read-only ecosystem UI page resource (LBA-REQ-143), listed and read beside the capture resources. */
+  readonly uiResources?: BenchmarkActorMcpResources;
 }
 
 export interface ExportCaptureClipArgs {
@@ -448,6 +450,16 @@ async function callTool(
  * structured -32602; genuine tool-execution failures stay inside the result envelope (`isError`) per MCP,
  * so the agent can read the message rather than seeing a transport error.
  */
+/** The contents a resource provider gives for a URI, or undefined when it throws or has nothing for that URI. */
+async function resourceContentsOf(provider: BenchmarkActorMcpResources | undefined, uri: string): Promise<McpResourceContents[] | undefined> {
+  try {
+    const contents = await provider?.readResource(uri);
+    return contents && contents.length > 0 ? contents : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function handleBenchmarkActorMcpMessage(
   message: JsonRpcRequest,
   deps: BenchmarkActorMcpToolDeps
@@ -473,7 +485,9 @@ export async function handleBenchmarkActorMcpMessage(
       return success(id, { tools: [...BENCHMARK_ACTOR_MCP_TOOLS, ...(deps.extraTools ?? [])] });
 
     case 'resources/list':
-      return success(id, { resources: await deps.captureResources?.listResources() ?? [] });
+      return success(id, {
+        resources: [...((await deps.captureResources?.listResources()) ?? []), ...((await deps.uiResources?.listResources()) ?? [])]
+      });
 
     case 'resources/templates/list':
       return success(id, {
@@ -499,8 +513,8 @@ export async function handleBenchmarkActorMcpMessage(
         return failure(id, JSON_RPC_INVALID_PARAMS, 'resources/read requires a bounded string "uri"');
       }
       try {
-        const contents = await deps.captureResources?.readResource(params.uri);
-        if (!contents) return failure(id, -32002, 'resource unavailable');
+        const contents = await resourceContentsOf(deps.captureResources, params.uri) ?? await resourceContentsOf(deps.uiResources, params.uri);
+        if (!contents || contents.length === 0) return failure(id, -32002, 'resource unavailable');
         return success(id, { contents });
       } catch {
         return failure(id, -32002, 'resource unavailable');

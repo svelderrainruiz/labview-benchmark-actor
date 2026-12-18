@@ -189,6 +189,11 @@
         "scope": "machine",
         "type": "string"
       },
+      "labviewBenchmarkActor.ecosystemUiRoot": {
+        "default": "",
+        "markdownDescription": "Folder (absolute path) of a checkout of the ecosystem-ui package (`ecosystem-ui-types`) that holds `src\\page.ts` and `examples\\reference-reading.ts`. When both files load, the MCP server of this extension lists one more read-only resource, `lba-ecosystem://ui/page` (`text/html`): the page that `src\\page.ts` renders for the package's reference reading. The server reads that folder and writes nothing. Leave empty for no such resource; reload the window after changing it so the MCP server follows.",
+        "type": "string"
+      },
       "labviewBenchmarkActor.ffmpegPath": {
         "default": "",
         "markdownDescription": "Path to `ffmpeg` used to capture the LabVIEW launch at up to `#labviewBenchmarkActor.captureMaxFps#` (Windows `gdigrab`; Ubuntu graphical session `x11grab`; GNOME Wayland frame selection). A path with a folder in it, such as `./tools/ffmpeg`, is taken from the extension host's working directory when the capture starts; a bare name such as `ffmpeg` is found on `PATH`. Leave empty to resolve the Windows installer/WinGet copy or `ffmpeg` from `PATH`.",

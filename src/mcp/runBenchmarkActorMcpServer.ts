@@ -26,6 +26,7 @@ import {
   handleBenchmarkActorMcpMessage
 } from '../mcp/benchmarkActorMcpServer';
 import { createActiveCaptureResourceProvider } from './activeCaptureEvidence';
+import { createEcosystemUiPageProvider } from './ecosystemUiPage';
 
 const execFileAsync = promisify(execFile);
 const CLI = String(process.env.LBA_LBABUS_PATH ?? '').trim() || 'lbabus';
@@ -203,7 +204,8 @@ const serverDeps: BenchmarkActorMcpToolDeps = {
   ...createCaptureToolDeps(process.env.LBA_CAPTURE_ROOT ?? ''),
   pollCoordinationBus: ({ tail }) => runLbabus(pollBusArgs(tail), 30000),
   postCoordinationNote: ({ message }) => runLbabus(postNoteArgs(message), 20000),
-  captureResources: createActiveCaptureResourceProvider(process.env.LBA_CAPTURE_ROOT ?? '')
+  captureResources: createActiveCaptureResourceProvider(process.env.LBA_CAPTURE_ROOT ?? ''),
+  uiResources: createEcosystemUiPageProvider(process.env.LBA_ECOSYSTEM_UI_ROOT ?? '')
 };
 
 // Fold the ACG corroboration-grid tools into THIS server from the bundled dep-free engines
