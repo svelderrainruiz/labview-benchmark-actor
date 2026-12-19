@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -10,6 +11,9 @@ const execFileAsync = promisify(execFile);
  * execution environments that the host unlocks for integration work. It takes no action on the host:
  * no container mode is switched, nothing is started or installed, and no work is routed to an
  * environment (instance routing stays with the capability-aware router, ADR-0029).
+ * The count of CPU threads the host offers is a detected capability too (the operator's instruction of
+ * 19 December 2026, "CPU threads to appear on DIAdem"): a consumer that shows the host's facts, such as the
+ * DIAdem reviewer station, reads it from the plan.
  */
 
 /** What the host offers, read by {@link probeHost} or written by a test. */
@@ -30,6 +34,8 @@ export interface HostProbe {
   readonly labview64: boolean;
   /** LabVIEW 32-bit is installed (Windows hosts only; false elsewhere). */
   readonly labview32: boolean;
+  /** The count of logical CPU threads the host offers this process (`os.availableParallelism()`); 0 when the host exposes no count. */
+  readonly cpuThreads: number;
 }
 
 /** An execution environment the host unlocks for integration work, with its place in the preference order. */
@@ -78,12 +84,16 @@ const VM_PROVIDER_COMMANDS: ReadonlyArray<readonly [string, readonly string[]]> 
 export type SessionEnvironment = Readonly<Record<string, string | undefined>>;
 
 /** Reads the host through the given probe (the real one by default) and the given session variables (the
- *  process's own by default). Reads only: no process outlives the probe and nothing is written anywhere. */
+ *  process's own by default) and the given count of CPU threads (the host's own by default, as
+ *  `os.availableParallelism()` reports it; a non-finite or negative count reads as 0). Reads only: no process
+ *  outlives the probe and nothing is written anywhere. */
 export async function probeHost(
   probe: CommandProbe = defaultProbe,
   platform: string = process.platform,
   session: SessionEnvironment = process.env,
+  cpuThreads: number = availableParallelism(),
 ): Promise<HostProbe> {
+  const threads = Number.isFinite(cpuThreads) ? Math.max(0, Math.floor(cpuThreads)) : 0;
   const dockerVersion = await probe('docker', ['version', '--format', '{{.Server.Os}}']);
   const dockerClient = await probe('docker', ['version', '--format', '{{.Client.Platform}}']);
   const providerResults = await Promise.all(VM_PROVIDER_COMMANDS.map(([command, args]) => probe(command, args)));
@@ -100,6 +110,7 @@ export async function probeHost(
     vmProviders: VM_PROVIDER_COMMANDS.filter((_, index) => providerResults[index] !== null).map(([command]) => command),
     labview64: isWindows && labview('C:\\Program Files'),
     labview32: isWindows && labview('C:\\Program Files (x86)'),
+    cpuThreads: threads,
   };
 }
 
@@ -153,6 +164,7 @@ export function planHostIntegration(probe: HostProbe): HostIntegrationPlan {
 
   const detected: string[] = [
     `host ${probe.platform}`,
+    probe.cpuThreads > 0 ? `cpu threads offered: ${probe.cpuThreads}` : 'cpu threads offered: none (the host exposes no count)',
     probe.containerEngine ? `container engine (${probe.containerOs} containers)` : 'no container engine',
   ];
   if (dockerDesktopOnWindows) {

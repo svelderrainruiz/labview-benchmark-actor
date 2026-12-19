@@ -31,6 +31,7 @@ function host(overrides) {
     vmProviders: [],
     labview64: true,
     labview32: false,
+    cpuThreads: 16,
     ...overrides,
   };
 }
@@ -99,4 +100,17 @@ assert(lines.some((line) => line.includes('[unlocked 1] windows-container — in
 assert(lines.some((line) => line.includes('[withheld] vm — missing:')), 'i: a withheld line');
 assert(lines.at(-1).includes('takes no action on the host'), 'i: the last line states the rule');
 
-console.log('host capabilities: PASS (a to i)');
+// j. The count of CPU threads the host offers is a detected fact of the plan (the operator's instruction of
+//    19 December 2026, CPU threads to appear on DIAdem): named when the host offers a count, named as absent
+//    when it offers none; probeHost reports the count it is given, whole and not below zero.
+const j = planHostIntegration(host());
+assert(j.detected.includes('cpu threads offered: 16'), `j: the detected facts name the count (${j.detected.join('; ')})`);
+assert(formatHostIntegrationPlan(j)[0].includes('cpu threads offered: 16'), 'j: the first line of the plan carries the count');
+assert(planHostIntegration(host({ cpuThreads: 0 })).detected.includes('cpu threads offered: none (the host exposes no count)'), 'j: a host without a count');
+assert((await probeHost(fakeProbe, 'win32', {}, 8)).cpuThreads === 8, 'j: probeHost reports the count it is given');
+assert((await probeHost(fakeProbe, 'linux', {}, 0)).cpuThreads === 0, 'j: a count of 0 stays 0');
+assert((await probeHost(fakeProbe, 'linux', {}, 2.9)).cpuThreads === 2, 'j: a fractional count is floored');
+assert((await probeHost(fakeProbe, 'linux', {}, Number.NaN)).cpuThreads === 0, 'j: a count that is not a number reads as 0');
+assert((await probeHost(fakeProbe, 'linux', {}, -4)).cpuThreads === 0, 'j: a negative count reads as 0');
+
+console.log('host capabilities: PASS (a to j)');
