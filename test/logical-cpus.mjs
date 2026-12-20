@@ -6,6 +6,9 @@
 // for a capture taken before the sampler recorded them, says the capture did not sample logical CPUs.
 // No capture, sampler process or VS Code is needed. Run after `npm run compile`.
 import { JSDOM, VirtualConsole } from 'jsdom';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import Module, { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -54,6 +57,74 @@ assert(winScript.includes('$x.NextValue() }catch{} } }') && winScript.includes('
 assert(winScript.indexOf('$cs+=[math]::Round($x.NextValue(),1) }') < winScript.indexOf('Add-Content -Path $out'), 'the per-processor readings are taken before the line is written');
 const linux = platform.resourceSamplerCommand('linux', '/c/resources.jsonl');
 assert(linux.args.at(-1).includes('/^cpu[0-9]+ /') && linux.args.at(-1).includes('"cpus":[%s],"cpuCount":%s'), 'Linux sampler reads every cpu<N> line of /proc/stat and writes cpus[] + cpuCount');
+
+// The Linux script itself runs under bash (Git for Windows or any Linux) against a synthetic /proc: one awk pass per tick
+// gives each processor's load since the previous pass, a processor that appeared since it reads 0, and the count follows.
+{
+  const bashs = ['C:\\Program Files\\Git\\bin\\bash.exe', '/bin/bash', '/usr/bin/bash', 'bash'];
+  let bash = null;
+  for (const candidate of bashs) {
+    try {
+      if (spawnSync(candidate, ['--version'], { stdio: 'ignore' }).status === 0) bash = candidate;
+    } catch { /* not installed */ }
+    if (bash) break;
+  }
+  if (!bash) {
+    console.log('logical-cpus: the Linux sampler run is skipped (no bash on this host)');
+  } else {
+    const work = mkdtempSync(join(tmpdir(), 'lba-linux-sampler-'));
+    try {
+      mkdirSync(join(work, 'proc'));
+      mkdirSync(join(work, 'sys', 'block'), { recursive: true });
+      writeFileSync(join(work, 'proc', 'meminfo'), 'MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n');
+      writeFileSync(join(work, 'proc', 'diskstats'), '');
+      const stat = join(work, 'proc', 'stat');
+      const writeStat = (step) => {
+        // user, nice, system, idle, iowait per step: cpu0 is idle half of each step (50%), cpu1 a quarter (75%),
+        // cpu2 all of it (0%), cpu3 half again once it appears (50%)
+        const rows = [
+          `cpu ${40 * step} 0 ${40 * step} ${70 * step} 0 0 0 0 0 0`,
+          `cpu0 ${10 * step} 0 ${10 * step} ${20 * step} 0 0 0 0 0 0`,
+          `cpu1 ${20 * step} 0 ${10 * step} ${10 * step} 0 0 0 0 0 0`,
+          `cpu2 0 0 0 ${20 * step} 0 0 0 0 0 0`
+        ];
+        if (step >= 30) rows.push(`cpu3 ${10 * step} 0 ${10 * step} ${20 * step} 0 0 0 0 0 0`);
+        writeFileSync(`${stat}.next`, `${rows.join('\n')}\n`);
+        try {
+          renameSync(`${stat}.next`, stat);
+        } catch { /* a pass is reading the previous file: the next step replaces it */ }
+      };
+      writeStat(0);
+      const out = join(work, 'resources.jsonl').replace(/\\/g, '/');
+      const fwd = work.replace(/\\/g, '/');
+      const live = platform.resourceSamplerCommand('linux', out);
+      const script = live.args[1].replaceAll('/proc/', `${fwd}/proc/`).replaceAll('/sys/block', `${fwd}/sys/block`);
+      let step = 0;
+      const steps = setInterval(() => writeStat(step += 1), 50);
+      const sampler = spawn(bash, ['-c', script], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      let stderr = '';
+      sampler.stderr.on('data', (chunk) => { stderr += chunk; });
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      clearInterval(steps);
+      sampler.kill();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const lines = existsSync(out) ? readFileSync(out, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+      assert(lines.length >= 5 && stderr === '', `the Linux sampler writes lines under bash (${lines.length} lines, stderr ${JSON.stringify(stderr.slice(0, 200))})`);
+      assert(lines.every((line) => line.cpus.length === line.cpuCount && (line.cpuCount === 4 || line.cpuCount === 3)), 'every line carries one load per processor and the matching count');
+      const last = lines.at(-1);
+      assert(last.cpus.length === 4, `the processor that appeared after the first passes is counted (cpuCount ${last.cpuCount})`);
+      const near = (value, wanted, tolerance) => Math.abs(value - wanted) <= tolerance;
+      assert(last.cpus[0] >= 40 && last.cpus[0] <= 60, `cpu0, idle half of each step, reads about 50 (got ${last.cpus[0]})`);
+      assert(last.cpus[1] >= 70 && last.cpus[1] <= 80, `cpu1, busy three quarters of each step, reads about 75 (got ${last.cpus[1]})`);
+      assert(last.cpus[2] === 0, `cpu2, idle all of each step, reads 0 (got ${last.cpus[2]})`);
+      assert(last.cpus[3] >= 40 && last.cpus[3] <= 60, `cpu3 reads about 50 once it has a previous pass (got ${last.cpus[3]})`);
+      assert(lines.some((line) => line.cpuCount === 3), 'the first passes precede the fourth processor');
+      assert(near(last.cpuPct, 50, 12), `the total stays the mean of the processors (got ${last.cpuPct})`);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+}
 
 // 2. buildLaunchCapture: the nearest sample's cpus per frame and cpuCount on the record.
 const frames = [0, 1, 2, 3].map((i) => ({ ms: 100000 + i * 83, imageFile: `frame-${i}.png` }));
