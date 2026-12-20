@@ -1,7 +1,7 @@
 {
   "schema": "labview-benchmark-actor/release-components@1",
-  "extension": "3.2.2",
-  "agents": "0.3.43",
+  "extension": "3.2.3",
+  "agents": "0.3.44",
   "lbabus": "0.17.1",
   "lbabusRelease": {
     "repository": "https://github.com/svelderrainruiz/lbabus",
