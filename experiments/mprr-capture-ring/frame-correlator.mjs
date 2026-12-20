@@ -2,7 +2,8 @@
 //
 // Upper half: CPU / RAM / disk curves over the capture's frame timeline (each normalized to its own range so
 // all three are visible), with a RED vertical line you GRAB and drag left/right (or arrow keys). Lower half:
-// the REAL captured screenshot at the scrubbed frame index. Fed a launch-capture@1 record whose frames carry a
+// the REAL captured screenshot at the scrubbed frame index. Between them, when the capture recorded it, a strip
+// with one row per logical processor and its load over the frame timeline. Fed a launch-capture@1 record whose frames carry a
 // webview `imageSrc` (a webview URI for the VM-local PNG long-packet payload) so nothing is embedded here.
 //
 // Pure builder (no VS Code API): model + nonce + cspSource -> a self-contained document, so the markup stays
@@ -51,6 +52,12 @@ const STYLE = `
     background: var(--vscode-editorWidget-background, #252526cc); padding: 4px 8px; border-radius: 4px;
     border: 1px solid var(--vscode-editorWidget-border, #444); display: none; }
   #fc-markreadout.on { display: block; }
+  #fc-cpuwrap { flex: 0 0 auto; position: relative; border-bottom: 1px solid var(--vscode-editorWidget-border, #444);
+    padding: 2px 10px 3px; font-size: 11px; }
+  #fc-cpuwrap.off { color: var(--vscode-descriptionForeground, #999); }
+  #fc-cputitle { margin-bottom: 2px; }
+  #fc-cpus { display: block; width: 100%; height: 160px; image-rendering: pixelated; cursor: ew-resize; touch-action: none; }
+  #fc-cpureadout { margin-top: 2px; font-family: var(--vscode-editor-font-family, monospace); }
   .fc-marker { cursor: pointer; }
   .fc-marker.sel { stroke: #ffffff; stroke-width: 1.5; }
   #fc-markerbar { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 4px 10px; font-size: 12px;
@@ -257,8 +264,80 @@ const SCRIPT = `
     if (m.totalMb != null && typeof v === 'number') { return fmtVal(v) + ' (' + Math.round(v / m.totalMb * 1000) / 10 + '%)'; }
     return fmt(fmtVal(v));
   }
+  // --- logical CPUs: one row per logical processor (the Processor counter's instances "0".."N-1"), its load
+  // 0-100 % per frame column, so a launch that pins one processor or spreads over all of them shows at a glance
+  // beside the total CPU curve. Frames carry cpus:[number|null,...] when the sampler recorded them; a capture taken
+  // before this field (or by a sampler without it) says so instead of an empty strip.
+  var cpuwrap = document.getElementById('fc-cpuwrap');
+  var cpuCanvas = document.getElementById('fc-cpus');
+  var cpuTitle = document.getElementById('fc-cputitle');
+  var cpuReadout = document.getElementById('fc-cpureadout');
+  var cpuRows = 0;
+  frames.forEach(function (f) { if (f && Array.isArray(f.cpus) && f.cpus.length > cpuRows) { cpuRows = f.cpus.length; } });
+  if (typeof model.cpuCount === 'number' && model.cpuCount > cpuRows) { cpuRows = Math.floor(model.cpuCount); }
+  var cpuSampled = cpuRows > 0;
+  function cpuColor(pct) {
+    var p = Math.max(0, Math.min(100, pct)) / 100;
+    var hue = Math.round(215 - 215 * p), sat = 70 + Math.round(20 * p), light = 18 + Math.round(26 * p);
+    return 'hsl(' + hue + ',' + sat + '%,' + light + '%)';
+  }
+  function cpuMean(values) {
+    var sum = 0, count = 0;
+    for (var i = 0; i < values.length; i++) { if (typeof values[i] === 'number') { sum += values[i]; count += 1; } }
+    return count ? sum / count : null;
+  }
+  var CPU_COLS = 1000;
+  function drawCpus() {
+    var cols = Math.min(n, CPU_COLS);
+    if (cpuCanvas.width !== cols || cpuCanvas.height !== cpuRows) { cpuCanvas.width = cols; cpuCanvas.height = cpuRows; }
+    var ctx = cpuCanvas.getContext('2d');
+    if (!ctx) { return; }
+    ctx.clearRect(0, 0, cols, cpuRows);
+    for (var c = 0; c < cols; c++) {
+      var lo = Math.floor(c * n / cols), hi = Math.max(lo + 1, Math.floor((c + 1) * n / cols));
+      for (var r = 0; r < cpuRows; r++) {
+        var vals = [];
+        for (var i = lo; i < hi; i++) { var cp = frames[i] && Array.isArray(frames[i].cpus) ? frames[i].cpus[r] : null; vals.push(typeof cp === 'number' ? cp : null); }
+        var mean = cpuMean(vals);
+        ctx.fillStyle = mean == null ? 'rgba(255,255,255,0.06)' : cpuColor(mean);
+        ctx.fillRect(c, r, 1, 1);
+      }
+    }
+    // the reference line's column, so the strip reads with the curves above it
+    var sc = Math.min(cols - 1, Math.floor(sel * cols / n));
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(sc, 0, 1, cpuRows);
+  }
+  function renderCpuReadout() {
+    var f = frames[sel];
+    if (!cpuSampled) {
+      cpuReadout.textContent = 'Logical CPUs were not sampled by this capture: it was taken before the sampler recorded one load per logical processor. A new capture shows them here.';
+      return;
+    }
+    var cpus = (f && Array.isArray(f.cpus)) ? f.cpus.filter(function (v) { return typeof v === 'number'; }) : [];
+    if (!cpus.length) { cpuReadout.textContent = 'Frame ' + (sel + 1) + ': no logical-processor reading at this frame.'; return; }
+    var best = -1, bestV = -1, sum = 0;
+    (f.cpus || []).forEach(function (v, i) { if (typeof v === 'number' && v > bestV) { bestV = v; best = i; } });
+    cpus.forEach(function (v) { sum += v; });
+    var minV = Math.min.apply(null, cpus), mean = Math.round(sum / cpus.length * 10) / 10, maxV = Math.max.apply(null, cpus);
+    cpuReadout.textContent = 'Frame ' + (sel + 1) + ': min ' + minV.toFixed(1) + '%  mean ' + mean.toFixed(1) + '%  max ' + maxV.toFixed(1) + '%' + (best >= 0 ? '  most loaded: logical CPU ' + best : '') + '.';
+  }
+  if (cpuSampled) {
+    cpuTitle.textContent = 'Logical CPUs (' + cpuRows + '): one row per logical processor, load 0-100 % over the frame timeline (blue idle, red busy)';
+    cpuCanvas.addEventListener('pointerdown', function (e) {
+      e.preventDefault(); leaveLabel();
+      var r = cpuCanvas.getBoundingClientRect();
+      if (!(r.width > 1)) { return; }
+      setSel(Math.round((e.clientX - r.left) / r.width * (n - 1)));
+    });
+  } else {
+    cpuwrap.className = 'off';
+    cpuCanvas.style.display = 'none';
+  }
   function render() {
     var f = frames[sel];
+    if (cpuSampled) { drawCpus(); }
+    renderCpuReadout();
     line.setAttribute('x1', gx(sel).toFixed(1));
     line.setAttribute('x2', gx(sel).toFixed(1));
     legend.innerHTML = metrics.map(function (m) {
@@ -619,7 +698,10 @@ const SCRIPT = `
  *   selectedIndex, counterKeys?:string[], markers?:[{id?,instantMs?,frameIndex?,kind?,label?,imageGrab?}], markerToleranceMs? }
  *   (frames may carry gpus:[{index,utilizationPct,memoryUsedMb,powerW,temperatureC?,memoryTotalMb?}] -> per-GPU
  *   indicators; gpuQueryFallback?:{fields,reason} names the fields nvidia-smi rejected; gpuSeries?:[{index,reported,
- *   memoryTotalMb}] says what each GPU reported over all its samples, which decides "not reported" and the total)
+ *   memoryTotalMb}] says what each GPU reported over all its samples, which decides "not reported" and the total;
+ *   frames may carry cpus:[number|null,...], the load of each logical processor at that frame (cpuCount: how many
+ *   the host has), which draws the logical-CPU strip under the curves; without it the strip says the capture did
+ *   not sample logical CPUs)
  *   -- frames carrying a v2 `counters` object plot the performance-counter curves (counterKeys selects/orders which,
  *   else a curated default subset); legacy flat {cpuPct,ramMb,diskPct} frames still plot CPU/RAM/disk (back-compat).
  *   The timeline only scrubs (LBA-REQ-114). "Add marker", Enter in the label field or M adds a `user-marker` at the
@@ -656,6 +738,7 @@ export function buildFrameCorrelatorHtml(model, nonce, cspSource) {
     maxMarkerLabelLength: model && Number.isInteger(model.maxMarkerLabelLength) && model.maxMarkerLabelLength > 0 ? model.maxMarkerLabelLength : 80,
     counterKeys: Array.isArray(model && model.counterKeys) ? model.counterKeys : [],
     diskNames: Array.isArray(model && model.diskNames) ? model.diskNames : [],
+    cpuCount: model && typeof model.cpuCount === 'number' && model.cpuCount > 0 ? Math.floor(model.cpuCount) : undefined,
     ...(model && model.gpuQueryFallback && Array.isArray(model.gpuQueryFallback.fields) ? { gpuQueryFallback: model.gpuQueryFallback } : {}),
     ...(model && Array.isArray(model.gpuSeries) ? { gpuSeries: model.gpuSeries } : {}),
   };
@@ -681,6 +764,11 @@ export function buildFrameCorrelatorHtml(model, nonce, cspSource) {
         <div id="fc-readout"></div>
         <div id="fc-hint">Drag the red line or press \u2190 \u2192 Home End to scrub; a click only moves the line. Add marker (or Enter in the label field, or M) marks the frame under the line. [ ] go to the previous or next marker; Delete removes the selected one; Ctrl+Z undoes. The frame below is the captured screenshot at that instant.</div>
         <div id="fc-markreadout"></div>
+      </div>
+      <div id="fc-cpuwrap">
+        <div id="fc-cputitle">Logical CPUs</div>
+        <canvas id="fc-cpus" aria-label="Load of each logical processor over the frame timeline"></canvas>
+        <div id="fc-cpureadout"></div>
       </div>
       <div id="fc-markerbar">
         <div id="fc-markerctl">

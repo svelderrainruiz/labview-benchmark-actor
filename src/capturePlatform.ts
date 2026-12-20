@@ -309,6 +309,8 @@ export function linuxSamplerScript(outFile: string): string {
     "  awk 'NF >= 14 { print $3, $6, $10, $13 }' /proc/diskstats",
     '}',
     'declare -A prev_read prev_write prev_io',
+    // the previous per-processor snapshot as "name,total,idle name,total,idle ..."; every load of a tick comes from one awk pass
+    "prev_cpus=$(awk '/^cpu[0-9]+ / { idle=$5+$6; total=0; for(i=2;i<=NF;i++) total+=$i; printf \"%s%s,%d,%d\", sep, $1, total, idle; sep=\" \" }' /proc/stat)",
     'while read -r name sectors_read sectors_written io_ms; do',
     '  case "$name" in loop*|ram*|zram*) continue ;; esac',
     '  [ -d "/sys/block/$name" ] || continue',
@@ -323,6 +325,13 @@ export function linuxSamplerScript(outFile: string): string {
     '  set -- $(read_cpu); total=$1; idle=$2',
     '  total_delta=$((total-prev_total)); idle_delta=$((idle-prev_idle))',
     "  cpu=$(awk -v t=\"$total_delta\" -v i=\"$idle_delta\" 'BEGIN { if (t <= 0) print 0; else printf \"%.1f\", 100*(t-i)/t }')",
+    // one awk pass: each logical processor's load since the previous pass, a processor that appeared since it reads 0;
+    // the pass also prints the snapshot and the count for the next tick
+    "  both=$(awk -v prev=\"$prev_cpus\" 'BEGIN { n=split(prev, p, /[, ]/); for (k=1; k<=n; k+=3) { pt[p[k]]=p[k+1]; pi[p[k]]=p[k+2] } } /^cpu[0-9]+ / { idle=$5+$6; total=0; for (i=2; i<=NF; i++) total+=$i; if ($1 in pt) { t=total-pt[$1]; d=idle-pi[$1] } else { t=0; d=0 }; v=0; if (t>0) { v=(t-d)*100/t; if (v<0) v=0; if (v>100) v=100 }; printf \"%s%.1f\", sep, v; sep=\",\"; snap=snap sprintf(\"%s%s,%d,%d\", (snap==\"\" ? \"\" : \" \"), $1, total, idle); cn++ } END { printf \"\\n%s %d\\n\", snap, cn }' /proc/stat)",
+    '  cpus=${both%%$\'\\n\'*}',
+    '  rest=${both#*$\'\\n\'}',
+    '  prev_cpus=${rest% *}',
+    '  cn=${rest##* }',
     "  total_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)",
     "  avail_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)",
     "  ram=$(awk -v t=\"$total_kb\" -v a=\"$avail_kb\" 'BEGIN { printf \"%.1f\", (t-a)/1024 }')",
@@ -348,7 +357,7 @@ export function linuxSamplerScript(outFile: string): string {
     '    prev_write["$name"]=$sectors_written',
     '    prev_io["$name"]=$io_ms',
     '  done < <(read_disks)',
-    "  printf '{\"ms\":%s,\"cpuPct\":%s,\"ramMb\":%s,\"diskPct\":%s,\"disks\":[%s]}\\n' \"$ms\" \"$cpu\" \"$ram\" \"$disk_pct\" \"$disks\" >> \"$out\"",
+    "  printf '{\"ms\":%s,\"cpuPct\":%s,\"ramMb\":%s,\"diskPct\":%s,\"disks\":[%s],\"cpus\":[%s],\"cpuCount\":%s}\\n' \"$ms\" \"$cpu\" \"$ram\" \"$disk_pct\" \"$disks\" \"$cpus\" \"$cn\" >> \"$out\"",
     '  prev_total=$total; prev_idle=$idle',
     '  prev_ms=$ms',
     'done',
@@ -359,6 +368,8 @@ export function linuxSamplerScript(outFile: string): string {
 // ~0.8 s CIM loop) frame-locked to ~100 ms. Emits CPU %, used RAM MB, disk % busy (kept for back-compat) AND
 // per-PHYSICAL-DISK write/read THROUGHPUT in MB/s (decimal, bytes/1e6) for every physical disk. A modest
 // sustained write (e.g. ~11 MB/s) registers on the throughput curve even though % Disk Time barely moves.
+// It also emits `cpus` (the % Processor Time of every LOGICAL processor: the Processor category's instances "0".."N-1"
+// in that order) and `cpuCount`; the Launch Frame Correlator draws one row per logical processor from it.
 export function windowsSamplerScript(outFile: string): string {
   const out = outFile.replace(/'/g, "''");
   return [
@@ -367,16 +378,22 @@ export function windowsSamplerScript(outFile: string): string {
     'function NewPC($cat,$ctr,$inst){ try { if ($inst) { New-Object System.Diagnostics.PerformanceCounter $cat,$ctr,$inst } else { New-Object System.Diagnostics.PerformanceCounter $cat,$ctr } } catch { $null } }',
     '$totalMb=[math]::Round((Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize/1024,0)',
     "$cpu=NewPC 'Processor' '% Processor Time' '_Total'",
+    "$cpuInsts=@()",
+    "try { $cpuInsts=@((New-Object System.Diagnostics.PerformanceCounterCategory 'Processor').GetInstanceNames() | Where-Object { $_ -match '^[0-9]+$' } | Sort-Object { [int]$_ }) } catch {}",
+    '$cc=@()',
+    "foreach($i in $cpuInsts){ $x=NewPC 'Processor' '% Processor Time' $i; if($x){ $cc+=$x } }",
     "$avail=NewPC 'Memory' 'Available MBytes' $null",
     "$dt=NewPC 'PhysicalDisk' '% Disk Time' '_Total'",
     "$insts=@()",
     "try { $insts=@((New-Object System.Diagnostics.PerformanceCounterCategory 'PhysicalDisk').GetInstanceNames() | Where-Object { $_ -ne '_Total' } | Sort-Object) } catch {}",
     '$wc=@{}; $rc=@{}',
     "foreach($i in $insts){ $wc[$i]=NewPC 'PhysicalDisk' 'Disk Write Bytes/sec' $i; $rc[$i]=NewPC 'PhysicalDisk' 'Disk Read Bytes/sec' $i }",
-    'foreach($x in @($cpu,$dt)+$wc.Values+$rc.Values){ if($x){ try{ [void]$x.NextValue() }catch{} } }',
+    'foreach($x in @($cpu,$dt)+$wc.Values+$rc.Values+$cc){ if($x){ try{ [void]$x.NextValue() }catch{} } }',
     'while ($true) {',
     '  $t0=[DateTimeOffset]::UtcNow',
     '  $c=if($cpu){[math]::Round($cpu.NextValue(),1)}else{0}',
+    '  $cs=@()',
+    '  foreach($x in $cc){ $cs+=[math]::Round($x.NextValue(),1) }',
     '  $am=if($avail){$avail.NextValue()}else{0}',
     '  $r=[math]::Round($totalMb-$am,1)',
     '  $d=if($dt){[math]::Round($dt.NextValue(),1)}else{0}',
@@ -388,7 +405,7 @@ export function windowsSamplerScript(outFile: string): string {
     '    $ds+=("{""name"":"""+$nm+""",""writeMBs"":"+$w+",""readMBs"":"+$rd+"}")',
     '  }',
     '  $ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
-    '  Add-Content -Path $out -Value ("{""ms"":"+$ms+",""cpuPct"":"+$c+",""ramMb"":"+$r+",""diskPct"":"+$d+",""disks"":["+($ds -join ",")+"]}")',
+    '  Add-Content -Path $out -Value ("{""ms"":"+$ms+",""cpuPct"":"+$c+",""ramMb"":"+$r+",""diskPct"":"+$d+",""disks"":["+($ds -join ",")+"],""cpus"":["+($cs -join ",")+"],""cpuCount"":"+($cc.Count)+"}")',
     '  $el=([DateTimeOffset]::UtcNow-$t0).TotalMilliseconds',
     '  $sl=100-$el; if($sl -gt 0){ Start-Sleep -Milliseconds ([int]$sl) }',
     '}',

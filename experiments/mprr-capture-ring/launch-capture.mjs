@@ -111,8 +111,9 @@ function dualPacketFrames(outFrames, inFrames, framesWithoutPayload) {
  *   capture ring deferred or lost the PNG, LBA-REQ-109). frames[] still holds only the frames with an image, but the
  *   dual-packet receipt then covers every short packet in frame-number order, so each of these is a
  *   missing-long-payload and its frameIndex is the position among all short packets. Needs frameNumber on frames.
- * @param {Array<{ms:number, cpuPct?:number, ramMb?:number, diskPct?:number, disks?:Array<{name:string,writeMBs?:number,readMBs?:number}>, counters?:object}>} [input.resourceSamples]
- *   CPU/RAM/disk (and/or a v2 counters{} object, and/or per-physical-disk throughput) samples at any cadence; each frame takes its nearest-in-time sample.
+ * @param {Array<{ms:number, cpuPct?:number, ramMb?:number, diskPct?:number, disks?:Array<{name:string,writeMBs?:number,readMBs?:number}>, cpus?:number[], counters?:object}>} [input.resourceSamples]
+ *   CPU/RAM/disk (and/or a v2 counters{} object, per-physical-disk throughput, and/or one load per logical
+ *   processor) samples at any cadence; each frame takes its nearest-in-time sample.
  * @param {number} [input.startMs] epoch ms of frame 0 (defaults to frames[0].ms or 0).
  * @param {number} [input.fps=12] capture frame rate.
  * @param {number} [input.capacityBytes=Infinity] mprr ring capacity bound for the dual-packet policy.
@@ -159,6 +160,11 @@ export function buildLaunchCapture(input) {
         .filter((dk) => dk && dk.name != null)
         .map((dk) => ({ name: String(dk.name), writeMBs: numOrNull(dk.writeMBs), readMBs: numOrNull(dk.readMBs) }));
     }
+    // per-logical-processor load (one entry per logical processor, in the Processor counter's instance order),
+    // carried from the nearest sample when the sampler recorded it: the correlator draws one row per logical CPU.
+    if (rs && Array.isArray(rs.cpus)) {
+      frame.cpus = rs.cpus.map((v) => numOrNull(v));
+    }
     return frame;
   });
 
@@ -166,6 +172,8 @@ export function buildLaunchCapture(input) {
   const counterKeys = [...new Set(outFrames.flatMap((f) => (f.counters ? Object.keys(f.counters) : [])))].sort();
   // union of physical-disk names across frames (present only when the sampler emitted per-disk throughput).
   const diskNames = [...new Set(outFrames.flatMap((f) => (Array.isArray(f.disks) ? f.disks.map((d) => d.name) : [])))].sort();
+  // how many logical processors the sampler reported (the widest cpus[] a frame carries).
+  const cpuCount = outFrames.reduce((best, f) => (Array.isArray(f.cpus) && f.cpus.length > best ? f.cpus.length : best), 0);
 
   // mprr dual-packet correlation: short (timing+metrics) always present; long (image) admitted while it fits.
   const dualFrames = dualPacketFrames(outFrames, frames, input.framesWithoutPayload);
@@ -198,5 +206,7 @@ export function buildLaunchCapture(input) {
   if (counterKeys.length) { record.counterKeys = counterKeys; }
   // expose the physical-disk names when the sampler emitted per-disk read/write throughput (else omitted).
   if (diskNames.length) { record.diskNames = diskNames; }
+  // expose the logical-processor count when the sampler emitted one load per logical processor (else omitted).
+  if (cpuCount > 0) { record.cpuCount = cpuCount; }
   return record;
 }
