@@ -88,7 +88,8 @@ assert(linux.args.at(-1).includes('/^cpu[0-9]+ /') && linux.args.at(-1).includes
           `cpu1 ${20 * step} 0 ${10 * step} ${10 * step} 0 0 0 0 0 0`,
           `cpu2 0 0 0 ${20 * step} 0 0 0 0 0 0`
         ];
-        if (step >= 30) rows.push(`cpu3 ${10 * step} 0 ${10 * step} ${20 * step} 0 0 0 0 0 0`);
+        // the late processor has a two-digit index: the previous snapshot is read by name, never by position
+        if (step >= 30) rows.push(`cpu10 ${10 * step} 0 ${10 * step} ${20 * step} 0 0 0 0 0 0`);
         writeFileSync(`${stat}.next`, `${rows.join('\n')}\n`);
         try {
           renameSync(`${stat}.next`, stat);
@@ -112,12 +113,12 @@ assert(linux.args.at(-1).includes('/^cpu[0-9]+ /') && linux.args.at(-1).includes
       assert(lines.length >= 5 && stderr === '', `the Linux sampler writes lines under bash (${lines.length} lines, stderr ${JSON.stringify(stderr.slice(0, 200))})`);
       assert(lines.every((line) => line.cpus.length === line.cpuCount && (line.cpuCount === 4 || line.cpuCount === 3)), 'every line carries one load per processor and the matching count');
       const last = lines.at(-1);
-      assert(last.cpus.length === 4, `the processor that appeared after the first passes is counted (cpuCount ${last.cpuCount})`);
+      assert(last.cpus.length === 4 && lines.some((line) => line.cpus.length === 4 && line.cpus[3] === 0), `the processor that appeared after the first passes is counted, reading 0 on its first pass (cpuCount ${last.cpuCount})`);
       const near = (value, wanted, tolerance) => Math.abs(value - wanted) <= tolerance;
       assert(last.cpus[0] >= 40 && last.cpus[0] <= 60, `cpu0, idle half of each step, reads about 50 (got ${last.cpus[0]})`);
       assert(last.cpus[1] >= 70 && last.cpus[1] <= 80, `cpu1, busy three quarters of each step, reads about 75 (got ${last.cpus[1]})`);
       assert(last.cpus[2] === 0, `cpu2, idle all of each step, reads 0 (got ${last.cpus[2]})`);
-      assert(last.cpus[3] >= 40 && last.cpus[3] <= 60, `cpu3 reads about 50 once it has a previous pass (got ${last.cpus[3]})`);
+      assert(last.cpus[3] >= 40 && last.cpus[3] <= 60, `cpu10, two-digit, reads about 50 once it has a previous pass (got ${last.cpus[3]})`);
       assert(lines.some((line) => line.cpuCount === 3), 'the first passes precede the fourth processor');
       assert(near(last.cpuPct, 50, 12), `the total stays the mean of the processors (got ${last.cpuPct})`);
     } finally {
