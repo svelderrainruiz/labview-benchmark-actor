@@ -1419,7 +1419,7 @@ check('release-lanes-keyless-attested', () => {
   }
   // The extension lane's live path under the org tag-creation ruleset: workflow_dispatch builds + keyless-signs
   // and UPLOADS the signed .vsix as a run artifact (a maintainer then cuts the immutable release locally after the
-  // operator approves it). Drift-guard both so the ruleset-safe lane cannot silently regress to the dead push-tag path.
+  // local model approves it, as docs/release/release-runbook.md states; the workflow does not check it). Drift-guard both so the ruleset-safe lane cannot silently regress to the dead push-tag path.
   const extWf = readFileSync(join(pkgRoot, '.github', 'workflows', 'extension-release.yml'), 'utf8').replace(/\r\n/g, '\n');
   assert(/workflow_dispatch:/.test(extWf), 'extension-release.yml must expose workflow_dispatch (the org-ruleset-safe live release path)');
   assert(/uses:\s*actions\/upload-artifact/.test(extWf), 'extension-release.yml must upload the keyless-signed .vsix as a run artifact so the maintainer can cut the immutable release');
@@ -1764,7 +1764,7 @@ check('release-component-versioning', () => {
       && /\.github\/marketplace-publish\/node_modules\/\.bin\/vsce publish --packagePath "\$release_dir\/[^"\n]+" --oidc/.test(workflow),
     'GitHub-first stable Marketplace policy drifted',
   );
-  // Trusted Publishing: the publish job runs in the `marketplace` environment (the operator approves each deployment)
+  // Trusted Publishing: the publish job runs in the `marketplace` environment (a local model approves each deployment before the dispatch, as docs/release/release-runbook.md states; the workflow does not check it)
   // with an OIDC id-token, and no stored Marketplace PAT is referenced anywhere in the workflow.
   assert(/\n  publish:\n(?:    .*\n|\s*\n)*?    environment: marketplace\n/.test(workflow), 'Marketplace publish must run in the marketplace environment');
   assert(!/VSCE_PAT/.test(workflow), 'Marketplace publish must use Trusted Publishing, not a stored PAT');
@@ -4121,7 +4121,7 @@ check('acg-crossplane-composite-reseal', () => {
 // hand-edited JSON again.
 check('record-release-agreement-selftested', () => {
   execFileSync(process.execPath, [join(here, '..', 'tools', 'release-governance', 'record-release-agreement.selftest.mjs')], { stdio: 'pipe' });
-  return { helper: 'tools/release-governance/record-release-agreement.mjs', proof: 'records + minimal-diff + no-clobber + empty-seed (both gates pass)' };
+  return { helper: 'tools/release-governance/record-release-agreement.mjs', proof: 'records + minimal-diff + no-clobber + empty-seed + unbound-note-digest refusal (both gates pass)' };
 });
 
 // Stage 6 timing check (#20, LBA-REQ-117): the bounded MS-NRBF reader decodes the committed public DETT trace to

@@ -12,6 +12,7 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFil
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, posix, relative as relativePath, resolve as resolvePath, sep, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { silentHelper, unstartableHelper, volumeHelper, VOLUME_REFUSAL } from './helpers/trace-helper-fake.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -26,6 +27,9 @@ const brokenGsRoot = join(tmpdir(), 'lba-nonexistent-gs2-xyz');
 // LBA-REQ-141: a Windows host's own %USERPROFILE%\NITraces would switch the capture tests to the trace inbox, so they
 // run under a synthetic profile without one (the T-141 test below creates its own).
 if (process.platform === 'win32') process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'lba-test-profile-'));
+// LBA-REQ-142: every capture Start rebuilds %LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json, so the
+// tests use a synthetic LOCALAPPDATA and never touch the host's machine SBOM.
+if (process.platform === 'win32') process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), 'lba-test-localappdata-'));
 
 const compiled = join(here, '..', 'out', 'extension.js');
 if (!existsSync(compiled)) {
@@ -72,8 +76,11 @@ const outputLines = [];
 // The host's free disk space must not decide unrelated capture tests; the LBA-REQ-108 tests set their own minimum.
 // Captures use the smallest RAM ring (16 MiB) so each test capture does not commit the 256 MiB default.
 const configStore = { captureMinFreeGiB: 0, captureRingMiB: 16 };
+// User-settings values: get() falls back to them; inspect() reports them as globalValue.
+const userConfigStore = {};
 const taskProviders = [];
 let agentsContentProvider = null;
+let githubSession;
 const mockVscode = {
   window: {
     createOutputChannel: () => ({ append() {}, appendLine(line) { outputLines.push(String(line)); }, show() {}, dispose() {} }),
@@ -162,7 +169,11 @@ const mockVscode = {
     },
     parse: (s) => ({ toString: () => s, path: s, scheme: String(s).split(':')[0] }),
     file: (p) => ({ path: p, fsPath: p, scheme: 'file', toString: () => p }),
+    from: ({ scheme, path }) => ({ scheme, path, toString: () => `${scheme}:${path}` }),
   },
+  EventEmitter: class { event = () => ({ dispose() {} }); fire() {} dispose() {} },
+  // LBA-REQ-131: no GitHub session unless a test provides one.
+  authentication: { getSession: async (...args) => githubSession?.(...args) },
   commands: {
     registerCommand: (id, handler) => {
       registered.push({ id, handler });
@@ -197,11 +208,15 @@ const mockVscode = {
     clipboard: { writeText: async (text) => { clipboardWrites.push(text); } },
   },
   workspace: {
-    registerTextDocumentContentProvider: (_scheme, provider) => {
-      agentsContentProvider = provider;
+    registerTextDocumentContentProvider: (scheme, provider) => {
+      if (scheme !== 'lba-filing-preview') agentsContentProvider = provider;
       return { dispose() {} };
     },
-    getConfiguration: () => ({ get: (key, dflt) => (Object.prototype.hasOwnProperty.call(configStore, key) ? configStore[key] : dflt) }),
+    getConfiguration: () => ({
+      get: (key, dflt) => (Object.prototype.hasOwnProperty.call(configStore, key) ? configStore[key]
+        : Object.prototype.hasOwnProperty.call(userConfigStore, key) ? userConfigStore[key] : dflt),
+      inspect: (key) => ({ key, globalValue: userConfigStore[key], workspaceValue: configStore[key] }),
+    }),
     workspaceFolders: [{ uri: { path: repoRoot, fsPath: repoRoot } }],
     fs: {
       stat: async (uri) => {
@@ -371,6 +386,9 @@ let drsPrepare;
 // LBA-REQ-129: the fake station trace check. By default the fake station cannot check traces, as DRS v0.1.0 could not.
 let drsTraceCheck = async () => ({ status: 'unsupported' });
 const drsTraceChecks = [];
+// LBA-REQ-134: the fake station findings draft.
+let drsFindingsDraft = async () => ({ status: 'unsupported' });
+const drsFindingsDrafts = [];
 // LBA-REQ-141: the fake trace collector (the real one runs a Windows PowerShell helper on the trace inbox).
 let traceCollector = async () => ({ status: 'io-error', message: 'no trace collection expected' });
 const traceCollections = [];
@@ -419,6 +437,10 @@ Module._load = function patchedLoad(request, parent, isMain) {
         drsTraceChecks.push({ paths, request });
         return drsTraceCheck(paths, request);
       },
+      draftDrsFindings: async (paths, request) => {
+        drsFindingsDrafts.push({ paths, request });
+        return drsFindingsDraft(paths, request);
+      },
     };
   }
   return originalLoad.call(this, request, parent, isMain);
@@ -462,6 +484,7 @@ try {
     'labviewBenchmarkActor.openCaptureInDIAdem',
     'labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem',
     'labviewBenchmarkActor.checkTracesForCapture',
+    'labviewBenchmarkActor.fileFindingsFromRun',
     'labviewBenchmarkActor.openCrossPlaneTrend',
     'labviewBenchmarkActor.openResourceProfile',
     'labviewBenchmarkActor.openCrossPlaneResource',
@@ -600,6 +623,129 @@ try {
     assert(drsLaunches.length === launched && /not found/.test(warnMessages.at(-1)), 'cancellation and an unknown run never launch a different capture');
     await requirements();
     assert(drsLaunches.at(-1).request.snapshot === configStore.requirementsSnapshot, 'requirements entry preserves the local snapshot setting');
+    // T-134 (LBA-REQ-134): File Findings from Run checks the recorded classification before the station drafts,
+    // offers the drafts with DRS's preselection and the run's plugin repository first, and files through the pipeline.
+    {
+      const fileFindings = commands.find((r) => r.id === 'labviewBenchmarkActor.fileFindingsFromRun').handler;
+      const restoreFindings = setPlatform('win32');
+      try {
+        const draftsBefore = drsFindingsDrafts.length;
+        await fileFindings('latest');
+        assert(drsFindingsDrafts.length === draftsBefore && /runClassification/.test(warnMessages.at(-1)),
+          'an unclassified run is refused before the station drafts anything');
+        const latestFile = join(runDirs[1], 'capture.json');
+        writeFileSync(latestFile, JSON.stringify({ meta: { runClassification: 'labview-icon-editor-test' } }));
+        utimesSync(latestFile, 2, 2);
+        const draftsBeforeReview = drsFindingsDrafts.length;
+        await fileFindings('latest');
+        assert(drsFindingsDrafts.length === draftsBeforeReview && /has not been reviewed/.test(warnMessages.at(-1)),
+          'a run never reviewed in the station is refused before drafting');
+        // #205: the root the station confirmed for this run's review is the one the draft uses, not today's setting.
+        // Opened, recorded and read under the same platform, as in a real host (the record key folds case on Windows).
+        await capture('latest');
+        const review = drsLaunches.at(-1);
+        assert(review.request.runFolder === runDirs[1], 'the run is opened for review');
+        const reviewRoot = join(drsTestRoot, 'reviewed-station');
+        mkdirSync(reviewRoot, { recursive: true });
+        await review.request.reviewed(reviewRoot);
+        await fileFindings('latest');
+        const asked = drsFindingsDrafts.at(-1)?.request;
+        assert(asked?.runFolder === runDirs[1] && asked.stationRoot === reviewRoot && asked.stationRoot !== configStore.drsStationRoot
+          && /cannot draft findings/.test(warnMessages.at(-1)), 'a station without the draft entry says so and files nothing');
+        const runId = `run-${runIds[1]}`;
+        const locator = 'group:0|channel:1|sample:4';
+        const fingerprint = createHash('sha256').update(`drs-finding/v1|${runId}|timing-gap|${locator}`).digest('hex').slice(0, 16);
+        const draft = {
+          schema: 'drs-findings-draft@1', run_id: runId, kind: 'timing-gap', title: 'Timing gap in group 0, channel 1',
+          body_markdown: 'A sampled interval exceeded twice the median interval for this channel.',
+          proposed_target: 'svelderrainruiz/labview-benchmark-actor', preselected: true, locator, fingerprint,
+          evidence: [{ kind: 'timing-gap', relative_time_s: 1.5, absolute_time: '2026-12-10T12:00:01.500000000Z', duration_s: 0.2 }],
+          environment: { labview: '2025 Q3 64-bit', os: 'Windows', commit: '' },
+        };
+        drsFindingsDraft = async () => ({ status: 'drafted', drafts: [draft], drsVersion: 'v0.3.0' });
+        quickPickQueue.push(() => []);
+        await fileFindings('latest');
+        assert(/no finding was selected/.test(infoMessages.at(-1)), 'deselecting every draft files nothing');
+        let offered;
+        let targets;
+        quickPickQueue.push((items) => { offered = items; return items.filter((item) => item.picked); }, (items) => { targets = items; return items[0]; });
+        await fileFindings('latest');
+        assert(offered?.length === 1 && offered[0].picked === true && targets?.[0].label === 'labview-benchmark-actor-plugins/labview-icon-editor'
+          && targets[0].description === 'proposed' && targets.length === 4,
+        'the preselected draft is checked and the run\'s plugin repository is proposed first among the allowed targets');
+        assert(/1 refused/.test(warnMessages.at(-1)) && outputLines.some((line) => line.includes(fingerprint) && /refused: Issue filing refused: sign in to GitHub/.test(line)),
+          'without a VS Code GitHub session the finding is refused, with its fingerprint in Output');
+        // #242: signed in, the SBOM record of this run's capture Start decides whether anything reaches GitHub.
+        {
+          const savedLad = process.env.LOCALAPPDATA;
+          const savedFetch = globalThis.fetch;
+          const { showInformationMessage, showWarningMessage } = mockVscode.window;
+          process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), 'lba-test-filing-lad-'));
+          const sbomDir = join(process.env.LOCALAPPDATA, 'VITechnologies', 'ecosystem', 'sbom');
+          mkdirSync(sbomDir, { recursive: true });
+          const sbomBytes = JSON.stringify({ bomFormat: 'CycloneDX', specVersion: '1.5', metadata: {}, components: [{ type: 'library', name: 'oglib' }] });
+          writeFileSync(join(sbomDir, 'machine.cdx.json'), sbomBytes);
+          const digest = createHash('sha256').update(sbomBytes).digest('hex');
+          const ie = 'labview-benchmark-actor-plugins/labview-icon-editor';
+          const requests = [];
+          globalThis.fetch = async (url, init) => {
+            requests.push({ url, method: init.method, body: init.body, auth: init.headers.Authorization });
+            const { pathname } = new URL(url);
+            const body = init.method === 'GET'
+              ? (pathname.endsWith('/issues') ? [] : { full_name: pathname.replace('/repos/', ''), permissions: { push: true } })
+              : { number: 77, html_url: `https://github.com/${ie}/issues/77`, labels: (JSON.parse(init.body).labels ?? []).map((name) => ({ name })) };
+            return { status: init.method === 'GET' ? 200 : 201, json: async () => body };
+          };
+          githubSession = async () => ({ accessToken: 'test-token', account: { id: '7', label: 'octo-dev' } });
+          mockVscode.window.showInformationMessage = (message, ...rest) => (/^Read the whole preview/.test(message)
+            ? Promise.resolve('Review complete') : showInformationMessage(message, ...rest));
+          mockVscode.window.showWarningMessage = (message, ...rest) => (rest[0]?.modal && /^File this issue on /.test(message)
+            ? Promise.resolve(`File issue on ${ie}`) : showWarningMessage(message, ...rest));
+          const fileWithRecord = async (machineSbom) => {
+            const meta = { runClassification: 'labview-icon-editor-test', ...(machineSbom ? { machineSbom } : {}) };
+            writeFileSync(join(runDirs[1], 'capture.json'), JSON.stringify({ meta }));
+            utimesSync(join(runDirs[1], 'capture.json'), 2, 2);
+            requests.length = 0;
+            quickPickQueue.push((items) => items.filter((item) => item.picked), (items) => items[0]);
+            await fileFindings('latest');
+          };
+          try {
+            for (const [record, why] of [[undefined, 'no record'], [{ status: 'absent', reason: 'VIPM Pro not found' }, 'an absent record'],
+              [{ status: 'present', sha256: 'b'.repeat(64) }, 'a stale record']]) {
+              const lines = outputLines.length;
+              await fileWithRecord(record);
+              assert(requests.length === 0 && /1 refused/.test(warnMessages.at(-1))
+                && outputLines.slice(lines).some((line) => line.includes(fingerprint) && /no valid SBOM exists for this machine/.test(line)),
+              `${why} refuses with zero GitHub requests`);
+            }
+            await fileWithRecord({ status: 'present', sha256: digest });
+            const posts = requests.filter((r) => r.method === 'POST');
+            assert(posts.length === 1 && posts[0].url === `https://api.github.com/repos/${ie}/issues`
+              && JSON.parse(posts[0].body).body.includes(`LBA machine SBOM: sha256:${digest}`)
+              && requests.every((r) => r.auth === 'Bearer test-token') && /1 filed/.test(infoMessages.at(-1)),
+            'the matching record files one issue as the signed-in account, carrying the recorded SBOM digest');
+          } finally {
+            githubSession = undefined;
+            globalThis.fetch = savedFetch;
+            Object.assign(mockVscode.window, { showInformationMessage, showWarningMessage });
+            if (savedLad === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = savedLad;
+          }
+        }
+        // #205: reopening the run clears the earlier review's root before the station starts; this fake station records
+        // no new root, so the earlier one can no longer be used.
+        await capture('latest');
+        assert(drsLaunches.at(-1).request.runFolder === runDirs[1], 'the run is reviewed again');
+        const draftsBeforeReopen = drsFindingsDrafts.length;
+        await fileFindings('latest');
+        assert(drsFindingsDrafts.length === draftsBeforeReopen && /has not been reviewed/.test(warnMessages.at(-1)),
+          'a new review without a recorded root leaves no earlier root usable');
+      } finally {
+        drsFindingsDraft = async () => ({ status: 'unsupported' });
+        writeFileSync(join(runDirs[1], 'capture.json'), '{}');
+        utimesSync(join(runDirs[1], 'capture.json'), 2, 2);
+        restoreFindings();
+      }
+    }
     drsLaunchError = new Error('Station refused the request');
     await capture(runIds[0]);
     assert(/Station refused the request/.test(warnMessages.at(-1)), 'station refusal is surfaced to the user');
@@ -1693,6 +1839,27 @@ try {
           // and a Start the operator cancels at its prompt disarms and removes that folder while it is still empty.
           {
             const answer = mockVscode.window.showInformationMessage;
+            const savedLad = process.env.LOCALAPPDATA;
+            const savedCopies = configStore.machineSbomCopies;
+            const savedExecFileHandler = execFileHandler;
+            const lad = realpathSync(mkdtempSync(join(tmpdir(), 'lba-refused-start-lad-')));
+            const refusedSbomDir = join(lad, 'VITechnologies', 'ecosystem', 'sbom');
+            mkdirSync(refusedSbomDir, { recursive: true });
+            const refusedSbomFile = join(refusedSbomDir, 'machine.cdx.json');
+            const refusedSbomBytes = JSON.stringify({ bomFormat: 'CycloneDX', specVersion: '1.5', metadata: {}, components: [{ type: 'library', name: 'oglib' }] });
+            writeFileSync(refusedSbomFile, refusedSbomBytes);
+            const previousRecord = { status: 'present', sha256: createHash('sha256').update(refusedSbomBytes).digest('hex') };
+            const sbomCopy = join(lad, 'plugins', 'labview-icon-editor');
+            const runnerVipc = join(sbomCopy, '.github', 'actions', 'apply-vipc', 'runner_dependencies.vipc');
+            mkdirSync(dirname(runnerVipc), { recursive: true });
+            writeFileSync(runnerVipc, 'synthetic VIPC');
+            const vipmCalls = [];
+            process.env.LOCALAPPDATA = lad;
+            configStore.machineSbomCopies = [sbomCopy];
+            execFileHandler = (file, args) => {
+              if (file === 'vipm') vipmCalls.push(args);
+              throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: 'ENOENT' });
+            };
             let folderAtPrompt;
             mockVscode.window.showInformationMessage = (message, ...rest) => {
               if (message !== TRACE_INBOX_ARMED_MESSAGE) return answer(message, ...rest);
@@ -1706,10 +1873,21 @@ try {
               await desktopCommand.handler();
             } finally {
               mockVscode.window.showInformationMessage = answer;
+              execFileHandler = savedExecFileHandler;
+              if (savedCopies === undefined) delete configStore.machineSbomCopies;
+              else configStore.machineSbomCopies = savedCopies;
+              if (savedLad === undefined) delete process.env.LOCALAPPDATA;
+              else process.env.LOCALAPPDATA = savedLad;
             }
             assert(typeof folderAtPrompt === 'string', 'the run folder exists (empty) when Start arms the inbox and asks for the NI writers');
             assert(!existsSync(reservation) && !existsSync(folderAtPrompt) && readdirSync(captures).length === 0,
               'a cancelled Start disarms the inbox and removes its empty run folder, so it never becomes the latest run');
+            assert(vipmCalls.length === 0 && existsSync(refusedSbomFile) && readFileSync(refusedSbomFile, 'utf8') === refusedSbomBytes,
+              'a Start cancelled at the NI-writer confirmation makes no VIPM calls and leaves the previous SBOM bytes unchanged (#251)');
+            const { machineSbomProvider } = require('../out/machineSbom.js');
+            assert((await machineSbomProvider(previousRecord, refusedSbomFile)()).sha256 === previousRecord.sha256,
+              'the previous run\'s SBOM record still passes machineSbomProvider after a cancelled Start (#251)');
+            rmSync(lad, { recursive: true, force: true });
           }
           // Round 14: a capture storage root reached through a junction (`mklink /J`) is refused before the inbox is armed,
           // as the collector would refuse every collection of the run, and the run folder Start made is removed.
@@ -2972,10 +3150,29 @@ try {
         const ubuntu2204 = await launch(1.3, 'ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright (c) 2000-2021 the FFmpeg developers\n');
         assert(ubuntu2204.args === '-y -f gdigrab -framerate 1.3 -i desktop -vsync passthrough -f image2pipe -c:v png pipe:1' && ubuntu2204.meta.framesPerSecond === 1.3,
           `ffmpeg 4.4, which has no -fps_mode, takes -vsync passthrough (got ${ubuntu2204.args})`);
+        // LBA-REQ-133: Start records labviewBenchmarkActor.runClassification; an unknown value records none.
+        assert(modern.meta.runClassification === 'none' && modern.record.meta.runClassification === 'none'
+          && modern.lines.some((line) => line.startsWith('Run classification: none (labviewBenchmarkActor.runClassification in workspace settings;')),
+          `unset, the capture records none (got ${JSON.stringify(modern.record.meta)})`);
+        // LBA-REQ-142: with no plugins copies configured, Start still captures and records the machine SBOM as absent.
+        assert(modern.meta.machineSbom?.status === 'absent' && modern.record.meta.machineSbom?.status === 'absent' && modern.meta.machineSbom.sha256 === undefined
+          && modern.lines.some((line) => line.startsWith('Machine SBOM: absent (') && line.endsWith('issue filing is refused until a capture Start writes it.')),
+          `without copies, the machine SBOM is recorded absent (got ${JSON.stringify(modern.record.meta.machineSbom)})`);
+        configStore.runClassification = 'actor-framework-benchmark';
         const high = await launch(240, 'ffmpeg version 7.1 Copyright (c) 2000-2024 the FFmpeg developers\n');
+        assert(high.meta.runClassification === 'actor-framework-benchmark' && high.record.meta.runClassification === 'actor-framework-benchmark',
+          `the capture records the workspace's classification (got ${JSON.stringify(high.record.meta)})`);
+        configStore.runClassification = 'Actor-Framework-Benchmark';
         assert(high.args === '-y -f gdigrab -framerate 240 -i desktop -fps_mode passthrough -f image2pipe -c:v png pipe:1' && high.meta.framesPerSecond === 240 && high.record.fps === 240,
           `a maximum above 30 is accepted and recorded, since the maximum has no upper limit (got ${high.args})`);
         const unset = await launch(undefined, '');
+        assert(unset.record.meta.runClassification === 'none', 'an unknown classification records none');
+        delete configStore.runClassification;
+        userConfigStore.runClassification = 'actor-framework-benchmark';
+        const userLevel = await launch(undefined, '');
+        delete userConfigStore.runClassification;
+        assert(userLevel.record.meta.runClassification === 'none',
+          `a User-settings classification does not classify the run (got ${JSON.stringify(userLevel.record.meta)})`);
         assert(unset.args === '-y -f gdigrab -framerate 12 -i desktop -vsync passthrough -f image2pipe -c:v png pipe:1' && unset.meta.framesPerSecond === 12 && unset.record.fps === 12,
           `with captureMaxFps unset the maximum is 12, and an ffmpeg that names no version takes -vsync (got ${unset.args})`);
         delete configStore.labviewPath;

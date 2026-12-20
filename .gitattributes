@@ -90,3 +90,6 @@ experiments/dett-timing/fixtures/*.det binary
 reviewer-workstation/windows-sandbox/in-sandbox/*.cmd text eol=crlf
 
 test/approvals/*.approved.* text eol=lf
+
+# DRS's fingerprint vectors are byte copies; test/finding-drafts.mjs checks their SHA-256.
+test/fixtures/drs-finding-fingerprint-vectors.json -text

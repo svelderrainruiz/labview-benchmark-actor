@@ -4,7 +4,62 @@ All notable changes to the **LabVIEW Benchmark Actor** extension are documented 
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.2.0] - 2026-12-20
+
+### Added
+
+- The ecosystem UI page as one read-only MCP resource (LBA-REQ-143; operator decision of 18 Dec 2026 in ecosystem-ops issue 106, the release rule of UI-REQ-007). The new setting `labviewBenchmarkActor.ecosystemUiRoot` names a checkout of the ecosystem-ui package (`ecosystem-ui-types`); while it holds `src/page.ts` and `examples/reference-reading.ts`, the MCP server lists `lba-ecosystem://ui/page` (`text/html`) beside the capture resources and returns the page the first file renders for the reference reading. The server reads that folder and writes nothing; the folder reaches it only through the stdio process environment. Measured on Node 24.19.0 with the package at commit 6055ecd (3088 bytes, equal to its `npm run page` output). The approved snapshot of the package contributions (`test/approvals/package-contributes.approved.json`) gains the one setting.
+- `labviewBenchmarkActor.runClassification` (#204, LBA-REQ-133): each capture records what it is for in
+  `capture.json` at Start (default `none`, not for filing). A finding can be filed as a public issue only when its
+  capture recorded a matching icon editor or Actor Framework test or benchmark run.
+- **File Findings from Run** (#205, LBA-REQ-134; Windows): the pinned DIAdem Reviewer Station (v0.3.0 or later)
+  drafts a run's findings read-only; you choose which to file and in which allowlisted repository, and each is
+  previewed and confirmed on its own, or added as a comment to the open issue with the same fingerprint. Filing needs the
+  machine SBOM that the run's capture Start recorded (#242).
+- Machine SBOM at capture Start (#242, LBA-REQ-142). Every capture Start rebuilds
+  `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`, one CycloneDX 1.5 document for the machine, from the
+  `runner_dependencies.vipc` of each plugins copy listed in the new `labviewBenchmarkActor.machineSbomCopies` setting,
+  with `vipm sbom` (VIPM Pro required). The SBOM stays on the machine. When it cannot be built (no copies, VIPM
+  Community, a VIPM error or timeout), the capture still starts, the SBOM is absent, and `capture.json` records why.
+  Issue filing gets only the SHA-256, from the exported `machineSbomProvider`, which is bound to the run's recorded
+  digest and is refused while the SBOM is absent, invalid or rebuilt by a later Start. An OS-held named pipe serializes
+  rebuilds across VS Code windows. Start rebuilds it only once nothing can refuse the Start any more (after the trace
+  inbox is armed and ffmpeg is ready), so a refused or cancelled Start keeps the previous run fileable (#251).
+- Ecosystem installer inputs to the machine SBOM (#247, LBA-REQ-142). When `labviewBenchmarkActor.machineSbomCopies`
+  is empty, Start reads the plugins copies from the installer's `%ProgramData%\VITechnologies\ecosystem\filing.json`
+  (`ecosystem-filing@1`; missing or invalid leaves the SBOM absent). The installer's
+  `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json` (subjects 2-4) is merged; it is required for copies
+  read from `filing.json` (see Fixed, #249), and an invalid one leaves the SBOM absent. The running LBA version and the pinned DRS version and package SHA-256 are added as
+  components (subject 5).
+
+### Changed
+
+- The release runbook's approval of every deployment, the tag cut included, is given by a local model that runs on the operator's own machines (the operator's decision of 20 December 2026, recorded in ecosystem-ops). No person's approval is asked for at a gate of the release; the `marketplace` environment's protection rule stays the operator's setting. The workflow and the driver do not read the approval; the runbook records it before each step.
+
+### Fixed
+
+- Machine SBOM reasons (#250, LBA-REQ-142): a plugins copy that is not an existing folder, has no
+  `runner_dependencies.vipc` or has more than one now gets its own reason, and an issue filing refused for the SBOM
+  keeps the provider's path-free reason (for example a stale record) instead of only "no valid SBOM exists for this
+  machine".
+- Installer inventory requirement (#249, LBA-REQ-142): when the machine SBOM uses plugin copies from the installer's
+  `filing.json`, a missing `inventory.cdx.json` now refuses the SBOM with an install hint before VIPM is called.
+  An explicitly configured `machineSbomCopies` setting does not require the installer inventory.
+- Filing kit receipt (#259, LBA-REQ-142): whenever the machine SBOM uses the installer's files, Start reads
+  `%ProgramData%\VITechnologies\ecosystem\receipts\detection.json` before calling VIPM. The SBOM is absent, so nothing
+  can be filed, when the receipt is missing or invalid or the kit did not find every prerequisite; the reason names
+  what the kit found, for example `the filing kit found: labview-absent`. Before, a PC with VIPM Pro but no proven
+  LabVIEW 2025 Q3 64-bit could still file through the installer's files.
+- Filing kit receipt for `filing.json` (#263, LBA-REQ-142): when the machine SBOM takes its copies from the installer's
+  `filing.json`, the receipt must also record that `filing.json` is current (`filingJson.state` `current`: the kit's
+  last run wrote it or found it unchanged). When no
+  plugins copy was ready, the kit kept the previous `filing.json` and recorded `not-written`; LBA built the SBOM from
+  those older copies anyway. Now the SBOM is absent with `... records that the filing kit did not write filing.json
+  (no-plugins-copy-ready)`. Listed `machineSbomCopies` are unaffected.
+- Release seal attestation citation (#238, LBA-REQ-020): `record-release-agreement.mjs` refuses, and writes nothing,
+  when a plane note cites a 64-hex value the signed visual verdict does not bind (an evidence ref or the VSIX
+  SHA-256), however the value is delimited (`attestation_<hex>.json`, `0x<hex>`). The 3.1.0 LINUX note cited the
+  attestation file's SHA-256 instead of its `digest` field. Release runbook §5 now says which digest to cite.
 
 ## [3.1.0] - 2026-12-10
 

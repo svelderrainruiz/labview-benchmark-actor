@@ -9,6 +9,7 @@ labviewBenchmarkActor.openFrameCorrelator,command,Open Benchmark Frame Correlato
 labviewBenchmarkActor.openCaptureInDIAdem,command,Open Capture in DIAdem Reviewer Station,LBA-REQ-119;LBA-REQ-129,
 labviewBenchmarkActor.reviewEcosystemRequirementsInDIAdem,command,Review Ecosystem Requirements in DIAdem,LBA-REQ-120,
 labviewBenchmarkActor.checkTracesForCapture,command,Check Traces for Capture,LBA-REQ-129,
+labviewBenchmarkActor.fileFindingsFromRun,command,File Findings from Run,LBA-REQ-134,T-134
 labviewBenchmarkActor.openCrossPlaneTrend,command,Open Cross-Plane Benchmark Trend,,
 labviewBenchmarkActor.openResourceProfile,command,Open Benchmark Resource Profile,LBA-REQ-011,
 labviewBenchmarkActor.openCrossPlaneResource,command,Open Cross-Plane Resource Agreement,,
@@ -36,6 +37,8 @@ labviewBenchmarkActor.requirementsSnapshot,setting,,LBA-REQ-120,
 labviewBenchmarkActor.desktopCaptureIntervalSeconds,setting,,,
 labviewBenchmarkActor.captureMaxFps,setting,,LBA-REQ-112;LBA-REQ-116;LBA-SYS-REQ-009,
 labviewBenchmarkActor.captureStorageRoot,setting,,LBA-REQ-108;LBA-SYS-REQ-001,
+labviewBenchmarkActor.runClassification,setting,,LBA-REQ-133,T-133
+labviewBenchmarkActor.machineSbomCopies,setting,,LBA-REQ-142,T-142
 labviewBenchmarkActor.captureMinFreeGiB,setting,,LBA-REQ-108;LBA-SYS-REQ-002,
 labviewBenchmarkActor.captureRingMiB,setting,,LBA-REQ-109;LBA-SYS-REQ-004,
 labviewBenchmarkActor.captureTdms,setting,,LBA-REQ-110;LBA-SYS-REQ-004,
@@ -72,3 +75,4 @@ mcp.verify_inclusion,mcp-tool,,LBA-REQ-029,
 mcp.verify_before_install,mcp-tool,,LBA-REQ-029,
 mcp.teardown,mcp-tool,,LBA-REQ-029,
 taskDefinition.labviewBenchmarkActor,file-format,,LBA-REQ-094,
+labviewBenchmarkActor.ecosystemUiRoot,setting,,LBA-REQ-143,T-143

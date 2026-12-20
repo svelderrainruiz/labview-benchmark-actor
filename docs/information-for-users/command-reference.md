@@ -36,6 +36,7 @@
 | **Open Capture in DIAdem Reviewer Station** | `openCaptureInDIAdem` | Open the latest completed capture, or choose one when several exist, in the pinned station. A programmatic call may pass `"latest"` or a run ID to open it without the picker. |
 | **Review Ecosystem Requirements in DIAdem** | `reviewEcosystemRequirementsInDIAdem` | Open a local or verified public requirements snapshot in the pinned station. |
 | **Check Traces for Capture** | `checkTracesForCapture` | Check the saved DETT and NI I/O Trace files of the latest completed capture, or of one you choose, with the pinned station's read-only trace check. A programmatic call may pass `"latest"` or a run ID. |
+| **File Findings from Run** | `fileFindingsFromRun` | Let the pinned station draft the findings of the latest completed capture, or of one you choose, pick which to file and where, and file each after its own preview and confirmation. Needs a run classification recorded at Start, a review of the run opened with **Open Capture in DIAdem Reviewer Station** (its station root is reused), and the machine SBOM. A programmatic call may pass `"latest"` or a run ID. |
 
 The first two commands are hidden unless activation detects a supported 64-bit Windows DIAdem
 registration. **Check Traces for Capture** shows on Windows and needs no DIAdem. Install Node.js
@@ -128,6 +129,34 @@ and refuses with the path and the numbers when:
 - the setting is not a path in quotes (for example `null`).
 
 The Output channel logs the folder and its free space when a capture starts.
+
+Each capture also records `labviewBenchmarkActor.runClassification` in its `capture.json` at Start and
+logs it as `Run classification: <value>`. Set it in the workspace settings to `labview-icon-editor-test`,
+`labview-icon-editor-benchmark`, `actor-framework-test` or `actor-framework-benchmark` for a workspace
+whose findings may be filed as public GitHub issues. Only a workspace value counts: a value in User or folder settings is ignored and the capture records `none`.
+The default `none` means not for filing. Changing the
+setting later does not change a capture already recorded.
+
+Each capture Start also rebuilds the machine SBOM, `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json`,
+before anything is launched. List the absolute folders of this machine's icon editor and Actor Framework plugins
+copies in `labviewBenchmarkActor.machineSbomCopies` (User settings; machine scope). LBA checks that VIPM is Pro
+(`vipm --json about`), runs `vipm sbom <copy>\...\runner_dependencies.vipc --format cyclonedx --schema-version 1.5`
+for each copy and combines the results into one CycloneDX 1.5 document. The SBOM never leaves the machine; a filed
+issue carries only its SHA-256.
+
+When the list is empty, the copies come from the ecosystem filing kit's `%ProgramData%\VITechnologies\ecosystem\filing.json`.
+The kit's inventory `sbom\inventory.cdx.json` must then exist, and its receipt `receipts\detection.json` must record
+that it found VIPM Pro and an activated LabVIEW 2025 Q3 64-bit and that `filing.json` is current (`filingJson.state`
+`current`: the kit's last run wrote it, or found it unchanged). Whenever the inventory exists, also with listed copies,
+it is added to the SBOM and the receipt must record those prerequisites. The kit's exit code does not tell you
+whether an empty list gives an SBOM, because the kit exits 0 also when it finds a prerequisite missing: what counts
+is what the receipt on disk records.
+
+The Output channel logs `Machine SBOM: sha256:<digest>`, or `Machine SBOM: absent (<reason>)` when no copies are
+found, a kit file is missing or invalid, the receipt does not allow its files to be used, VIPM is not Pro or the VIPM
+CLI fails or times out. The capture still starts, but issue filing is refused until a later Start writes a valid SBOM.
+Filing for a run also requires that the file is still the one that run's Start wrote; after a later Start, file from
+the newer run.
 
 Frames go through RAM before they reach that folder. ffmpeg streams each PNG frame into a ring of
 `labviewBenchmarkActor.captureRingMiB` (default 256 MiB, 16 to 8192), and the extension writes frames from the

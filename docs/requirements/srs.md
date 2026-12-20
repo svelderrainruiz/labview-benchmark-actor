@@ -187,7 +187,13 @@ progressively.
 | LBA-REQ-128 | The extension shall record in `capture-status.json` when a capture's TDMS writer stops or commits no frame for longer than its stall threshold while frames still arrive, with the reason, the stop code, the frames written and the time of the last frame written. | A TDMS stop was only named in a warning and the Output channel, and its code reached only `tdms.json` at Stop. A live capture showed TDMS commits stalling while frames continued, with no stop event, so `capture-status.json` still read as a healthy capture to an agent polling it (#182). | `capture-status.json` gets an optional `tdms` object in the capturing beacons and the final `stopped` or `failed` beacon, with `state` (`writing`, `stalled` or `stopped`), `code` (the stop code, such as `TDMS_LOW_SPACE`, or `TDMS_START` when the sink could not start; null otherwise), `reason`, `framesWritten`, `lastFrameAt`, `stallThresholdMs` and `updatedAt`; a stop rewrites the capturing beacon at once with its code; frames that TDMS could take but does not hand over, while no TDMS frame has been committed for longer than `stallThresholdMs` (20 s, `TDMS_STALL_MS`), mark it `stalled` once, with an Output line and a rewrite, and its next commit marks it `writing` again; frames are seen as they arrive, so a PNG write that never completes does not hide a stall, and a frame the ring defers is not awaited as an offer; the first frame of each second of a stream to arrive is awaited with its arrival until it or a later frame of that second is offered or its second is taken, and a frame of a second already taken is not; the stall is measured from the oldest awaited frame's arrival or the last commit, whichever is later, and the wait ends only when none is awaited or in flight and none was skipped or deferred since the last commit; the ring's capacity bounds the frames awaited; every capturing rewrite reads TDMS as it is then, none is written once Stop starts and no stall or writing-again line is told then; the stop beacon's `framesWritten` and `lastFrameAt` (the capture time of the last frame) match `tdms.json`, recovered frames included; the schema id does not change and a capture without TDMS has no `tdms`. | Test (T-128) |
 | LBA-REQ-129 | The extension shall guide the developer, when a capture stops, to save the manual DETT and NI I/O Trace files into the run's `NITraces` folder, check them with the pinned station's read-only trace check, and gate **Open Capture in DIAdem Reviewer Station** on the check's verdict. | Both 3.0.0 release checks went wrong at the manual trace step: the traces were saved in the wrong places (#191, #193), and a missing DETT `.txt` export surfaced only when the station refused the run (#194). The station's `drs-trace-check@1` (DRS-REQ-024) judges a run's traces read-only (#196; ADR-0100). | On Windows, Stop creates the run's `NITraces` folder and shows a guide with Copy NITraces path, Reveal in File Explorer, Show steps (a before-capture NI I/O Trace Call history depth step, then the DETT and NI I/O Trace save steps) and Check traces; while it is open, each set of trace files whose names and sizes stay stable is checked once, with capture-recorded UTC offsets when present (ADR-0102), never a reviewer-timezone fallback; **Check Traces for Capture** checks the latest or a picked run; before DIAdem, a `fail` keeps DIAdem closed and shows each fail with its fix, any other `warn` asks with Open anyway, and a `pass` or the lone `no-traces` warn opens; a pinned station without `tools/check-traces.ps1` is named and DIAdem opens as before; Output and the status bar get the verdict, the aggregates and each finding with its fix, and no path or trace content. | Test (T-129) |
 | LBA-REQ-130 | The extension shall create issues and comments only on `labview-benchmark-actor-plugins/labview-icon-editor`, `labview-benchmark-actor-plugins/actor-framework`, `labview-benchmark-actor-plugins/diadem-reviewer-station` and `svelderrainruiz/labview-benchmark-actor`, and refuse every other target, including every `ni` repository, before sending any GitHub request that writes. | The plugins copies are frozen, permanent issue homes; a finding or report must never reach ni (#203, epic #202 decision 1; ADR-0101). | Exact case-insensitive owner/name matching; before each issue or comment POST resolve the current target with GET and require the same `full_name`; refuse malformed targets, foreign forks, renames, transfers and failed resolution with zero writes; disable redirects on writes too; read-only ni access remains possible. | Host-free fake-transport tests (T-130). |
+| LBA-REQ-131 | The extension shall create an issue or comment, as the GitHub account signed in to VS Code, only after showing the developer its target, title, labels, body and every attachment and receiving the developer's explicit confirmation for that issue or comment. | Issues on the public copies are permanent and carry the developer's name (#204, epic #202 decision 2; ADR-0105). | Read-only preview document, a non-modal review-complete step, then one modal per issue; cancel or dismissal writes nothing; a frozen preview is what is written; the only credential is the VS Code `github` session (`public_repo`), prompting sign-in when absent, never a token from settings, environment, disk or the gh CLI; a changed account after preview refuses with zero writes. | Host-free fake-auth and fake-transport tests (T-131). |
+| LBA-REQ-132 | The extension shall offer a comment on the open issue of the target repository that contains the visible line `LBA fingerprint: <fingerprint>`, instead of a new issue, whenever one exists; each issue it files ends with that line. | A finding or report already open is commented on, not filed again (#204, decision 3; ADR-0105). | 16 lowercase hex digits; a bounded scan of every open issue (pull requests excluded) for the exact whole line; a match offers only the comment or cancel; closed issues do not block; any failure or more than 1,000 open issues refuses before the preview; a duplicate that changed while the preview was open refuses with zero writes. | Host-free tests (T-132). |
+| LBA-REQ-133 | The extension shall put in a filed issue or attachment only the evidence fields of operator decision 7, with local paths and user names redacted and screenshots limited to LabVIEW and icon editor or actor-framework windows, and only for runs whose capture recorded an icon editor or actor-framework test or benchmark run at Start, and only when a valid SBOM exists for the run's machine; any other run is refused for public repositories. | All four targets are public; decision 7 is a scoped exception to the metadata-only rule, and filing needs the machine's SBOM (operator, 10 Dec; ADR-0105). | Windows drive, UNC, forward-slash, drive-relative and home paths, POSIX absolute paths (from the path start to the line end), the OS user names and the GitHub login are replaced before preview; any run whose capture did not record a matching IE/AF test or benchmark classification at Start is refused before any request; the body is built only from decision 7's structured fields, with free text and unknown fields refused, one-line fields escaped to plain text, and titles over 256 and bodies over 65,536 characters refused; attachments are refused while #221 holds; no valid machine SBOM refuses before any request, and only its SHA-256 is public. | Host-free redaction corpus and refusal tests (T-133); the machine-SBOM provider is LBA-REQ-142; native acceptance pending. |
+| LBA-REQ-134 | The extension shall file a finished run's findings only from the pinned station's `drs-findings-draft@1` drafts for that run, after the developer chooses each finding and its target repository, and only through the LBA-REQ-131 to LBA-REQ-133 pipeline. | DRS v0.3.0 drafts markers, timing gaps and failed or warned trace checks read-only with stable fingerprints; LBA owns the GitHub side, so a finding reaches a public repository only after the developer picks it, chooses its target and confirms its preview (#205, epic #233). | A run without an icon editor or actor-framework test or benchmark classification, a run without a recorded review root, a station refusal, a non-zero exit or any stderr output files nothing; the output is accepted only when it is exactly `drs-findings-draft@1` (known keys only, every draft for the run folder's name, fingerprints equal to the first 16 hex digits of SHA-256 of the draft's source line built from the run, the kind and the locator (DRS's vectors are the fixture), no duplicates, lengths within the schema), and anything else is refused with nothing filed; each chosen draft goes through the LBA-REQ-131 to LBA-REQ-133 pipeline and the Output channel lists each draft's outcome under a one-line summary. | Host-free refusal and acceptance tests with DRS's fingerprint vectors (T-134, `test/finding-drafts.mjs`), `test/drs-runtime.mjs` and `test/extension-activation.mjs`; native end-to-end filing not yet accepted. |
 | LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; DRS v0.3.0 pinned (#216); VMware acceptance pending. |
+| LBA-REQ-142 | The extension shall rebuild the machine SBOM `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json` with the VIPM CLI at every capture Start, and give issue filing its lowercase SHA-256 only while that file is a CycloneDX 1.5 document whose digest is the one the run's capture Start recorded. | Filing is refused until a valid SBOM exists for the machine; it is one combined CycloneDX document built from each plugins copy's `runner_dependencies.vipc` (VIPM Pro, no Grype), stays local and is regenerated at every Start (operator, 10 Dec; #242, ecosystem#106). | Start, once nothing can refuse it any more (after the trace inbox arm and the ffmpeg checks, so a refused Start keeps the previous run fileable; #251), removes the previous file, checks `vipm --json about` reports Pro, runs `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name <copy> --output <file> --timeout 120` per copy listed in `labviewBenchmarkActor.machineSbomCopies` (or, when empty, the installer's `%ProgramData%\VITechnologies\ecosystem\filing.json`), merges the installer inventory `sbom\inventory.cdx.json` (required when the copies came from `filing.json`, where a missing one leaves the SBOM absent with an install hint before any VIPM call; optional with an explicit `machineSbomCopies`; #249), refuses the installer's files unless the kit's receipt `receipts\detection.json` records its prerequisites as met (#259) and, for copies from `filing.json`, `filingJson.state` `current` (#263), adds the running LBA and pinned DRS as components, combines them and renames the result into place, all under a lock the OS holds for one process at a time (a named pipe); any failure leaves the SBOM absent without stopping the capture and is recorded in `capture.json` without a path; the vscode-free provider, bound to the run's recorded `machineSbom`, returns the SHA-256 of the validated bytes or a one-line refusal (record absent or stale, missing, not JSON, not CycloneDX 1.5, no metadata or components, a component type outside the 1.5 enumeration). | Host-free scripted-VIPM tests (T-142); laptop run with VIPM 26.3.2 Pro and the Community refusal. |
+| LBA-REQ-143 | The MCP server shall list the read-only resource `lba-ecosystem://ui/page` (`text/html`), the page that `src/page.ts` of the ecosystem-ui package renders for the package's reference reading, only while the folder of the `labviewBenchmarkActor.ecosystemUiRoot` setting holds that package's `src/page.ts` and `examples/reference-reading.ts`, and shall read it without writing any file or taking any path from an MCP argument. | Operator decision of 18 Dec 2026: the UI of a release is attached to the server as one read-only resource (ADR-0106). |
 
 ---
 
@@ -734,9 +740,16 @@ progressively.
   - Gated in CI: `.github/workflows/extension-release.yml` runs the gate before its
     publish job, so neither plane can unilaterally ship the extension. lbabus is
     released from its own repository (ADR-0088), so its former lane is retired.
+  - The recorder `record-release-agreement.mjs` refuses, writing nothing, a plane
+    note that cites a 64-hex value the signed visual verdict does not bind (an
+    evidence `ref` or `target.vsixSha256`), so a seal cites one attestation digest
+    in both places (#238). A 64-hex value is a run of exactly 64 hex digits, however
+    it is delimited (`_`, `0x` and file names included).
 - Change Guidance: Keep the gate fail-closed and keep the release workflow
   calling it before publish. New required planes extend `requiredPlanes`. Authored
   under the `repo-standards-review` singular-requirement directive (one `shall`).
+  The note check runs in the recorder only: the 3.1.0 LINUX note cites the
+  attestation file's SHA-256 and stays as recorded.
 
 ### LBA-REQ-021: Test-to-requirement correspondence gate
 
@@ -4820,6 +4833,10 @@ progressively.
     resolves it anew; an earlier success cannot authorize an edited preview
     target or a target whose remote name changed. Redirects are disabled on
     GET and POST; no write retry follows a redirect or uncertain outcome.
+  - GitHub drops labels silently when the account lacks push access. An
+    issue with labels is therefore refused before the POST unless the
+    resolution reports `permissions.push`. A created issue that lacks a
+    requested label is reported by number as an error and never re-filed.
   - Each allowed repository actually receives the intended fake issue/comment
     POST after a successful GET in host-free tests; refusals send zero writes.
     Reads of `ni/actor-framework` remain possible with no POST/PATCH/PUT to ni.
@@ -4828,6 +4845,172 @@ progressively.
 - Change Guidance: Keep this slice to the reusable boundary (ADR-0101). Preview/confirmation, account
   identity, evidence handling, dedup and filing commands are later issues;
   this requirement does not claim their UI or live acceptance.
+
+### LBA-REQ-131: Every issue is previewed and confirmed, and filed as the VS Code GitHub account
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall create an issue or comment, as the GitHub
+  account signed in to VS Code, only after showing the developer its target,
+  title, labels, body and every attachment and receiving the developer's
+  explicit confirmation for that issue or comment.
+- Rationale: Issues on the public copies are permanent and carry the
+  developer's name (#204, epic #202 operator decision 2; ADR-0105).
+- Acceptance Criteria:
+  - `fileWithConfirmation` builds one frozen preview and calls the confirm step
+    once per issue or comment; only `confirm` writes, and it writes the frozen
+    preview's target, title, labels and body, not the caller's request.
+  - The VS Code confirm step shows the preview in a read-only document, waits
+    for a non-modal `Review complete` so the whole preview can be scrolled,
+    then asks in a modal whose only action names the target or `#n`;
+    dismissing either step cancels. Confirmations run one at a time and name
+    the fingerprint.
+  - The only credential is `vscode.authentication.getSession('github',
+    ['public_repo'], { createIfNone: true })`. A missing or declined session
+    refuses with zero requests; no token is read from settings, environment,
+    disk or the gh CLI.
+  - Every request and a check after confirmation use the account shown in the
+    preview; a different account refuses with zero writes.
+  - Every field of the request is copied before the first await, so editing
+    the caller's request at any later point changes nothing written.
+- Verification: `test/issue-filing.mjs` (T-131), fake auth and fake transport.
+- Change Guidance: File Findings from Run (#205, LBA-REQ-134) calls the pipeline
+  and can write publicly; #208 will call it too. Native end-to-end filing is not
+  yet accepted.
+
+### LBA-REQ-132: A finding or report already open is commented on, not filed again
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall offer a comment on the open issue of the
+  target repository that contains the visible line
+  `LBA fingerprint: <fingerprint>`, instead of a new issue, whenever one
+  exists; each issue it files ends with that line.
+- Rationale: Operator decision 3 (#204; ADR-0105).
+- Acceptance Criteria:
+  - The fingerprint is 16 lowercase hex digits; a body that already has a
+    fingerprint line is refused.
+  - The search lists every open issue of the target (`state=open`, 100 per page,
+    at most 10 pages), skips pull requests and matches the exact whole line.
+    The REST list is used instead of the search index, which lags new issues.
+  - A match previews and offers only the comment on the lowest-numbered match,
+    or cancel. Closed issues do not block a new issue.
+  - A failed or malformed listing, or more than 1,000 open issues, refuses
+    before the preview with a one-line reason (fail closed).
+  - The listing is repeated after confirmation; if the duplicate changed while
+    the preview was open, filing is refused with zero writes. A second filing
+    of the same target and fingerprint while one is open is refused.
+- Verification: `test/issue-filing.mjs` (T-132).
+
+### LBA-REQ-133: Public evidence is limited, redacted and previewed, and needs the machine's SBOM
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall put in a filed issue or attachment only the
+  evidence fields of operator decision 7, with local paths and user names
+  redacted and screenshots limited to LabVIEW and icon editor or
+  actor-framework windows, and only for runs whose capture recorded an icon
+  editor or actor-framework test or benchmark run at Start, and only when a
+  valid SBOM exists for the run's machine;
+  any other run is refused for public repositories.
+- Rationale: All four targets are public, so decision 7 is a scoped exception
+  to the metadata-only rule. On 10 Dec the operator decided that filing is
+  refused until a valid SBOM exists for the run's machine, the SBOM stays
+  local, and public issues get only a reviewed summary and its digest (ops #78).
+- Acceptance Criteria:
+  - Capture Start records `labviewBenchmarkActor.runClassification` (default
+    `none`; otherwise an icon editor or actor-framework test or benchmark
+    run) in `capture-meta.json`, which assembly copies into `capture.json`.
+    Filing reads that recorded value for the run (operator, 10 Dec) and
+    refuses before any request when it is missing, unreadable, `none` or
+    unknown, or differs from the request's subject and purpose. The request's
+    subject and purpose are shown in the preview.
+  - The body is built only from decision 7's fields: verdict and one-line
+    description (required), step and NI test IDs, labelled times and
+    durations, the LabVIEW, OS and commit environment, and at most 5 DETT or
+    NI I/O Trace excerpts of at most 40 lines and 4,000 characters each.
+    Free text, unknown fields and over-limit values are refused.
+  - Title, body and run ID are redacted before the preview: `file://` URIs,
+    Windows drive, forward-slash, drive-relative and UNC paths, `~` and
+    POSIX absolute paths, also inside Markdown code, become
+    `<local path>`, as do drive-relative `C:dir` and `~user/` paths. Each
+    path is redacted to the line end, because spaces, quotes, apostrophes,
+    backticks, `|` and extension-like text can be part of a name.
+  - Every field but the fenced excerpts is escaped so it renders as plain
+    text: no image, link, HTML, mention or issue reference (`@` and `#`
+    become fullwidth `＠` and `＃`). A body over
+    GitHub's 65,536 characters, or a title over its 256, is refused before
+    any request. A root or drive followed by spaces starts a path when a
+    later separator is attached to a name (`/ Secret Client/x`), and so
+    does `scheme:///` with an empty host. The OS user names and the GitHub login become
+    `<user>`.
+  - Attachments and screenshots are refused while #221 holds, so the preview
+    lists none and none can be uploaded.
+  - Without a machine-SBOM check, or when it fails or returns anything but a
+    lowercase SHA-256, filing is refused before any request. The body carries
+    only `LBA machine SBOM: sha256:<digest>`.
+  - The check runs again after confirmation; if it now fails or returns a
+    different digest than the preview showed, filing is refused with no write.
+- Verification: `test/issue-filing.mjs` (T-133), redaction corpus and refusals.
+- Change Guidance: The machine-SBOM provider is LBA-REQ-142 (`machineSbomProvider`);
+  screenshot transport comes from #221, which is not claimed here.
+
+### LBA-REQ-134: Findings drafts from the pinned station are chosen and filed one by one
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall file a finished run's findings only from the
+  pinned station's `drs-findings-draft@1` drafts for that run, after the
+  developer chooses each finding and its target repository, and only through
+  the LBA-REQ-131 to LBA-REQ-133 pipeline.
+- Rationale: DRS v0.3.0 drafts markers, timing gaps and failed or warned trace
+  checks read-only (`tools/draft-findings.ps1`), with stable fingerprints.
+  LBA owns the GitHub side (#204), so findings reach a public repository only
+  after the developer picks them and confirms each preview (#205, epic #233).
+- Acceptance Criteria:
+  - **File Findings from Run** (Windows) takes the latest completed capture,
+    one the developer picks, or a programmatic `"latest"` or run ID. A run
+    whose `capture.json` records no icon editor or actor-framework test or
+    benchmark classification is refused before the station runs.
+  - **Open Capture in DIAdem Reviewer Station** records, per run folder, the
+    validated station root once the station confirms the review opened, and
+    clears that run's record before each new review starts; an earlier
+    review that finishes later cannot replace the newer review's root. The
+    station runs as `draft-findings.ps1 -RunFolder <run> -StationRoot
+    <that root>` from the pinned release, never with the current
+    `drsStationRoot` setting. A run without a recorded review, or whose root
+    is missing or now resolves to another folder, is refused before the
+    station runs; LBA never recovers the root from TDMS metadata. A release without that script
+    says so and files nothing; a station refusal, a non-zero exit or any
+    non-blank stderr output files nothing and shows the cause without local paths.
+  - The output is accepted only when it is exactly `drs-findings-draft@1`:
+    known keys only, every draft for the run folder's name (`run-<uuid>`),
+    each fingerprint equal to the first 16 hex digits of SHA-256 of
+    `drs-finding/v1|<run>|<kind>|<locator>` (DRS's vectors are a fixture),
+    no duplicate fingerprints, and every length within the schema. Anything
+    else is refused and nothing is filed.
+  - The drafts are offered in a multi-select list with DRS's preselection
+    (timing gaps and trace checks on, markers off). Each chosen draft then
+    offers the four allowlisted repositories; marker and timing-gap drafts
+    propose the run's recorded subject, trace-check drafts DRS's proposal.
+    Escape skips that draft; a target outside the allowlist is refused.
+  - Each chosen draft becomes one evidence record (verdict, description,
+    step and NI test IDs, times from capture start and UTC, durations,
+    environment with the LBA and DRS versions, and trace excerpts only for
+    trace checks) and goes through LBA-REQ-131 to LBA-REQ-133: preview and
+    confirmation, fingerprint search (an open match gets a comment),
+    redaction, and the machine-SBOM gate, bound to the digest the run's
+    capture Start recorded (LBA-REQ-142).
+  - The Output channel lists each draft's outcome (filed, commented,
+    cancelled, skipped, refused with its cause, or unconfirmed when a write
+    was sent but its result is unknown, so the developer checks GitHub
+    before retrying) under a one-line summary.
+- Verification: `test/finding-drafts.mjs` (T-134), `test/drs-runtime.mjs`
+  and `test/extension-activation.mjs`.
+- Change Guidance: DRS proposes LBA for marker and timing drafts because it
+  reads a run subject that LBA does not record; `defaultTarget` corrects
+  this from `meta.runClassification`. Attachments and screenshots remain
+  with #221.
 
 ### LBA-REQ-141: Post-Stop NI trace inbox attachment
 
@@ -4986,6 +5169,173 @@ progressively.
   #206/#207 own runner integration; #208 consumes the incomplete-evidence gate.
   DRS #103 is under review and does not authorize an unreleased LBA pin.
 
+### LBA-REQ-142: The machine SBOM is rebuilt at every capture Start and gates filing
+
+- Status: Planned
+- Area: Issue filing
+- Statement: The extension shall rebuild the machine SBOM
+  `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json` with the
+  VIPM CLI at every capture Start, and give issue filing its lowercase
+  SHA-256 only while that file is a CycloneDX 1.5 document whose digest is
+  the one the run's capture Start recorded.
+- Rationale: On 10 Dec the operator decided that filing is refused until a
+  valid SBOM exists for the machine; the SBOM is one combined CycloneDX
+  document per machine, built from each plugins copy's
+  `runner_dependencies.vipc` with the VIPM CLI (VIPM Pro required; no Grype),
+  stays on the machine and is regenerated at every capture Start
+  (#242, ecosystem#106). LBA-REQ-133 consumes the digest.
+- Acceptance Criteria:
+  - `labviewBenchmarkActor.machineSbomCopies` (machine scope) lists the
+    absolute folders of the icon editor and Actor Framework copies. Each copy
+    has exactly one `runner_dependencies.vipc` at
+    `.github\actions\apply-vipc\`, `Tooling\deployment\` or its root. A copy
+    that is not an existing folder, has none of the three, or has more than
+    one is absent with a distinct reason naming only the copy's folder name
+    (#250).
+  - Start rebuilds the SBOM only after every step that can refuse the Start
+    (capture folder, RAM ring, LabVIEW and ffmpeg checks, the trace inbox arm
+    and its confirmation, the ffmpeg arguments), so a refused or cancelled
+    Start leaves the previous file and the previous run's record valid (#251).
+  - Start first removes the previous file, then runs `vipm --json about`
+    (exit 6 under VIPM Community, since `--json` needs Pro; an edition that
+    is not Pro is refused), then for each copy
+    `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name
+    <copy folder name> --output <work file> --timeout 120`, with
+    `VIPM_NONINTERACTIVE=1`, no shell, and each call killed with an uncatchable signal 30 s after its
+    CLI timeout. The per-copy documents are combined into one: each copy's
+    product is a component the `lba-machine` platform depends on, identical
+    packages are listed once, a bom-ref two copies use for different content
+    is renamed in the later copy (a still later copy with that same content
+    reuses the renamed bom-ref), and the VIPM tools are kept. The file is
+    written to a work folder and renamed into place. The whole delete,
+    generate, publish and hash sequence runs while the process listens on a
+    named pipe (an abstract socket on Linux) derived from the canonical path of
+    the SBOM folder, so every spelling of it (case, short name, junction or
+    symlink) shares one lock; a folder that cannot be resolved records absent.
+    Listening
+    is exclusive and the OS releases it when the process ends, so a Start in
+    another VS Code window waits (up to the VIPM timeout plus 30 s, then
+    absent) and a crash leaves no lock to recover. Copies in folders of the
+    same name get `--product-name` `<name>-2`, `-3`, and each copy's product
+    stays its own component with its own dependency row.
+  - When `labviewBenchmarkActor.machineSbomCopies` is empty, the copies are
+    the `pluginsCopies` of the ecosystem installer's
+    `%ProgramData%\VITechnologies\ecosystem\filing.json` (`schema`
+    `ecosystem-filing@1`, at most 1 MiB); a missing, unreadable, non-JSON or
+    other-schema file, or an empty or non-absolute `pluginsCopies`, is
+    absent with a reason naming only `%ProgramData%` and makes no VIPM call
+    (#247, ecosystem#106).
+  - The installer inventory
+    `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json`
+    (subjects 2-4: plugins copies at pinned commits, installed programs,
+    installer kit) is required when the copies came from the installer's
+    `filing.json`; when missing, the SBOM is absent with the reason
+    `%ProgramData%\VITechnologies\ecosystem\sbom\inventory.cdx.json does not
+    exist; install the ecosystem kit`. With an explicit
+    `labviewBenchmarkActor.machineSbomCopies` setting, a missing inventory
+    remains optional. When present it is merged as one more part: its product is a
+    component the `lba-machine` root depends on, and the combining rules
+    above apply. An inventory that exists but is not a CycloneDX 1.5 document
+    is absent before any VIPM call.
+  - Whenever the installer's files are used (the copies came from
+    `filing.json`, or the inventory is merged), the kit's receipt
+    `%ProgramData%\VITechnologies\ecosystem\receipts\detection.json` must be
+    a regular file of at most 1 MiB holding JSON with `schema`
+    `ecosystem-filing-detection@1`, `capabilities.prerequisitesMet` `true`
+    and an empty `capabilities.refusalReasons` array (the kit writes
+    `prerequisitesMet` as "no refusal reasons"). Otherwise the SBOM is
+    absent before any VIPM call: a missing receipt gives `... does not
+    exist; install the ecosystem kit`, and unmet prerequisites give `the
+    filing kit found: <reasons>`, naming only the kit's own reasons
+    (`vipm-absent`, `vipm-not-pro`, `labview-absent`,
+    `labview-activation-not-proven`) and never echoing any other value
+    (#259, ecosystem D-F4). The kit still writes `filing.json` and the
+    inventory when it refuses, so only the receipt carries the refusal. With
+    an explicit `machineSbomCopies` and no installer inventory, the receipt
+    is not read.
+  - When the copies came from `filing.json`, the receipt must also hold
+    `filingJson.state` `current` (#263). When no plugins copy is ready, the
+    kit keeps the previous `filing.json` and records `not-written` (reason
+    `no-plugins-copy-ready`) with its prerequisites met, so those copies are
+    not the ones that run checked. The SBOM is then absent before any VIPM
+    call with `<receipt> records that the filing kit did not write
+    filing.json (no-plugins-copy-ready)`, naming only that reason, and any
+    other or missing `filingJson.state` gives `<receipt> does not record that
+    the filing kit wrote filing.json`. Unmet prerequisites are named first.
+    Listed copies do not come from `filing.json`, so its state is not
+    checked for them.
+  - Subject 5: the running LBA (`labview-benchmark-actor`, the extension
+    version) and the pinned DRS (`diadem-reviewer-station`, the `drs-pin.json`
+    version, with the pinned package SHA-256 as a `SHA-256` hash) are
+    `application` components the root depends on (bom-refs
+    `lba-subject:<name>`, numbered if taken). An unreadable DRS pin is absent.
+  - Any failure (no copies, a copy without a single vipc, `%LOCALAPPDATA%`
+    unset, VIPM not Pro, a non-zero exit, a timeout, an invalid per-copy
+    document) leaves the SBOM absent; Start still captures. Start records
+    `machineSbom` in `capture-meta.json` and `capture.json`: status,
+    timestamp, digest, VIPM edition, failing exit code and a one-line reason,
+    never a path or user name, and logs it to the Output channel.
+  - `machineSbomProvider(record)` takes the run's recorded `machineSbom` and
+    refuses when it is missing, `absent` or has no valid digest, and when the
+    file's SHA-256 differs from the recorded one (a later Start rebuilt it, so
+    the record is stale).
+  - `checkMachineSbom` / `machineSbomProvider` (vscode-free,
+    `src/machineSbom.ts`) read the file at each call and return the SHA-256
+    of the exact bytes validated, or a one-line refusal naming only
+    `%LOCALAPPDATA%`: missing, not a regular file, over 64 MiB, not JSON, not
+    `bomFormat` `CycloneDX`, `specVersion` not `1.5`, no `metadata` object, no
+    `components` array, a component without `name` or with a `type` outside
+    the CycloneDX 1.5 enumeration, or a
+    `serialNumber` that is not a `urn:uuid`.
+- Verification: `test/machine-sbom.mjs` (T-142) with a scripted VIPM CLI;
+  `test/extension-activation.mjs` for the Start record. On the laptop, VIPM
+  26.3.2 Pro built the SBOM from the two copies' vipc files and
+  `VIPM_COMMUNITY_EDITION=1` gave the refusal (exit 6).
+- Change Guidance: File Findings from Run (LBA-REQ-134) passes the provider
+  the run's recorded `meta.machineSbom`; #208 must do the same. Subjects 2-4
+  come only from the installer inventory (ecosystem#106); LBA does not
+  inventory installed programs itself. Since #249, a missing inventory makes
+  the SBOM absent when the copies came from `filing.json`; an explicit
+  `machineSbomCopies` keeps it optional. Since #259, the kit's receipt
+  decides whether its files may be used at all: LBA keeps its own `vipm
+  --json about` Pro check, and relies on the receipt for what it cannot
+  check itself (LabVIEW 2025 Q3 64-bit installed and its activation proven),
+  as of the kit's last run: a later LabVIEW uninstall or lapsed activation
+  is not seen until the kit next writes its receipt (#261, #263).
+
+### LBA-REQ-143: The ecosystem UI page as a read-only MCP resource
+
+- Status: Planned
+- Area: MCP server
+- Statement: The MCP server shall list the read-only resource
+  `lba-ecosystem://ui/page` (`text/html`), the page that `src/page.ts` of
+  the ecosystem-ui package (`ecosystem-ui-types`) renders for the package's
+  reference reading (`examples/reference-reading.ts`), only while the folder
+  of the `labviewBenchmarkActor.ecosystemUiRoot` setting holds both files,
+  and shall read it without writing any file or taking any path from an MCP
+  argument.
+- Rationale: On 18 Dec 2026 the operator decided that the UI of a release
+  (the TypeScript UI of the ecosystem-ui package, per the release rule of
+  UI-REQ-007 in ecosystem-ops issue 106) is attached to this server as one
+  read-only resource, built by a pull request. The resource follows
+  ADR-0084: a fixed pathless URI, side-effect-free reads, and the folder
+  given only through the stdio process environment.
+- Acceptance Criteria:
+  - `resources/list` lists `lba-ecosystem://ui/page` with `text/html` beside
+    the capture resources only while the configured folder holds a package
+    whose `src/page.ts` renders `examples/reference-reading.ts`. Any other
+    folder, an empty setting or a package that renders nothing lists no such
+    resource, and `resources/read` of its URI then answers -32002.
+  - `resources/read` of the URI returns the page `src/page.ts` renders for
+    the reading; the server writes no file and opens no network connection.
+  - Measured on Node 24.19.0 with the ecosystem-ui package at commit
+    6055ecd: 3088 bytes, equal to the output of its `npm run page` command.
+- Verification: `node test/ecosystem-ui-page.mjs` (also in `npm test`), with
+  stand-in packages written in a temporary folder; the real package's page
+  is covered by its own tests. The Node version of the VS Code extension
+  host is not measured by this change; a host that cannot load TypeScript
+  lists no resource.
+
 ## Traceability (requirement → architecture view / test)
 
 | Requirement | Architecture view | Test items |
@@ -5120,4 +5470,10 @@ progressively.
 | LBA-REQ-128 | Actor / run-result (TDMS stop/stall status) | T-128 |
 | LBA-REQ-129 | DIAdem Reviewer Station entry (trace guide and check) | T-129 |
 | LBA-REQ-130 | Issue-filing boundary (exact four-repository write targets) | T-130 |
+| LBA-REQ-131 | Issue filing (preview, confirmation and VS Code identity) | T-131 |
+| LBA-REQ-132 | Issue filing (fingerprint dedup) | T-132 |
+| LBA-REQ-133 | Issue filing (public evidence, redaction and machine SBOM) | T-133 |
+| LBA-REQ-134 | Issue filing (findings drafts from the pinned station) | T-134 |
 | LBA-REQ-141 | Trace inbox boundary (partial; collection transaction and Windows lifecycle, native acceptance pending) | T-141 |
+| LBA-REQ-142 | Issue filing (machine SBOM at capture Start) | T-142 |
+| LBA-REQ-143 | The ecosystem UI page as a read-only MCP resource | T-143 |

@@ -1,0 +1,47 @@
+{
+  "schema": "drs-finding-fingerprint-vectors@1",
+  "algorithm": "first 16 lowercase hex characters of SHA-256 over UTF-8 input",
+  "vectors": [
+    {
+      "run_id": "synthetic-run",
+      "kind": "marker",
+      "locator": "station-marker:0",
+      "input": "drs-finding/v1|synthetic-run|marker|station-marker:0",
+      "fingerprint": "d822279cfaa3f2e8"
+    },
+    {
+      "run_id": "synthetic-run",
+      "kind": "timing-gap",
+      "locator": "group:3|channel:2|sample:12",
+      "input": "drs-finding/v1|synthetic-run|timing-gap|group:3|channel:2|sample:12",
+      "fingerprint": "c3f765ce07f0560f"
+    },
+    {
+      "run_id": "synthetic-run",
+      "kind": "timing-gap",
+      "locator": "group:0|channel:2|sample:2",
+      "input": "drs-finding/v1|synthetic-run|timing-gap|group:0|channel:2|sample:2",
+      "fingerprint": "2b6626e1ba283e43"
+    },
+    {
+      "run_id": "synthetic-run",
+      "kind": "timing-gap",
+      "locator": "group:0|channel:2|sample:5",
+      "input": "drs-finding/v1|synthetic-run|timing-gap|group:0|channel:2|sample:5",
+      "fingerprint": "2bb72f281d1ae570"
+    },
+    {
+      "run_id": "synthetic-run",
+      "kind": "trace-check",
+      "locator": "no-traces|run",
+      "input": "drs-finding/v1|synthetic-run|trace-check|no-traces|run",
+      "fingerprint": "97b86909676325d6"
+    }
+  ],
+  "sub_millisecond_case": {
+    "times_s": [0, 0.00001, 0.00002, 0.00005, 0.00006, 0.00007, 0.0001, 0.00011, 0.00012],
+    "median_interval_s": 0.00001,
+    "earlier_sample_indexes": [2, 5],
+    "distinct_fingerprints": true
+  }
+}
