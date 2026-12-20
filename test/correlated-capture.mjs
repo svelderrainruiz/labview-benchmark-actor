@@ -8,14 +8,15 @@
 import { JSDOM } from 'jsdom';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
+const fsModule = require('node:fs');
 const out = (file) => require(join(root, 'out', file));
 const gpu = out('gpuSamples.js');
 const markersMod = out('captureMarkers.js');
@@ -1608,6 +1609,37 @@ function openCorrelator(model, { hold = false } = {}) {
     assert(other.left().textContent === '80 characters left', `a model limit of ${JSON.stringify(limit)} falls back to 80`);
     other.window.close();
   }
+}
+
+// writeCaptureRecord: a rename that Windows refuses for a moment (EPERM, a scanner or a reader holding capture.json)
+// is retried, so a marker write does not fail on a passing scan; a refusal that lasts throws and leaves no staging file.
+{
+  const refusals = join(work, 'refusals');
+  mkdirSync(refusals, { recursive: true });
+  const file = join(refusals, 'capture.json');
+  const realRename = fsModule.renameSync;
+  let refused = 0;
+  fsModule.renameSync = (from, to) => {
+    if (refused < 2) {
+      refused += 1;
+      throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+    }
+    return realRename(from, to);
+  };
+  markersMod.writeCaptureRecord(file, { markers: [{ id: 'a' }] });
+  assert(refused === 2 && readFileSync(file, 'utf8') === '{\n  "markers": [\n    {\n      "id": "a"\n    }\n  ]\n}\n', 'a rename refused twice is retried and the record lands');
+  fsModule.renameSync = () => {
+    throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+  };
+  let thrown = null;
+  try {
+    markersMod.writeCaptureRecord(file, { markers: [{ id: 'b' }] });
+  } catch (error) {
+    thrown = error;
+  }
+  fsModule.renameSync = realRename;
+  assert(thrown !== null && thrown.code === 'EPERM', 'a rename refused for the whole retry window throws the refusal');
+  assert(JSON.parse(readFileSync(file, 'utf8')).markers[0].id === 'a' && readdirSync(refusals).length === 1, 'the refused write leaves capture.json as it was and no staging file behind');
 }
 
 rmSync(work, { recursive: true, force: true });

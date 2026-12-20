@@ -1100,17 +1100,24 @@ export function buildCorrelatorModel(
   initialIndex: number,
   markers: unknown,
   diskNames: unknown,
-  capture: { workload?: unknown; fps?: unknown; gpu?: unknown } = {}
-): { title: string; fps: number; selectedIndex: number; frames: unknown[]; markers: unknown[]; maxMarkerLabelLength: number; diskNames: unknown; gpuQueryFallback?: unknown; gpuSeries?: unknown } {
+  capture: { workload?: unknown; fps?: unknown; gpu?: unknown; cpuCount?: unknown } = {}
+): { title: string; fps: number; selectedIndex: number; frames: unknown[]; markers: unknown[]; maxMarkerLabelLength: number; diskNames: unknown; cpuCount?: number; gpuQueryFallback?: unknown; gpuSeries?: unknown } {
   const frames = Array.isArray(framesModel) ? framesModel : [];
   const existingMarkers = Array.isArray(markers) ? markers : [];
   const selectedIndex = clampFrameIndex(initialIndex, frames.length);
   const fps = typeof capture.fps === 'number' && Number.isFinite(capture.fps) && capture.fps > 0 ? capture.fps : 12;
   const title = capture.workload === 'desktop-capture' ? 'Desktop capture' : 'LabVIEW launch \u2014 frame correlator';
+  // the logical-processor count the sampler recorded, else the widest cpus[] a frame carries (the correlator's
+  // logical-CPU strip has one row per logical processor; without either the strip says the capture did not sample them).
+  let cpuCount = typeof capture.cpuCount === 'number' && capture.cpuCount > 0 ? Math.floor(capture.cpuCount) : 0;
+  frames.forEach((f) => {
+    const cpus = (f as { cpus?: unknown } | null)?.cpus;
+    if (Array.isArray(cpus) && cpus.length > cpuCount) { cpuCount = cpus.length; }
+  });
   const gpuQueryFallback = capture.gpu && typeof capture.gpu === 'object' ? (capture.gpu as { queryFallback?: unknown }).queryFallback : undefined;
   const gpuSeries = gpuSeriesReport(capture.gpu);
   // LBA-REQ-114: the label field checks the same limit as validateMarkerLabel.
-  return { title, fps, selectedIndex, frames, markers: existingMarkers, maxMarkerLabelLength: MAX_MARKER_LABEL_LENGTH, diskNames, ...(gpuQueryFallback ? { gpuQueryFallback } : {}), ...(gpuSeries ? { gpuSeries } : {}) };
+  return { title, fps, selectedIndex, frames, markers: existingMarkers, maxMarkerLabelLength: MAX_MARKER_LABEL_LENGTH, diskNames, ...(cpuCount > 0 ? { cpuCount } : {}), ...(gpuQueryFallback ? { gpuQueryFallback } : {}), ...(gpuSeries ? { gpuSeries } : {}) };
 }
 
 /** Map one capture frame + its (webview) image src into the correlator's per-frame model (pure). */
@@ -1128,6 +1135,8 @@ export function buildCorrelatorFrame(f: Record<string, unknown>, imageSrc: strin
     // #134: per-GPU utilization / memory / power from the nearest nvidia-smi sample, when the capture has one;
     // LBA-REQ-113 adds the driver-reported temperature and the dedicated memory total to each reading.
     gpus: f.gpus,
+    // the load of each logical processor at this frame when the sampler recorded it (one strip row per logical CPU).
+    cpus: f.cpus,
     imageSrc,
   };
 }

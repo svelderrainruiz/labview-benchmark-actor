@@ -88,6 +88,28 @@ check('back-compat: a capture without disks[] has no diskNames', cap.diskNames =
 const dthtml = buildFrameCorrelatorHtml({ title: 'disk', fps: 12, selectedIndex: 3, diskNames: dt.diskNames, frames: dt.frames.map((f) => ({ index: f.index, tMs: f.tMs, cpuPct: f.cpuPct, ramMb: f.ramMb, diskPct: f.diskPct, disks: f.disks, imageSrc: 'x' })) }, 'nvd', '');
 check('disk: per-disk throughput + values flow into the correlator document', dthtml.includes(' write MB/s') && dthtml.includes(' read MB/s') && dthtml.includes('"writeMBs":11.4'));
 
+// per-logical-processor load: a sampler that emits cpus[] (one value per logical processor) -> each frame carries
+// its nearest sample's cpus, the record exposes cpuCount, the correlator island names the count, and a capture
+// without cpus[] stays byte-compatible (no cpus / cpuCount) and says the logical CPUs were not sampled.
+const lc = buildLaunchCapture({
+  frames,
+  resourceSamples: [
+    { ms: 100000, cpuPct: 50, ramMb: 600, diskPct: 1, cpus: [10, 20, 30, 40], cpuCount: 4 },
+    { ms: 100300, cpuPct: 55, ramMb: 720, diskPct: 2, cpus: [11, 22, null, 90], cpuCount: 4 },
+  ],
+  startMs, fps: 12, meta: { workload: 'labview-launch', plane: 'WIN' },
+});
+check('cpus: frames carry the nearest sample per-logical-processor load', Array.isArray(lc.frames[0].cpus) && lc.frames[0].cpus.join(',') === '10,20,30,40', JSON.stringify(lc.frames[0].cpus));
+check('cpus: a non-numeric reading stays a gap, never a zero', lc.frames[3].cpus.join(',') === '11,22,,90', JSON.stringify(lc.frames[3].cpus));
+check('cpus: record exposes cpuCount', lc.cpuCount === 4);
+check('back-compat: a capture without cpus[] has no cpus / cpuCount', cap.cpuCount === undefined && cap.frames[0].cpus === undefined);
+const lchtml = buildFrameCorrelatorHtml({ title: 'cpus', fps: 12, selectedIndex: 3, cpuCount: lc.cpuCount, frames: lc.frames.map((f) => ({ index: f.index, tMs: f.tMs, cpuPct: f.cpuPct, cpus: f.cpus, imageSrc: 'x' })) }, 'nvc', '');
+const lcisl = JSON.parse(lchtml.match(/<script id="fc-model"[^>]*>([\s\S]*?)<\/script>/)[1]);
+check('cpus: the correlator island carries cpuCount and the per-frame cpus', lcisl.cpuCount === 4 && lcisl.frames[3].cpus[3] === 90);
+check('cpus: the document draws the logical-CPU strip', lchtml.includes('id="fc-cpus"') && lchtml.includes('Logical CPUs ('));
+const legacy = buildFrameCorrelatorHtml({ title: 'legacy', fps: 12, selectedIndex: 0, frames: cap.frames.map((f) => ({ index: f.index, tMs: f.tMs, cpuPct: f.cpuPct, imageSrc: 'x' })) }, 'nvl', '');
+check('cpus: a capture that did not sample logical CPUs says so', legacy.includes('were not sampled by this capture') && !legacy.includes('"cpuCount"'));
+
 console.log('buildFrameCorrelatorHtml');
 const model = {
   title: 'Launch </script> correlator',

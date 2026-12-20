@@ -4,6 +4,20 @@ All notable changes to the **LabVIEW Benchmark Actor** extension are documented 
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.3] - 2026-12-20
+
+### Changed
+
+- The resource samplers record the load of every logical processor (`cpus` per sample, `cpuCount`) on Windows
+  and Linux, the Launch Frame Correlator draws one row per logical processor, and a capture taken before
+  this version says the load per processor was not sampled. `capture.json` is written through a rename that
+  retries while a reader holds the file (EPERM, EACCES, EBUSY).
+
+- The release cut (`npm run lba -- release-cut-github X.Y.Z --approval <comment id>`) reads the approval comment
+  of the deployment back before it creates anything and writes the approval section of the release notes itself; it
+  refuses a comment whose `VERDICT: APPROVE` line does not name the approved commit (the tag's commit or an
+  ancestor of it), the sha256 of the package among the assets and the destination `GitHub release ext-vX.Y.Z`.
+
 ## [3.2.2] - 2026-12-20
 
 ### Changed
