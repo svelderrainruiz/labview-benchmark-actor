@@ -4,6 +4,18 @@ All notable changes to the **LabVIEW Benchmark Actor** extension are documented 
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.2] - 2026-12-20
+
+### Changed
+
+- The content of 3.2.2 is the content of 3.2.1; this version is its release with the attestation. The release of
+  3.2.1 was published by the push-triggered run of the release workflow (`extension-release.yml`) beside the draft
+  of the local cut, without its attestation, and a published release of this repository is immutable on GitHub.
+- The push of a signed `ext-v*` tag re-validates the tagged commit and creates no release: the release is cut
+  locally (`npm run lba -- release-cut-github X.Y.Z`) as a draft with every asset, the attestation among them.
+  The cut refuses a tag that already carries a published release, holds one asset per name and reads the tag back
+  after the publish: the release that resolves the tag is the checked draft.
+
 ## [3.2.1] - 2026-12-20
 
 ### Changed
