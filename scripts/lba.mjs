@@ -40,8 +40,8 @@
 //   provision-windows-actor     install one native PowerShell 5 actor from an elevated Windows guest console
 //   selftest                     self-check this tool (run by the `agent-tooling-selftest` gate)
 
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -57,7 +57,7 @@ import { buildReleaseStage } from '../reviewer-workstation/record-release-stage.
 import { enrolledReviewerPublicKeys } from '../experiments/handoff-beacon/reviewerVerdict.mjs';
 import { validateLbabusProvisioningPin } from './verify-ubuntu-golden-box.mjs';
 import { reviewedVsixSha256 } from './verify-published-vsix.mjs';
-import { canonicalRepo, ghRepoArgs } from './canonical-repo.mjs';
+import { canonicalRepo, ghApiArgs, ghRepoArgs } from './canonical-repo.mjs';
 import { decideAutonomousN3 } from '../experiments/mesh-fulfillment/autonomousN3Controller.mjs';
 
 export const ITERATION = 37; // bump when you refine this tool (see the banner above)
@@ -533,6 +533,45 @@ export function verifyReleaseAssets(fileNames, { version } = {}) {
   return { ok: reasons.length === 0, reasons, vsix: vsix[0] ?? null, tag: version ? `ext-v${version}` : null };
 }
 
+// A release carries its attestation as an asset (the operator's decision of 20 December 2026), and a published release
+// of this repository is immutable on GitHub: no asset can be added after publication, and the tag of a deleted immutable
+// release never carries a release again (GitHub keeps the name; hit live on ext-v3.2.0 on 20 December 2026, cut
+// without its attestation). So the cut creates the release as a DRAFT with every asset, the attestation among them,
+// checks the draft's assets against the local files and publishes the draft last. cutPlan is PURE: the asset
+// paths in order and the gh argument vectors of the three legs; nothing runs here.
+export function cutPlan(fileNames, { version, attestation, notesFile } = {}) {
+  const tag = `ext-v${version}`;
+  const reasons = [];
+  const base = String(attestation ?? '').split(/[\\/]/).pop();
+  if (!new RegExp(`^attestation-${String(version).replaceAll('.', '\\.')}\\.json$`).test(base)) {
+    reasons.push(`the attestation is not the file attestation-${version}.json (given: ${base || 'none'})`);
+  }
+  const assets = [...(fileNames || []).filter((f) => /\.(vsix|sigstore|sigstore\.json|json|pem|sig)$/i.test(String(f))), ...(reasons.length ? [] : [String(attestation)])];
+  const notes = notesFile ? ['--notes-file', notesFile] : ['--notes', `Immutable release ${version}.`];
+  const commands = [
+    ['gh', ['release', 'create', tag, ...assets, '--verify-tag', '--target', 'main', '--draft', '--title', tag, ...notes]],
+    ['gh', ghApiArgs('releases')],
+    ['gh', ['release', 'edit', tag, '--draft=false']],
+  ];
+  return { ok: reasons.length === 0, reasons, tag, assets, commands };
+}
+
+// The draft's assets must equal the local files, by name and by sha256, before the draft is published: the release
+// is immutable once published, so a missing or changed asset cannot be corrected afterwards.
+export function draftMatches(draft, assets, sha256Of) {
+  const reasons = [];
+  const byName = new Map((draft?.assets ?? []).map((a) => [a.name, a]));
+  for (const path of assets) {
+    const name = String(path).split(/[\\/]/).pop();
+    const asset = byName.get(name);
+    if (!asset) { reasons.push(`${name} is not among the draft's assets`); continue; }
+    const local = sha256Of(path);
+    const digest = String(asset.digest ?? '').replace(/^sha256:/, '');
+    if (local && digest && local !== digest) reasons.push(`${name} in the draft has sha256 ${digest}, the local file ${local}`);
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
 // ---- signing status (#414): discover + report WHERE each release sign-off must run ---------------
 // The two operator Ed25519 sign-offs run WHERE the enrolled reviewer key lives. The VISUAL verdict is always
 // signed IN the reviewer VM by the extension (it reads labviewBenchmarkActor.reviewerKeyPath there). The QUORUM
@@ -895,35 +934,46 @@ export const COMMANDS = {
     },
   },
   'release-cut-github': {
-    desc: 'verify a green extension-release.yml run artifact + cut the immutable ext-v* GitHub Release (#412)',
+    desc: 'verify a green extension-release.yml run artifact + cut the immutable ext-v* GitHub Release as a draft with every asset, published last (#412)',
     run: (args) => {
       const version = args.find((a) => !a.startsWith('--'));
-      if (!/^\d+\.\d+\.\d+/.test(version || '')) { console.error('usage: lba release-cut-github X.Y.Z (--run <id> | --dir <artifactdir>) [--create]'); process.exit(2); }
-      const dirIdx = args.indexOf('--dir'); const runIdx = args.indexOf('--run');
-      let dir = dirIdx >= 0 ? args[dirIdx + 1] : null;
+      if (!/^\d+\.\d+\.\d+/.test(version || '')) { console.error('usage: lba release-cut-github X.Y.Z (--run <id> | --dir <artifactdir>) [--attestation <path>] [--notes-file <path>] [--create]'); process.exit(2); }
+      const value = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+      let dir = value('--dir');
       if (!dir) {
-        if (runIdx < 0) { console.error('provide --dir <artifactdir> or --run <run-id>'); process.exit(2); }
-        dir = execFileSync('mktemp', ['-d']).toString().trim();
+        const run = value('--run');
+        if (!run) { console.error('provide --dir <artifactdir> or --run <run-id>'); process.exit(2); }
+        dir = mkdtempSync(join(tmpdir(), 'lba-cut-'));
         try {
-          execFileSync('gh', ghRepoArgs(['run', 'download', String(args[runIdx + 1]), '--dir', dir]), { stdio: 'inherit' });
+          execFileSync('gh', ghRepoArgs(['run', 'download', String(run), '--dir', dir]), { stdio: 'inherit' });
         } catch (error) {
-          console.error(`\u2717 could not download the artifacts of run ${args[runIdx + 1]} from ${canonicalRepo()}: ${String(error.message).split('\n')[0]}`);
+          console.error(`\u2717 could not download the artifacts of run ${run} from ${canonicalRepo()}: ${String(error.message).split('\n')[0]}`);
           rmSync(dir, { recursive: true, force: true });
           process.exit(1);
         }
       }
-      const files = readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f)));
+      const files = readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f))).filter((f) => statSync(f).isFile());
       const r = verifyReleaseAssets(files, { version });
       if (!r.ok) { console.error(`\u2717 artifact for ${version} is incomplete: ${r.reasons.join('; ')}`); process.exit(1); }
-      const assets = files.filter((f) => /\.(vsix|sigstore|sigstore\.json|json|pem|sig)$/i.test(f));
-      const quoted = assets.map((a) => `'${a}'`).join(' ');
+      const attestation = value('--attestation') ?? join(homedir(), 'lba-vm-share', `attestation-${version}.json`);
+      const plan = cutPlan(files, { version, attestation, notesFile: value('--notes-file') });
+      if (!plan.ok) { console.error(`\u2717 release ${plan.tag} cannot be cut: ${plan.reasons.join('; ')}`); process.exit(1); }
+      if (!plan.assets.every((a) => existsSync(a))) { console.error(`\u2717 release ${plan.tag} cannot be cut: a file among its assets is missing on this machine (${plan.assets.filter((a) => !existsSync(a)).join(', ')})`); process.exit(1); }
       if (!args.includes('--create')) {
-        console.log(`\u2713 artifact verified for ${r.tag} (vsix ${String(r.vsix)}). DRY-RUN -- re-run with --create (only after a local model approved this deployment, as docs/release/release-runbook.md records; this command does not check it) to cut it:`);
-        console.log(`  gh release create ${r.tag} ${quoted} --target main --title '${r.tag}' --notes 'Immutable release ${version}.' --repo ${canonicalRepo()}`);
+        console.log(`\u2713 artifact verified for ${plan.tag} (vsix ${String(r.vsix)}); ${plan.assets.length} assets, the attestation among them. DRY-RUN -- re-run with --create (only after a local model approved this deployment, as docs/release/release-runbook.md states):`);
+        for (const [tool, argv] of plan.commands) console.log(`  ${tool} ${argv.map((a) => /\s/.test(a) ? `'${a}'` : a).join(' ')}`);
         return;
       }
-      execFileSync('gh', ghRepoArgs(['release', 'create', r.tag, ...assets, '--target', 'main', '--title', r.tag, '--notes', `Immutable release ${version}.`]), { stdio: 'inherit' });
-      console.log(`\u2713 cut ${r.tag} with ${assets.length} asset(s).`);
+      execFileSync('gh', ghRepoArgs(plan.commands[0][1]), { stdio: 'inherit' });
+      const draft = JSON.parse(execFileSync('gh', ghApiArgs('releases'), { encoding: 'utf8' }))
+        .find((release) => release.tag_name === plan.tag && release.draft === true);
+      const check = draftMatches(draft, plan.assets, (path) => createHash('sha256').update(readFileSync(path)).digest('hex'));
+      if (!check.ok) {
+        console.error(`\u2717 the draft ${plan.tag} does not hold the local assets: ${check.reasons.join('; ')}. The draft stays unpublished; delete it, fix the cause and cut again.`);
+        process.exit(1);
+      }
+      execFileSync('gh', ghRepoArgs(plan.commands[2][1]), { stdio: 'inherit' });
+      console.log(`\u2713 cut ${plan.tag} with ${plan.assets.length} asset(s): the draft held every local asset, by name and sha256, before it was published.`);
     },
   },
   'signing-status': {
@@ -1227,11 +1277,13 @@ const SELFTEST = [
     try { canonicalRepo({ repository: { url: 'https://gitlab.com/owner/name' } }); } catch { rejected = true; }
     const plan = releasePlan('1.2.0');
     const ghCommands = plan.phases.map((p) => p.command).filter((c) => /\bgh (workflow|pr|release|run) /.test(c));
-    // Every gh process this tool or the composite assembler starts goes through ghRepoArgs.
+    // Every gh process this tool or the composite assembler starts goes through ghRepoArgs, or through ghApiArgs
+    // for a REST call (gh api takes no --repo flag).
     const unscoped = ['scripts/lba.mjs', 'reviewer-workstation/assemble-composite.mjs']
-      .flatMap((file) => [...read(file).matchAll(/(?:execFileSync|spawnSync|spawn)\('gh',(?!\s*ghRepoArgs\()/g)].map(() => file));
+      .flatMap((file) => [...read(file).matchAll(/(?:execFileSync|spawnSync|spawn)\('gh',(?!\s*(?:ghRepoArgs|ghApiArgs)\()/g)].map(() => file));
     return canonical === 'svelderrainruiz/labview-benchmark-actor' && fromGitUrl === 'owner/name' && rejected
       && ghRepoArgs(['run', 'download', '42'], 'o/r').join(' ') === 'run download 42 --repo o/r'
+      && ghApiArgs('releases', 'o/r').join(' ') === 'api repos/o/r/releases'
       && ghCommands.length >= 3 && ghCommands.every((c) => c.includes(`--repo ${canonical}`))
       && unscoped.length === 0;
   }],
@@ -1309,6 +1361,23 @@ const SELFTEST = [
     const noVerdict = verifyReleaseAssets(['a.vsix', 'a.sigstore'], { version: '1.2.0' });
     const pemSig = verifyReleaseAssets(['a.vsix', 'a.pem', 'a.sig', 'x-verdict.json'], { version: '1.2.0' });
     return noVsix.ok === false && noSig.ok === false && noVerdict.ok === false && pemSig.ok === true;
+  }],
+  ['release-cut-github (#412) cuts a draft with every asset and the attestation, checks the draft, publishes last', () => {
+    const art = ['x/labview-benchmark-actor-1.2.0.vsix', 'x/labview-benchmark-actor-1.2.0.vsix.sigstore', 'x/reviewer-verdict-1.2.0.json'];
+    const ok = cutPlan(art, { version: '1.2.0', attestation: '/home/op/lba-vm-share/attestation-1.2.0.json' });
+    const none = cutPlan(art, { version: '1.2.0' });
+    const other = cutPlan(art, { version: '1.2.0', attestation: '/home/op/lba-vm-share/attestation-1.1.9.json' });
+    const create = ok.commands[0][1];
+    const draft = { assets: [{ name: 'attestation-1.2.0.json', digest: 'sha256:' + 'a'.repeat(64) }] };
+    const same = draftMatches(draft, ['/share/attestation-1.2.0.json'], () => 'a'.repeat(64));
+    const moved = draftMatches(draft, ['/share/attestation-1.2.0.json'], () => 'b'.repeat(64));
+    const missing = draftMatches(draft, ['/share/attestation-1.2.0.json', '/x/reviewer-verdict-1.2.0.json'], () => null);
+    return ok.ok === true && ok.assets.length === 4 && ok.assets[3].endsWith('attestation-1.2.0.json')
+      && create.includes('--draft') && create.includes('--verify-tag') && create.includes('--target')
+    && create[create.indexOf('--target') + 1] === 'main' && create.includes(ok.assets[3])
+      && ok.commands[2][1].join(' ') === 'release edit ext-v1.2.0 --draft=false'
+      && none.ok === false && other.ok === false
+      && same.ok === true && moved.ok === false && missing.ok === false;
   }],
   ['signing-status binds the QUORUM sign-off to the VM when the enrolled key lives there (#414), key never read', () => {
     const enrolled = readReviewerAllowlist()['reviewer@vi-tech.nl'];
