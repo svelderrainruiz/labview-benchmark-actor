@@ -285,13 +285,18 @@ key material). Then:
    `.vsix` sha256 equals the reviewed `vsixSha256`.
 3. Cut the canonical immutable GitHub Release from the signed artifact: push the SSH-signed tag
    `ext-vX.Y.Z`, download the `ext-vsix-signed-X.Y.Z` build artifact, then
-   `npm run lba -- release-cut-github X.Y.Z --dir <artifact dir> --create`. The cut creates the release as a
-   **draft** with every asset, the attestation (`~/lba-vm-share/attestation-X.Y.Z.json`, or `--attestation <path>`)
-   among them, checks the draft's assets against the local files and publishes the draft last: a published release
-   of this repository is immutable on GitHub, so no asset can be added afterwards, and the tag of a deleted
-   immutable release never carries a release again (a version whose tag name is lost is released as the next patch
-   version; 3.2.0 was so replaced by 3.2.1). A local model approves this tag cut, as the section
-   "Approval of every deployment" below states. The push of the tag starts `extension-release.yml`, which
+   `npm run lba -- release-cut-github X.Y.Z --dir <artifact dir> --approval <comment id> --create`. The cut creates
+   the release as a **draft** with every asset, the attestation (`~/lba-vm-share/attestation-X.Y.Z.json`, or
+   `--attestation <path>`) among them, checks the draft's assets against the local files and publishes the draft
+   last: a published release of this repository is immutable on GitHub, so no asset can be added afterwards, and
+   the tag of a deleted immutable release never carries a release again (a version whose tag name is lost is
+   released as the next patch version; 3.2.0 was so replaced by 3.2.1). A local model approves this tag cut, as the
+   section "Approval of every deployment" below states. `--approval <comment id>` names the comment on the release
+   pull request that holds the approval of this cut; the cut reads it back before it creates anything and writes the
+   approval section of the release notes itself, after the notes of `--notes-file <path>` when they are given. It
+   refuses a comment whose `VERDICT: APPROVE` line does not name the approved commit (the tag's commit or an
+   ancestor of it), the sha256 of the package among the assets and the destination `GitHub release ext-vX.Y.Z`.
+   The push of the tag starts `extension-release.yml`, which
    re-validates the tagged commit and creates no release: it must not race the cut (a draft is invisible to
    `gh release view <tag>`, and the fallback create of that run published 3.2.1 beside the draft, without its
    attestation; 3.2.1 is so replaced by 3.2.2). The cut refuses a tag that already
@@ -355,14 +360,16 @@ rule of the `marketplace` environment, which is the operator's GitHub setting (t
 - **How it is recorded:** the verdict line, with the commit, the sha256 of the package and the destination it names,
   is posted as a comment on the release pull request before the tag is cut. The notes of a release an agent cut say
   that a local model approved the deployment, the agent signed, the local judge judged, and no person reviewed the
-  panels.
+  panels: the cut writes that section of the notes itself from the approval comment (`--approval`), so the notes
+  never depend on the agent's memory.
 - **What stops the release:** a verdict that is not an approval, a local model that cannot be reached, or a candidate
   whose facts the model was not given. Nothing is cut, published or installed until the same candidate is approved
   by a reachable local model.
-- **What enforces it:** this procedure, not the tools. Neither `extension-release.yml` nor `scripts/lba.mjs` reads
-  the verdict: the workflow has no input for it, and the driver's phases 12 (`cut-gh-release`) and 13
-  (`publish-backmerge`) keep their plan kind. The approval is recorded before those steps are run. An input that
-  refuses a dispatch without the verdict line is a follow-up, not part of this revision.
+- **What enforces it:** this procedure, and for the cut the tool. `scripts/lba.mjs release-cut-github` reads the
+  approval comment back before it creates anything and refuses the cut when the comment does not approve this
+  candidate and this destination (step 7.3). `extension-release.yml` still does not read the verdict: the workflow
+  has no input for it, and the driver's phases 12 (`cut-gh-release`) and 13 (`publish-backmerge`) keep their plan
+  kind. An input that refuses a dispatch without the verdict line is a follow-up, not part of this revision.
 - **What stays the operator's:** the `marketplace` environment of the repository is a protection rule of his GitHub
   account. The approval this runbook names is the local model's, and no tool of this repository checks it (the bullet
   above); whether that environment also keeps a required reviewer is his setting.

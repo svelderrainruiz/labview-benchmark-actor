@@ -588,6 +588,37 @@ export function publishedIsDraft(published, draft) {
   return { ok: reasons.length === 0, reasons };
 }
 
+// The notes of a release an agent cut say that a local model approved the deployment (docs/release/release-runbook.md,
+// "Approval of every deployment"). The cut does not leave that statement to the agent's memory: it takes the approval
+// as --approval <comment id>, reads the comment back and writes the section of the notes itself. The comment must hold
+// one line that starts with `VERDICT: APPROVE` and names the approved commit, the sha256 of the package among the
+// assets and the destination `GitHub release <tag>`. The approved commit may differ from the tag's commit: the judge
+// judges the built candidate, the tag is cut at the merge that holds it, so the approved commit must be that commit
+// or an ancestor of it; mergeBase is the sha GitHub names as the merge base of the two (equal to the approved
+// commit exactly when it is the tag's commit or an ancestor of it). approvalSection is PURE.
+export const APPROVAL_STATEMENT = 'A local model approved this deployment before the cut';
+export function approvalSection({ body, url, tag, tagCommit, mergeBase, sha256 }) {
+  const reasons = [];
+  const line = String(body ?? '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('VERDICT: APPROVE ')) ?? '';
+  const commit = (line.match(/\b[0-9a-f]{40}\b/) ?? [])[0];
+  if (!line) reasons.push('the comment holds no line that starts with VERDICT: APPROVE');
+  else {
+    if (!commit) reasons.push('its APPROVE line names no 40-character commit');
+    if (!line.includes(`package sha256 ${sha256}`)) reasons.push(`its APPROVE line does not name package sha256 ${sha256}`);
+    if (!new RegExp(`destination GitHub release ${tag.replaceAll('.', '\\.')}(?:\\s|$)`).test(line)) reasons.push(`its APPROVE line does not name the destination GitHub release ${tag}`);
+  }
+  if (commit && mergeBase !== commit) reasons.push(`the approved commit ${commit} is neither the tag's commit ${tagCommit} nor an ancestor of it (merge base ${mergeBase ?? 'none'})`);
+  const section = [
+    '## Approval of this deployment',
+    '',
+    `${APPROVAL_STATEMENT}: commit \`${commit ?? 'none'}\`, package sha256 \`${sha256}\`, destination \`GitHub release ${tag}\`. `
+      + 'The agent signed, the local judge judged, and no person reviewed the panels.',
+    '',
+    `The record of the approval: ${url}.`,
+  ].join('\n');
+  return { ok: reasons.length === 0, reasons, section, commit };
+}
+
 // ---- signing status (#414): discover + report WHERE each release sign-off must run ---------------
 // The two operator Ed25519 sign-offs run WHERE the enrolled reviewer key lives. The VISUAL verdict is always
 // signed IN the reviewer VM by the extension (it reads labviewBenchmarkActor.reviewerKeyPath there). The QUORUM
@@ -953,7 +984,7 @@ export const COMMANDS = {
     desc: 'verify a green extension-release.yml run artifact + cut the immutable ext-v* GitHub Release as a draft with every asset, published last (#412)',
     run: (args) => {
       const version = args.find((a) => !a.startsWith('--'));
-      if (!/^\d+\.\d+\.\d+/.test(version || '')) { console.error('usage: lba release-cut-github X.Y.Z (--run <id> | --dir <artifactdir>) [--attestation <path>] [--notes-file <path>] [--create]'); process.exit(2); }
+      if (!/^\d+\.\d+\.\d+/.test(version || '')) { console.error('usage: lba release-cut-github X.Y.Z (--run <id> | --dir <artifactdir>) [--attestation <path>] [--notes-file <path>] --approval <comment id> [--create]'); process.exit(2); }
       const value = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
       let dir = value('--dir');
       if (!dir) {
@@ -972,15 +1003,41 @@ export const COMMANDS = {
       const r = verifyReleaseAssets(files, { version });
       if (!r.ok) { console.error(`\u2717 artifact for ${version} is incomplete: ${r.reasons.join('; ')}`); process.exit(1); }
       const attestation = value('--attestation') ?? join(homedir(), 'lba-vm-share', `attestation-${version}.json`);
-      const plan = cutPlan(files, { version, attestation, notesFile: value('--notes-file') });
+      const sha256Of = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+      // The approval of this cut by a local model is read back before anything is cut, and the notes carry its section.
+      const sha256 = sha256Of(files.find((f) => String(f).split(/[\\/]/).pop() === String(r.vsix).split(/[\\/]/).pop()));
+      const tag = `ext-v${version}`;
+      const approval = value('--approval');
+      if (!approval) {
+        console.error(`\u2717 release ${tag} cannot be cut: the approval of this deployment by a local model is not named (--approval <comment id>: the comment on the release pull request that holds its VERDICT: APPROVE line)`);
+        process.exit(1);
+      }
+      const readApi = (path) => {
+        try { return JSON.parse(execFileSync('gh', ghApiArgs(path), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })); }
+        catch (error) { console.error(`\u2717 release ${tag} cannot be cut: could not read ${path} from ${canonicalRepo()}: ${String(error.message).split('\n')[0]}`); process.exit(1); }
+      };
+      const comment = readApi(`issues/comments/${approval}`);
+      const tagCommit = readApi(`commits/${tag}`).sha;
+      const facts = { body: comment.body, url: comment.html_url, tag, tagCommit, sha256 };
+      const first = approvalSection({ ...facts, mergeBase: undefined });
+      const mergeBase = first.commit ? readApi(`compare/${first.commit}...${tagCommit}`).merge_base_commit?.sha : undefined;
+      const approvalFacts = approvalSection({ ...facts, mergeBase });
+      if (!approvalFacts.ok) {
+        console.error(`\u2717 release ${tag} cannot be cut: comment ${approval} does not approve it: ${approvalFacts.reasons.join('; ')}`);
+        process.exit(1);
+      }
+      console.log(`\u2713 approval read back: comment ${approval} approves commit ${approvalFacts.commit} (${approvalFacts.commit === tagCommit ? 'the tag commit' : `an ancestor of the tag commit ${tagCommit}`}), package sha256 ${sha256}, destination GitHub release ${tag}`);
+      const givenNotes = value('--notes-file');
+      const notesPath = join(mkdtempSync(join(tmpdir(), 'lba-cut-notes-')), `release-notes-${version}.md`);
+      writeFileSync(notesPath, (givenNotes ? `${readFileSync(givenNotes, 'utf8').trimEnd()}\n\n` : '') + approvalFacts.section + '\n');
+      const plan = cutPlan(files, { version, attestation, notesFile: notesPath });
       if (!plan.ok) { console.error(`\u2717 release ${plan.tag} cannot be cut: ${plan.reasons.join('; ')}`); process.exit(1); }
       if (!plan.assets.every((a) => existsSync(a))) { console.error(`\u2717 release ${plan.tag} cannot be cut: a file among its assets is missing on this machine (${plan.assets.filter((a) => !existsSync(a)).join(', ')})`); process.exit(1); }
       if (!args.includes('--create')) {
-        console.log(`\u2713 artifact verified for ${plan.tag} (vsix ${String(r.vsix)}); ${plan.assets.length} assets, the attestation among them. DRY-RUN -- re-run with --create (only after a local model approved this deployment, as docs/release/release-runbook.md states):`);
+        console.log(`\u2713 artifact verified for ${plan.tag} (vsix ${String(r.vsix)}); ${plan.assets.length} assets, the attestation among them; the notes: ${givenNotes ? `${givenNotes} and ` : ''}the approval section (${notesPath}). DRY-RUN -- re-run with --create:`);
         for (const [tool, argv] of plan.commands) console.log(`  ${tool} ${argv.map((a) => /\s/.test(a) ? `'${a}'` : a).join(' ')}`);
         return;
       }
-      const sha256Of = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
       const releases = () => JSON.parse(execFileSync('gh', ghApiArgs('releases?per_page=100'), { encoding: 'utf8' }));
       const taken = releases().find((release) => release.tag_name === plan.tag && release.draft === false);
       if (taken) {
@@ -998,8 +1055,9 @@ export const COMMANDS = {
       const published = JSON.parse(execFileSync('gh', ghApiArgs(`releases/tags/${plan.tag}`), { encoding: 'utf8' }));
       const own = publishedIsDraft(published, draft);
       const held = draftMatches(published, plan.assets, sha256Of);
-      if (!own.ok || !held.ok) {
-        console.error(`\u2717 release ${plan.tag} was not cut by this draft: ${[...own.reasons, ...held.reasons].join('; ')}.`);
+      const stated = String(published.body ?? '').includes(APPROVAL_STATEMENT);
+      if (!own.ok || !held.ok || !stated) {
+        console.error(`\u2717 release ${plan.tag} was not cut by this draft: ${[...own.reasons, ...held.reasons, ...(stated ? [] : ['its notes do not hold the approval section'])].join('; ')}.`);
         process.exit(1);
       }
       console.log(`\u2713 cut ${plan.tag} with ${plan.assets.length} asset(s): the draft held every local asset, by name and sha256, before it was published.`);
@@ -1413,6 +1471,28 @@ const SELFTEST = [
       && ok.commands[2][1].join(' ') === 'release edit ext-v1.2.0 --draft=false'
       && none.ok === false && other.ok === false
       && same.ok === true && moved.ok === false && missing.ok === false;
+  }],
+  ['release-cut-github: the approval section is written from the approval comment and fails closed (runbook, Approval of every deployment)', () => {
+    const sha256 = 'a'.repeat(64);
+    const line = `VERDICT: APPROVE commit ${'b'.repeat(40)} package sha256 ${sha256} destination GitHub release ext-v1.2.0`;
+    const body = `## approval\n\n\`\`\`\njudge-deploy: measured lines\n${line}\n\`\`\``;
+    const url = 'https://example.com/o/r/pull/7#issuecomment-1';
+    const approved = { body, url, tag: 'ext-v1.2.0', tagCommit: 'c'.repeat(40), sha256, mergeBase: 'b'.repeat(40) };
+    const ok = approvalSection(approved);
+    const atTag = approvalSection({ ...approved, tagCommit: 'b'.repeat(40) });
+    const unrelated = approvalSection({ ...approved, mergeBase: 'e'.repeat(40) });
+    const noMergeBase = approvalSection({ ...approved, mergeBase: undefined });
+    const otherPackage = approvalSection({ ...approved, sha256: 'd'.repeat(64) });
+    const otherTag = approvalSection({ ...approved, tag: 'ext-v1.2.1' });
+    const refused = approvalSection({ ...approved, body: body.replace('VERDICT: APPROVE', 'VERDICT: REFUSE') });
+    const marketplace = approvalSection({ ...approved, body: body.replace('destination GitHub release ext-v1.2.0', 'destination VS Code Marketplace publication of ext-v1.2.0') });
+    const noCommit = approvalSection({ ...approved, body: line.replace('b'.repeat(40), 'b'.repeat(39)) });
+    return ok.ok === true && ok.commit === 'b'.repeat(40) && atTag.ok === true && unrelated.ok === false && noMergeBase.ok === false
+      && ok.section.includes(APPROVAL_STATEMENT) && ok.section.includes(sha256) && ok.section.includes(url)
+      && ok.section.includes('The agent signed, the local judge judged') && ok.section.includes('no person reviewed the panels')
+      && unrelated.reasons.some((reason) => /neither the tag's commit/.test(reason))
+      && otherPackage.ok === false && otherTag.ok === false && marketplace.ok === false && refused.ok === false
+      && noCommit.ok === false && noCommit.reasons.some((reason) => /no 40-character commit/.test(reason));
   }],
   ['signing-status binds the QUORUM sign-off to the VM when the enrolled key lives there (#414), key never read', () => {
     const enrolled = readReviewerAllowlist()['reviewer@vi-tech.nl'];
