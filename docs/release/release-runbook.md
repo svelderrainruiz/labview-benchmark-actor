@@ -291,7 +291,12 @@ key material). Then:
    of this repository is immutable on GitHub, so no asset can be added afterwards, and the tag of a deleted
    immutable release never carries a release again (a version whose tag name is lost is released as the next patch
    version; 3.2.0 was so replaced by 3.2.1). A local model approves this tag cut, as the section
-   "Approval of every deployment" below states.
+   "Approval of every deployment" below states. The push of the tag starts `extension-release.yml`, which
+   re-validates the tagged commit and creates no release: it must not race the cut (a draft is invisible to
+   `gh release view <tag>`, and the fallback create of that run published 3.2.1 beside the draft, without its
+   attestation; 3.2.1 is so replaced by 3.2.2). The cut refuses a tag that already
+   carries a published release, creates no second asset of one name, and reads the tag back after the publish:
+   the release that resolves the tag must be the checked draft, with every local asset.
 4. Dispatch the workflow again with
    `-f version=X.Y.Z -f publish_marketplace=true --ref ext-vX.Y.Z`. Its `publish` job waits for the
    `marketplace` environment deployment to be approved (a protection rule of the operator's GitHub account; the approval

@@ -270,6 +270,18 @@
       "validFrom": "3.2.1",
       "validThrough": "3.2.1",
       "purposes": ["quorum"]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/eiU/U47uQP1G86NKeTbv18jPoljT0+qkKaf30DdemI=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.2.2",
+      "validThrough": "3.2.2",
+      "purposes": ["visual"]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/AEdx+Y6TOPToxsETF59WAs2OOaTnombgD0PGVL/JPU=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.2.2",
+      "validThrough": "3.2.2",
+      "purposes": ["quorum"]
     }
   ]
 }

@@ -546,11 +546,15 @@ export function cutPlan(fileNames, { version, attestation, notesFile } = {}) {
   if (!new RegExp(`^attestation-${String(version).replaceAll('.', '\\.')}\\.json$`).test(base)) {
     reasons.push(`the attestation is not the file attestation-${version}.json (given: ${base || 'none'})`);
   }
-  const assets = [...(fileNames || []).filter((f) => /\.(vsix|sigstore|sigstore\.json|json|pem|sig)$/i.test(String(f))), ...(reasons.length ? [] : [String(attestation)])];
+  // One asset per name. The attestation named by --attestation (the default lives beside, not inside, the artifact
+  // dir) is the asset; a copy of it inside the dir is the same asset, and GitHub refuses a second asset of a name.
+  const baseOf = (f) => String(f).split(/[\\/]/).pop();
+  const attested = reasons.length ? [] : [String(attestation)];
+  const assets = [...attested, ...(fileNames || []).filter((f) => /\.(vsix|sigstore|sigstore\.json|json|pem|sig)$/i.test(String(f)) && !attested.some((a) => baseOf(a) === baseOf(f)))];
   const notes = notesFile ? ['--notes-file', notesFile] : ['--notes', `Immutable release ${version}.`];
   const commands = [
     ['gh', ['release', 'create', tag, ...assets, '--verify-tag', '--target', 'main', '--draft', '--title', tag, ...notes]],
-    ['gh', ghApiArgs('releases')],
+    ['gh', ghApiArgs('releases?per_page=100')],
     ['gh', ['release', 'edit', tag, '--draft=false']],
   ];
   return { ok: reasons.length === 0, reasons, tag, assets, commands };
@@ -569,6 +573,18 @@ export function draftMatches(draft, assets, sha256Of) {
     const digest = String(asset.digest ?? '').replace(/^sha256:/, '');
     if (local && digest && local !== digest) reasons.push(`${name} in the draft has sha256 ${digest}, the local file ${local}`);
   }
+  return { ok: reasons.length === 0, reasons };
+}
+
+// A tag must carry at most one release, and it is the checked draft: GitHub keeps a draft and a published release of
+// one tag_name apart (a draft is invisible to `gh release view <tag>`), so the push-triggered run of 3.2.1 published
+// its own release beside the local cut's draft, and `gh release edit <tag> --draft=false` then resolved the tag to
+// that other release. The cut refuses before it creates a draft, and after the publish it reads the tag back.
+export function publishedIsDraft(published, draft) {
+  const reasons = [];
+  if (!published) reasons.push('no release resolves the tag');
+  if (published?.draft !== false) reasons.push('the release that resolves the tag is not published');
+  if (published && draft && String(published.id) !== String(draft.id)) reasons.push(`the tag resolves to release ${published.id}, not the checked draft ${draft.id}`);
   return { ok: reasons.length === 0, reasons };
 }
 
@@ -964,15 +980,28 @@ export const COMMANDS = {
         for (const [tool, argv] of plan.commands) console.log(`  ${tool} ${argv.map((a) => /\s/.test(a) ? `'${a}'` : a).join(' ')}`);
         return;
       }
+      const sha256Of = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+      const releases = () => JSON.parse(execFileSync('gh', ghApiArgs('releases?per_page=100'), { encoding: 'utf8' }));
+      const taken = releases().find((release) => release.tag_name === plan.tag && release.draft === false);
+      if (taken) {
+        console.error(`\u2717 release ${plan.tag} cannot be cut: its tag already carries the published release ${taken.id} with ${String(taken.assets?.length ?? 0)} asset(s), and a published release of this repository takes no asset afterwards. The draft is not created.`);
+        process.exit(1);
+      }
       execFileSync('gh', ghRepoArgs(plan.commands[0][1]), { stdio: 'inherit' });
-      const draft = JSON.parse(execFileSync('gh', ghApiArgs('releases'), { encoding: 'utf8' }))
-        .find((release) => release.tag_name === plan.tag && release.draft === true);
-      const check = draftMatches(draft, plan.assets, (path) => createHash('sha256').update(readFileSync(path)).digest('hex'));
+      const draft = releases().find((release) => release.tag_name === plan.tag && release.draft === true);
+      const check = draftMatches(draft, plan.assets, sha256Of);
       if (!check.ok) {
         console.error(`\u2717 the draft ${plan.tag} does not hold the local assets: ${check.reasons.join('; ')}. The draft stays unpublished; delete it, fix the cause and cut again.`);
         process.exit(1);
       }
       execFileSync('gh', ghRepoArgs(plan.commands[2][1]), { stdio: 'inherit' });
+      const published = JSON.parse(execFileSync('gh', ghApiArgs(`releases/tags/${plan.tag}`), { encoding: 'utf8' }));
+      const own = publishedIsDraft(published, draft);
+      const held = draftMatches(published, plan.assets, sha256Of);
+      if (!own.ok || !held.ok) {
+        console.error(`\u2717 release ${plan.tag} was not cut by this draft: ${[...own.reasons, ...held.reasons].join('; ')}.`);
+        process.exit(1);
+      }
       console.log(`\u2713 cut ${plan.tag} with ${plan.assets.length} asset(s): the draft held every local asset, by name and sha256, before it was published.`);
     },
   },
@@ -1372,9 +1401,15 @@ const SELFTEST = [
     const same = draftMatches(draft, ['/share/attestation-1.2.0.json'], () => 'a'.repeat(64));
     const moved = draftMatches(draft, ['/share/attestation-1.2.0.json'], () => 'b'.repeat(64));
     const missing = draftMatches(draft, ['/share/attestation-1.2.0.json', '/x/reviewer-verdict-1.2.0.json'], () => null);
-    return ok.ok === true && ok.assets.length === 4 && ok.assets[3].endsWith('attestation-1.2.0.json')
+    const copied = cutPlan([...art, 'x/attestation-1.2.0.json'], { version: '1.2.0', attestation: '/home/op/lba-vm-share/attestation-1.2.0.json' });
+    const own = publishedIsDraft({ id: 7, draft: false }, { id: 7, draft: true });
+    const beside = publishedIsDraft({ id: 8, draft: false }, { id: 7, draft: true });
+    const unpublished = publishedIsDraft({ id: 7, draft: true }, { id: 7, draft: true });
+    return ok.ok === true && ok.assets.length === 4 && ok.assets[0].endsWith('attestation-1.2.0.json')
+      && copied.assets.length === 4 && copied.assets.filter((a) => a.endsWith('attestation-1.2.0.json')).length === 1
+      && own.ok === true && beside.ok === false && beside.reasons[0].includes('release 8') && unpublished.ok === false
       && create.includes('--draft') && create.includes('--verify-tag') && create.includes('--target')
-    && create[create.indexOf('--target') + 1] === 'main' && create.includes(ok.assets[3])
+    && create[create.indexOf('--target') + 1] === 'main' && create.includes(ok.assets[0])
       && ok.commands[2][1].join(' ') === 'release edit ext-v1.2.0 --draft=false'
       && none.ok === false && other.ok === false
       && same.ok === true && moved.ok === false && missing.ok === false;
