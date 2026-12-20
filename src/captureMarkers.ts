@@ -5,7 +5,7 @@
  * experiments/resource-usage-correlation), so its `imageGrab` { toleranceMs, nearestFrameIndex,
  * nearestCaptureEpochMs, deltaMs, admitted, imageRef } means exactly what a click's does.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -124,7 +124,21 @@ export function gpuCueMarkers(record: CaptureRecordLike, cues: readonly GpuCue[]
 export function writeCaptureRecord(capturePath: string, record: unknown): void {
   const staging = `${capturePath}.${process.pid}.tmp`;
   writeFileSync(staging, `${JSON.stringify(record, null, 2)}\n`);
-  renameSync(staging, capturePath);
+  // Windows refuses a replace for a moment while a scanner or another reader holds capture.json open; retry briefly,
+  // as every other atomic write of the extension does, so a marker write does not fail on a passing scan.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(staging, capturePath);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 40 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
+        rmSync(staging, { force: true });
+        throw error;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
 }
 
 /**
