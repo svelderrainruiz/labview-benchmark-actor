@@ -286,10 +286,11 @@ key material). Then:
 3. Cut the canonical immutable GitHub Release from the signed artifact: download the
    `ext-vsix-signed-X.Y.Z` build artifact, then
    `gh release create ext-vX.Y.Z <assets> --notes-file <changelog section> --target main`
-   (the operator approves every LBA deployment, this tag cut included; the agent cuts it only after his approval).
+   (a local model approves this tag cut, as the section "Approval of every deployment" below states).
 4. Dispatch the workflow again with
    `-f version=X.Y.Z -f publish_marketplace=true --ref ext-vX.Y.Z`. Its `publish` job waits for the
-   operator to approve the `marketplace` environment deployment (that approval is his alone; the agent never calls the
+   `marketplace` environment deployment to be approved (a protection rule of the operator's GitHub account; the approval
+   this runbook requires is the local model's, recorded as the section "Approval of every deployment" below states; the agent never calls the
    `pending_deployments` API), downloads the canonical release VSIX,
    requires its SHA-256 to equal the staged VSIX, then publishes it with `vsce publish --oidc`
    (Trusted Publishing; no stored PAT). A tag cut before Trusted Publishing still carries the PAT
@@ -323,6 +324,35 @@ key material). Then:
 | Composite receipt (committed) | `reviewer-workstation/composite-release-decision-receipt.json` |
 | Release agreement (committed) | `tools/release-governance/release-agreement.json` |
 | Marketplace publish credential | none stored: Trusted Publishing policy on the `svelderrainruiz` publisher for `extension-release.yml` + environment `marketplace` |
-| `ext-v*` tag push | the operator's approval (he approves every LBA deployment; the `marketplace` environment approval is his alone, and the agent never calls `pending_deployments`) |
+| `ext-v*` tag push | a local model's approval (it approves every LBA deployment, the tag cut included; the `marketplace` environment's protection rule is the operator's, and the agent never calls `pending_deployments`) |
 | Reviewer keys (Sandbox) | `%USERPROFILE%\lba-reviewer\secret\X.Y.Z\` (owner-only ACL; read-only map) |
 | Sandbox results | `D:\lba-release\X.Y.Z\results\` |
+
+## Approval of every deployment
+
+Decided by the operator on 20 December 2026: **a local model approves every LBA deployment, the tag cut included.**
+No person's approval is asked for or waited for at a gate of this runbook. The one exception is the protection
+rule of the `marketplace` environment, which is the operator's GitHub setting (the last bullet).
+
+- **A local model** is a model that runs on the operator's own machines (the laptop or the workstation, through the
+  local Ollama), never a hosted or a paid one. In the ecosystem it is the local judge of the ecosystem-ops repository,
+  which reviews a change from measured facts and prints one verdict line.
+- **What it approves:** the exact candidate, named by its commit and by the sha256 of its package, and the exact
+  destination. One approval covers one candidate and one destination; it is never carried over to another commit,
+  another package or another destination.
+- **When:** before the tag cut of step 7, before the GitHub release is published, before the Marketplace publication
+  of step 7, and before every install, the lab included.
+- **How it is recorded:** the verdict line, with the commit, the sha256 of the package and the destination it names,
+  is posted as a comment on the release pull request before the tag is cut. The notes of a release an agent cut say
+  that a local model approved the deployment, the agent signed, the local judge judged, and no person reviewed the
+  panels.
+- **What stops the release:** a verdict that is not an approval, a local model that cannot be reached, or a candidate
+  whose facts the model was not given. Nothing is cut, published or installed until the same candidate is approved
+  by a reachable local model.
+- **What enforces it:** this procedure, not the tools. Neither `extension-release.yml` nor `scripts/lba.mjs` reads
+  the verdict: the workflow has no input for it, and the driver's phases 12 (`cut-gh-release`) and 13
+  (`publish-backmerge`) keep their plan kind. The approval is recorded before those steps are run. An input that
+  refuses a dispatch without the verdict line is a follow-up, not part of this revision.
+- **What stays the operator's:** the `marketplace` environment of the repository is a protection rule of his GitHub
+  account. The approval this runbook names is the local model's, and no tool of this repository checks it (the bullet
+  above); whether that environment also keeps a required reviewer is his setting.

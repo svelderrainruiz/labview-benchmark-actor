@@ -32,6 +32,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   read from `filing.json` (see Fixed, #249), and an invalid one leaves the SBOM absent. The running LBA version and the pinned DRS version and package SHA-256 are added as
   components (subject 5).
 
+### Changed
+
+- The release runbook's approval of every deployment, the tag cut included, is given by a local model that runs on the operator's own machines (the operator's decision of 20 December 2026, recorded in ecosystem-ops). No person's approval is asked for at a gate of the release; the `marketplace` environment's protection rule stays the operator's setting. The workflow and the driver do not read the approval; the runbook records it before each step.
+
 ### Fixed
 
 - Machine SBOM reasons (#250, LBA-REQ-142): a plugins copy that is not an existing folder, has no
