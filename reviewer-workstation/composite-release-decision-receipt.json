@@ -6,9 +6,9 @@
   "capability": null,
   "candidate": {
     "component": "extension",
-    "version": "3.2.0",
-    "commit": "3714cdcb6830da8c75d269bdbb88a98e84e6dc88",
-    "vsixSha256": "4826a98523df23b3ffe5b0b8d1403ba8df15a4eb8e01dfa576d4a8d9b9eb04ad"
+    "version": "3.2.1",
+    "commit": "ade21afe9724e97817b9739bc04a9c3c0a8bf81f",
+    "vsixSha256": "09c3f90c51f44c4230a2cad5db4c71a3f7445bde5723b69125a7e1393a2888ba"
   },
   "staged": {
     "drive": "await-agent-reply",
@@ -16,20 +16,20 @@
     "matched": true,
     "candidate": {
       "component": "extension",
-      "version": "3.2.0",
-      "commit": "3714cdcb6830da8c75d269bdbb88a98e84e6dc88",
-      "vsixSha256": "4826a98523df23b3ffe5b0b8d1403ba8df15a4eb8e01dfa576d4a8d9b9eb04ad"
+      "version": "3.2.1",
+      "commit": "ade21afe9724e97817b9739bc04a9c3c0a8bf81f",
+      "vsixSha256": "09c3f90c51f44c4230a2cad5db4c71a3f7445bde5723b69125a7e1393a2888ba"
     },
     "frame": {
       "transport": "TCP",
       "remote": "127.0.0.1:49674",
-      "ts": "2026-12-20T09:15:59.348Z",
+      "ts": "2026-12-20T12:40:46.335Z",
       "senderId": "WIN",
       "seq": "2",
       "type": "DONE",
-      "task": "stage-3.2.0-3714cdc-json",
+      "task": "stage-3.2.1-ade21af-json",
       "ackOf": null,
-      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.2.0\",\"commit\":\"3714cdcb6830da8c75d269bdbb88a98e84e6dc88\",\"vsixSha256\":\"4826a98523df23b3ffe5b0b8d1403ba8df15a4eb8e01dfa576d4a8d9b9eb04ad\"}}"
+      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.2.1\",\"commit\":\"ade21afe9724e97817b9739bc04a9c3c0a8bf81f\",\"vsixSha256\":\"09c3f90c51f44c4230a2cad5db4c71a3f7445bde5723b69125a7e1393a2888ba\"}}"
     }
   },
   "machine": {
@@ -44,8 +44,8 @@
       "crossPlane": true,
       "consensusVerdict": "pass",
       "consensus": {
-        "version": "3.2.0",
-        "sourceCommit": "3714cdcb6830da8c75d269bdbb88a98e84e6dc88",
+        "version": "3.2.1",
+        "sourceCommit": "ade21afe9724e97817b9739bc04a9c3c0a8bf81f",
         "verdict": "pass",
         "seriesHash": "7ad1c75d08244013d339c3f256fd14220a2df7cea56d5be5b38af2d82d68efaa",
         "pngSha256": null,
@@ -64,16 +64,16 @@
       {
         "schema": "labview-benchmark-actor/acg-human-signoff-v1",
         "subject": {
-          "verdictDigest": "a144fa2e176d0be3cd206c6aca15d48dafe16489ff53a9dec51fda6ebf9a584f",
+          "verdictDigest": "72535fc1ca17ee112595d2d9e17c21769c1d6048df5315fbafa81f0b30acc9af",
           "consensusVerdict": "pass"
         },
         "reviewer": "reviewer@vi-tech.nl",
         "decision": "approve",
         "station": "WINDOWS_VM",
         "algorithm": "ed25519",
-        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAQ/DiCmvrnWgDj7i4e2LR9P/fxZBArMhJR4PqfP9KzxI=\n-----END PUBLIC KEY-----\n",
-        "signedAt": "2026-12-20T09:19:43.174Z",
-        "signature": "Y0iw+w5ikPhKJIQBf4tN3KVt1/abbUKjOJhB/5ocCT/ke704CEszlFAm7XV4lqvqTj/KCsIH0Nk8+dYEiu4LBw=="
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAWkqs6qKApHyuQALBO1Dgrt9H4x9pTq0Pi06YDziV3VE=\n-----END PUBLIC KEY-----\n",
+        "signedAt": "2026-12-20T12:44:42.094Z",
+        "signature": "1+UFVQh0oniyO/MJ4f66boDVO1SrBLivfepPxB66Fa1gYntWIYqwqlEb1SqzB8rry0M6AgbWb6nxpUB7xqrGBA=="
       }
     ]
   },
@@ -82,53 +82,53 @@
       "schema": "labview-benchmark-actor/reviewer-verdict@1",
       "target": {
         "component": "extension",
-        "version": "3.2.0",
-        "commit": "3714cdcb6830da8c75d269bdbb88a98e84e6dc88",
-        "vsixSha256": "4826a98523df23b3ffe5b0b8d1403ba8df15a4eb8e01dfa576d4a8d9b9eb04ad"
+        "version": "3.2.1",
+        "commit": "ade21afe9724e97817b9739bc04a9c3c0a8bf81f",
+        "vsixSha256": "09c3f90c51f44c4230a2cad5db4c71a3f7445bde5723b69125a7e1393a2888ba"
       },
       "verdict": "pass",
       "reviewer": "reviewer@vi-tech.nl",
       "station": "WINDOWS_VM",
-      "notes": "Release 3.2.0 at 3714cdc: the ecosystem UI page resource (LBA-REQ-143); corroborated on linux and windows planes (run 50605687718, attestation d742fb0f). | route: ui (windows-sandbox sign-release.ps1)",
+      "notes": "route: ui (windows-sandbox sign-release.ps1)",
       "evidence": [
         {
           "kind": "cross-plane-run",
-          "ref": "50605687718"
+          "ref": "50625662955"
         },
         {
           "kind": "attestation-sha256",
-          "ref": "d742fb0f05ea617d97e6cdcf70e6cc8d1ae043c19130deb6d4cbbbb0047b867d"
+          "ref": "4606830e2336b98d9c7af4d4e114ceff69ab6eca7b298fb146564b7d0a52c16b"
         },
         {
           "kind": "windows-stage",
-          "ref": "stage-3.2.0-3714cdc-json"
+          "ref": "stage-3.2.1-ade21af-json"
         },
         {
           "kind": "reviewer-infrastructure-receipt-sha256",
           "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
         }
       ],
-      "renderedAt": "2026-12-20T09:19:18.362Z"
+      "renderedAt": "2026-12-20T12:44:16.436Z"
     },
     "signOff": {
       "schema": "labview-benchmark-actor/acg-human-signoff-v1",
       "subject": {
-        "verdictDigest": "eadb1091a30861cd91085125c8cdeb89f91f4618d48d5b792835a60a5f8f596f",
+        "verdictDigest": "ececc342f179203e79923047c1479c487a6b0f4e6d70188e788c00da66ab13d1",
         "consensusVerdict": "pass",
         "target": {
           "component": "extension",
-          "version": "3.2.0",
-          "commit": "3714cdcb6830da8c75d269bdbb88a98e84e6dc88",
-          "vsixSha256": "4826a98523df23b3ffe5b0b8d1403ba8df15a4eb8e01dfa576d4a8d9b9eb04ad"
+          "version": "3.2.1",
+          "commit": "ade21afe9724e97817b9739bc04a9c3c0a8bf81f",
+          "vsixSha256": "09c3f90c51f44c4230a2cad5db4c71a3f7445bde5723b69125a7e1393a2888ba"
         }
       },
       "reviewer": "reviewer@vi-tech.nl",
       "decision": "approve",
       "station": "WINDOWS_VM",
       "algorithm": "ed25519",
-      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA+FySfS9qITsB1+tzGim3GvMLNgz0u/yaYi5+EizVLXU=\n-----END PUBLIC KEY-----\n",
-      "signedAt": "2026-12-20T09:19:18.364Z",
-      "signature": "liTZf7d1RPw8+wbF4gShRHN8S0rzqM7fTT7TOTTjd5v4glCOPCZ3cSDxNT7+bcgJwRSUnMSvXtTonktjtu1kAw=="
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAy6jWRFubM8oOsMgAPw9JnTFwDf40UnPQaPzZmk8i06A=\n-----END PUBLIC KEY-----\n",
+      "signedAt": "2026-12-20T12:44:16.438Z",
+      "signature": "KcPYsGMQc9y2wce5ZLE5wxGbx2acpbx/RxZrVU3Lm4X1a4Ozhg2niFNGzbAs1pmiC7qEvIHIad7ArGGisIRQBg=="
     }
   },
   "reviewerAllowlist": {
@@ -478,6 +478,22 @@
         "purposes": [
           "quorum"
         ]
+      },
+      {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAy6jWRFubM8oOsMgAPw9JnTFwDf40UnPQaPzZmk8i06A=\n-----END PUBLIC KEY-----\n",
+        "validFrom": "3.2.1",
+        "validThrough": "3.2.1",
+        "purposes": [
+          "visual"
+        ]
+      },
+      {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAWkqs6qKApHyuQALBO1Dgrt9H4x9pTq0Pi06YDziV3VE=\n-----END PUBLIC KEY-----\n",
+        "validFrom": "3.2.1",
+        "validThrough": "3.2.1",
+        "purposes": [
+          "quorum"
+        ]
       }
     ]
   },
@@ -502,7 +518,7 @@
   },
   "verdict": {
     "compositeReleaseProven": true,
-    "reason": "both gates publish for extension 3.2.0: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
+    "reason": "both gates publish for extension 3.2.1: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
   },
-  "digest": "f7964c9f74086cc145675e04402ef0d353ccd84f1cb286be27554e7415c7a23e"
+  "digest": "e29671bb4ad02511ff6674a0a600909474e27593ed8e32f8ac58cd0c66956aaa"
 }

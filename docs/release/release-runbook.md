@@ -283,10 +283,15 @@ key material). Then:
    candidate. This first dispatch stages signed assets and does not publish to Marketplace.
 2. Confirm reviewed == shipped: `scripts/verify-published-vsix.mjs` asserts the CI-built
    `.vsix` sha256 equals the reviewed `vsixSha256`.
-3. Cut the canonical immutable GitHub Release from the signed artifact: download the
-   `ext-vsix-signed-X.Y.Z` build artifact, then
-   `gh release create ext-vX.Y.Z <assets> --notes-file <changelog section> --target main`
-   (a local model approves this tag cut, as the section "Approval of every deployment" below states).
+3. Cut the canonical immutable GitHub Release from the signed artifact: push the SSH-signed tag
+   `ext-vX.Y.Z`, download the `ext-vsix-signed-X.Y.Z` build artifact, then
+   `npm run lba -- release-cut-github X.Y.Z --dir <artifact dir> --create`. The cut creates the release as a
+   **draft** with every asset, the attestation (`~/lba-vm-share/attestation-X.Y.Z.json`, or `--attestation <path>`)
+   among them, checks the draft's assets against the local files and publishes the draft last: a published release
+   of this repository is immutable on GitHub, so no asset can be added afterwards, and the tag of a deleted
+   immutable release never carries a release again (a version whose tag name is lost is released as the next patch
+   version; 3.2.0 was so replaced by 3.2.1). A local model approves this tag cut, as the section
+   "Approval of every deployment" below states.
 4. Dispatch the workflow again with
    `-f version=X.Y.Z -f publish_marketplace=true --ref ext-vX.Y.Z`. Its `publish` job waits for the
    `marketplace` environment deployment to be approved (a protection rule of the operator's GitHub account; the approval

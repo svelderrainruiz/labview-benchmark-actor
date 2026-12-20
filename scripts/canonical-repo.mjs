@@ -20,3 +20,10 @@ export function canonicalRepo(pkg = JSON.parse(readFileSync(join(repoRoot, 'pack
 export function ghRepoArgs(args, repo = canonicalRepo()) {
   return [...args, '--repo', repo];
 }
+
+// The gh api argument vector with the canonical repository named in the path: `gh api` takes no --repo flag, so
+// a REST call names the repository as repos/<owner>/<repo>/<path> and never through {owner}/{repo} placeholders,
+// which gh fills from the git remotes.
+export function ghApiArgs(path, repo = canonicalRepo()) {
+  return ['api', `repos/${repo}/${path}`];
+}
