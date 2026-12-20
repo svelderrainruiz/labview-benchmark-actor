@@ -230,15 +230,8 @@ jobs:
         # <tag>`, so a fallback create raced the local cut of 3.2.1, published a release without its attestation
         # (an immutable release takes no asset afterwards) and left the draft beside it.
         if: ${{ github.event_name == 'push' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "Release ${GITHUB_REF_NAME} exists (cut locally from the signed artifact) -- this push-triggered run re-validated build + agreement + agent-last-gate at the tag; nothing to create."
-            exit 0
-          fi
-          echo "Release ${GITHUB_REF_NAME} is not published yet -- this push-triggered run re-validated build + agreement + agent-last-gate at the tag and creates nothing: the release is cut locally from the approved signed artifact (docs/release/release-runbook.md, step 3 of the release cut) as a draft that is published last."
+          echo "Push-triggered run at ${GITHUB_REF_NAME}: build + agreement + agent-last-gate re-validated at the tag. This run creates no release and calls no release API: the release is cut locally from the approved signed artifact (docs/release/release-runbook.md, step 3 of the release cut) as a draft that is published last."
 
 
   publish:
