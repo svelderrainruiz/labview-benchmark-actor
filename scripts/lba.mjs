@@ -208,7 +208,9 @@ export function releasePreflightStatic({ version, nodeVersion, pkgVersion, chang
 // A governed extension release is ~13 phases with an easy-to-miss ordering; missing/mis-ordering any one fails a
 // downstream gate (often only at publish). `releasePlan` is the PURE, deterministic phase graph: each phase names
 // its kind (auto = agent-runnable deterministically; operator = needs the enrolled reviewer / WIN station / the
-// operator's approval, which every LBA deployment needs) and the earlier phases it dependsOn. The composite-assembly phase (#410) depends on ALL FIVE of
+// operator's standing at an irreversible step. The approval of every deployment is a local model's, as
+// docs/release/release-runbook.md states; no plan kind changes for it, and this driver does not read that approval)
+// and the earlier phases it dependsOn. The composite-assembly phase (#410) depends on ALL FIVE of
 // its bound inputs (candidate build, machine attestation, quorum sign-off, WIN stage, visual verdict) -- encoding
 // the cross-gate binding the composite receipt enforces. `--dry-run` renders this plan + the current static
 // preflight so the operator sees the whole sequence and the two irreducible Ed25519 signings up front.
@@ -515,7 +517,8 @@ export async function queryMarketplaceExtension({ publisher, name, fetchImpl = g
 
 // ---- release-cut-github (#412): turn a green extension-release.yml run artifact into the immutable GH release ----
 // The publish workflow uploads the signed .vsix + its sigstore bundle (+ the reviewer verdict) as a run ARTIFACT --
-// it does not push the ext-v* tag; after the operator approves the release (he approves every LBA deployment) a
+// it does not push the ext-v* tag; after a local model approves the release (every LBA deployment needs it, as
+// docs/release/release-runbook.md states; this driver does not check it) a
 // maintainer cuts the immutable release locally. verifyReleaseAssets is a PURE fail-closed check that the downloaded artifact set is
 // COMPLETE before cutting; the gh download + gh release create are the command's live/operator legs.
 export function verifyReleaseAssets(fileNames, { version } = {}) {
@@ -915,7 +918,7 @@ export const COMMANDS = {
       const assets = files.filter((f) => /\.(vsix|sigstore|sigstore\.json|json|pem|sig)$/i.test(f));
       const quoted = assets.map((a) => `'${a}'`).join(' ');
       if (!args.includes('--create')) {
-        console.log(`\u2713 artifact verified for ${r.tag} (vsix ${String(r.vsix)}). DRY-RUN -- re-run with --create (only after the operator approves this deployment) to cut it:`);
+        console.log(`\u2713 artifact verified for ${r.tag} (vsix ${String(r.vsix)}). DRY-RUN -- re-run with --create (only after a local model approved this deployment, as docs/release/release-runbook.md records; this command does not check it) to cut it:`);
         console.log(`  gh release create ${r.tag} ${quoted} --target main --title '${r.tag}' --notes 'Immutable release ${version}.' --repo ${canonicalRepo()}`);
         return;
       }
