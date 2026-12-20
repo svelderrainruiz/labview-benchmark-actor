@@ -304,9 +304,11 @@ key material). Then:
    the release that resolves the tag must be the checked draft, with every local asset.
 4. Dispatch the workflow again with
    `-f version=X.Y.Z -f publish_marketplace=true --ref ext-vX.Y.Z`. Its `publish` job waits for the
-   `marketplace` environment deployment to be approved (a protection rule of the operator's GitHub account; the approval
-   this runbook requires is the local model's, recorded as the section "Approval of every deployment" below states; the agent never calls the
-   `pending_deployments` API), downloads the canonical release VSIX,
+   `marketplace` environment deployment to be approved (a protection rule of the operator's GitHub account that
+   keeps its required reviewer; the approval is given, in his name and without his hand, by
+   `tools/lba_marketplace_approve.py` of ecosystem-ops with the local model's verdict line for that candidate and
+   the Marketplace destination, as the section "Approval of every deployment" below states), downloads the
+   canonical release VSIX,
    requires its SHA-256 to equal the staged VSIX, then publishes it with `vsce publish --oidc`
    (Trusted Publishing; no stored PAT). A tag cut before Trusted Publishing still carries the PAT
    workflow, so publish such a release with `--ref main`; the SHA-256 check still binds the upload to
@@ -339,15 +341,15 @@ key material). Then:
 | Composite receipt (committed) | `reviewer-workstation/composite-release-decision-receipt.json` |
 | Release agreement (committed) | `tools/release-governance/release-agreement.json` |
 | Marketplace publish credential | none stored: Trusted Publishing policy on the `svelderrainruiz` publisher for `extension-release.yml` + environment `marketplace` |
-| `ext-v*` tag push | a local model's approval (it approves every LBA deployment, the tag cut included; the `marketplace` environment's protection rule is the operator's, and the agent never calls `pending_deployments`) |
+| `ext-v*` tag push | a local model's approval (it approves every LBA deployment, the tag cut included; the `marketplace` environment's protection rule is the operator's, and its pending deployment is approved by `tools/lba_marketplace_approve.py` of ecosystem-ops with that approval's verdict line) |
 | Reviewer keys (Sandbox) | `%USERPROFILE%\lba-reviewer\secret\X.Y.Z\` (owner-only ACL; read-only map) |
 | Sandbox results | `D:\lba-release\X.Y.Z\results\` |
 
 ## Approval of every deployment
 
 Decided by the operator on 20 December 2026: **a local model approves every LBA deployment, the tag cut included.**
-No person's approval is asked for or waited for at a gate of this runbook. The one exception is the protection
-rule of the `marketplace` environment, which is the operator's GitHub setting (the last bullet).
+No person's approval is asked for or waited for at a gate of this runbook, the Marketplace publication included
+(the operator's word of the same day: the Marketplace approval is fully autonomous).
 
 - **A local model** is a model that runs on the operator's own machines (the laptop or the workstation, through the
   local Ollama), never a hosted or a paid one. In the ecosystem it is the local judge of the ecosystem-ops repository,
@@ -371,5 +373,11 @@ rule of the `marketplace` environment, which is the operator's GitHub setting (t
   has no input for it, and the driver's phases 12 (`cut-gh-release`) and 13 (`publish-backmerge`) keep their plan
   kind. An input that refuses a dispatch without the verdict line is a follow-up, not part of this revision.
 - **What stays the operator's:** the `marketplace` environment of the repository is a protection rule of his GitHub
-  account. The approval this runbook names is the local model's, and no tool of this repository checks it (the bullet
-  above); whether that environment also keeps a required reviewer is his setting.
+  account, and it keeps its required reviewer as the enforcement point of the Marketplace publication. Its
+  pending deployment is approved or rejected, in his name and without his hand, by
+  `tools/lba_marketplace_approve.py` of ecosystem-ops (grant G44 of that repository): the tool measures nine
+  checks of the run, the tag, the pending deployment, the release, the package digest, the reviewer verdict,
+  the commit rule, the attestation and the local model's verdict line for that candidate and the Marketplace
+  destination, and applies that line as the first line of the approval's comment; a failed check, or a
+  report without a line, sends nothing. No person reviews it. The lead records each decision in the handoff
+  of ecosystem-ops and informs the operator over ntfy; he may revert.
