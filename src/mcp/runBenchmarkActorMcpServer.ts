@@ -94,10 +94,12 @@ export const MAX_LISTED_CAPTURES = 200;
 export const CAPTURE_ROOT_REMEDY =
   ' To read captures, start the server with --capture-root <directory> (or set LBA_CAPTURE_ROOT) pointing at an existing directory of assembled captures.';
 
-/** `Tool error: …`, plus the remedy when the capture root is what is missing. */
+/** `Tool error: <text>.`: the error text is one sentence that ends with a period (the thrown messages carry none), then
+ *  the remedy when the capture root is what is missing, so that the remedy never runs on into the error's own words. */
 export function captureToolError(error: unknown, captureRoot: string): McpToolResult {
   const remedy = String(captureRoot ?? '').trim() && existsSync(captureRoot) ? '' : CAPTURE_ROOT_REMEDY;
-  return { content: [{ type: 'text', text: `Tool error: ${errorText(error)}${remedy}` }], isError: true };
+  const text = errorText(error).trimEnd();
+  return { content: [{ type: 'text', text: `Tool error: ${text}${/[.!?]$/.test(text) ? '' : '.'}${remedy}` }], isError: true };
 }
 
 /** The assembled captures of the capture root, latest first (the order every "latest" answer uses). */
