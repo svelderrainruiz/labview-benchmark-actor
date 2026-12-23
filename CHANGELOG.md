@@ -18,6 +18,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   a resource that cannot be read. A coordination CLI call that fails without output is named by its exit status
   or by the signal that stopped it, no longer by the command line that Node repeats in the message of the spawn
   (it can hold the path of the net log). Any other error is still named by its message.
+- 3.5.0 was published as a GitHub release only: its Marketplace publication was not approved while this defect
+  was open.
 
 ## [3.5.0] - 2026-12-24
 
