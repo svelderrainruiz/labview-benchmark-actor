@@ -65,12 +65,24 @@ assert(help.ok && help.help === true && Object.keys(help.settings).length === 0,
 assert(launch.parseMcpLaunchArgs(['-h']).help === true, '-h is the short form of --help');
 const none = launch.parseMcpLaunchArgs([]);
 assert(none.ok && none.help === false && Object.keys(none.settings).length === 0, 'no argument is no setting: the environment is read as before');
+// --verbose takes no value (found through Nigel, 3.4.0: a client folds stderr into its error text).
+const verbose = launch.parseMcpLaunchArgs(['--verbose', '--capture-root', 'C:\\captures']);
+assert(verbose.ok && verbose.settings.verbose === true && verbose.settings.captureRoot === 'C:\\captures', '--verbose is a flag beside the switches with a value');
+assert(launch.parseMcpLaunchArgs(['--verbose', '--verbose']).error === '--verbose is given more than once', '--verbose is accepted once');
+assert(
+  launch.MCP_LAUNCH_USAGE.includes('--verbose') && launch.MCP_LAUNCH_USAGE.includes(launch.MCP_VERBOSE_ENV),
+  'the usage lists --verbose with its environment variable'
+);
 
 // ---- 2. APPLY: a switch sets the variable the server reads, and nothing else ----
 const env = { LBA_CAPTURE_ROOT: 'from-environment', PATH: 'keep' };
 launch.applyMcpLaunchSettings({ captureRoot: 'from-switch', netHosts: '10.0.0.2:7420' }, env);
 assert(env.LBA_CAPTURE_ROOT === 'from-switch', 'a switch replaces a variable that is already set');
 assert(env.COLLAB_NET_HOSTS === '10.0.0.2:7420' && env.LBA_LBABUS_PATH === undefined && env.PATH === 'keep', 'a switch sets only its own variable');
+const verboseEnv = {};
+launch.applyMcpLaunchSettings({ verbose: true }, verboseEnv);
+assert(verboseEnv[launch.MCP_VERBOSE_ENV] === '1', '--verbose sets its environment variable');
+assert(launch.applyMcpLaunchSettings({}, {}) === undefined && Object.keys({}).length === 0, 'without --verbose nothing is set for it');
 for (const spec of launch.MCP_LAUNCH_SWITCHES) {
   assert(launch.MCP_LAUNCH_USAGE.includes(spec.switch) && launch.MCP_LAUNCH_USAGE.includes(spec.env), `the usage lists ${spec.switch} with ${spec.env}`);
 }
@@ -109,6 +121,23 @@ try {
     plain[1].result.isError === true && /no capture root is configured or it does not exist/.test(plain[1].result.content[0].text),
     'without a capture root the capture tool answers the missing-root error'
   );
+  assert(/--capture-root <directory>/.test(plain[1].result.content[0].text), 'the missing-root error names the switch that fixes it (the model has no other instruction to quote)');
+  const quietRun = run([], [initialize]);
+  assert(!/MCP server ready/.test(quietRun.stderr), 'by default the ready line is not printed on stderr (a client folds stderr into its error text)');
+  const listMsg = { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list_captures', arguments: {} } };
+  const infoMsg = { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'get_server_info', arguments: {} } };
+  const plainMore = responses(run([], [listMsg, infoMsg]).stdout);
+  assert(
+    plainMore[0].result.isError === true && /no capture root is configured or it does not exist/.test(plainMore[0].result.content[0].text),
+    'without a capture root list_captures answers the missing-root error'
+  );
+  const plainInfo = JSON.parse(plainMore[1].result.content[0].text);
+  assert(
+    plainInfo.version === require(join(root, 'package.json')).version && plainInfo.launch.captureRoot === 'missing' && !/[A-Za-z]:[\\/]/.test(plainMore[1].result.content[0].text),
+    'get_server_info reports the package version and the settings as states, without a path'
+  );
+  const verboseRun = run(['--verbose'], [initialize]);
+  assert(/labview-benchmark-actor MCP server ready/.test(verboseRun.stderr) && verboseRun.status === 0, 'with --verbose the ready line is printed on stderr');
   const switched = responses(run(['--capture-root', captureRoot, '--net-hosts', '10.0.0.2:7420'], [initialize, latestClip]).stdout);
   assert(
     !/No capture root was given at launch/.test(switched[0].result.instructions) &&
@@ -119,17 +148,37 @@ try {
     switched[1].result.isError === true && /no assembled capture \(capture\.json\) under the capture root/.test(switched[1].result.content[0].text),
     'with the switch the capture tool reads that root (an empty root is a different answer than a missing one)'
   );
+  const switchedMore = responses(run(['--capture-root', captureRoot], [listMsg, infoMsg]).stdout);
+  const switchedList = JSON.parse(switchedMore[0].result.content[0].text);
+  assert(
+    !switchedMore[0].result.isError && switchedList.count === 0 && switchedList.latest === null && switchedList.captures.length === 0,
+    'with the switch list_captures reads that root (an empty root lists no capture)'
+  );
+  assert(JSON.parse(switchedMore[1].result.content[0].text).launch.captureRoot === 'present', 'get_server_info reports the capture root as present when the switch gave it');
   const overridden = responses(run(['--capture-root', captureRoot], [initialize], { LBA_CAPTURE_ROOT: join(captureRoot, 'not-the-root') }).stdout);
   assert(!/No capture root was given at launch/.test(overridden[0].result.instructions), 'a switch is applied whatever the environment already holds');
-  const givenCli = responses(
-    run(['--lbabus', join(captureRoot, 'absent-lbabus.exe')], [{ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_host_capabilities' } }]).stdout
-  );
+  const absentRoot = responses(run(['--capture-root', join(captureRoot, 'absent-root')], [listMsg]).stdout);
   assert(
-    givenCli[0].result.isError === true &&
-      /not found at the path given for lbabus/.test(givenCli[0].result.content[0].text) &&
-      !givenCli[0].result.content[0].text.includes('absent-lbabus.exe'),
+    absentRoot[0].result.isError === true &&
+      /no capture root is configured or it does not exist/.test(absentRoot[0].result.content[0].text) &&
+      /--capture-root <directory>/.test(absentRoot[0].result.content[0].text),
+    'a capture root that is a path which does not exist answers the missing-root error with its remedy'
+  );
+  const givenCli = responses(
+    run(['--lbabus', join(captureRoot, 'absent-lbabus.exe')], [
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_host_capabilities' } },
+      infoMsg
+    ]).stdout
+  );
+  const givenHosts = givenCli.find((message) => message.id === 3);
+  assert(
+    givenHosts.result.isError === true &&
+      /not found at the path given for lbabus/.test(givenHosts.result.content[0].text) &&
+      !givenHosts.result.content[0].text.includes('absent-lbabus.exe'),
     'an lbabus path given as a switch is the command the tools run, and a missing one is named without its path'
   );
+  const givenInfo = givenCli.find((message) => message.id === 6);
+  assert(JSON.parse(givenInfo.result.content[0].text).launch.lbabus === 'path given', 'get_server_info reports an lbabus path given as a switch as a state, not the path');
 } finally {
   rmSync(captureRoot, { recursive: true, force: true });
 }

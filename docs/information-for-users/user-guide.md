@@ -195,6 +195,8 @@ state through structured tools instead of the UI:
 - **poll_coordination_bus** — read recent inter-actor coordination messages
   (claims, handoffs, acks, dones) — **coordination only, no run data**.
 - **post_coordination_note** — post a coordination note onto the bus.
+- **list_captures** — list the assembled captures of the capture root, latest first.
+- **get_server_info** — report the server version and which launch settings are present.
 
 The server runs **locally over stdio** and starts on demand; nothing is sent to
 the internet. For the full tool contract (inputs, outputs, examples) see

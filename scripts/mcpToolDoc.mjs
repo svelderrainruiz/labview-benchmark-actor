@@ -118,8 +118,11 @@ function render() {
   lines.push('');
   lines.push(
     'Without a capture root the capture tools and the `lba-capture` resources answer `Tool error: no capture root ' +
-      'is configured`. An unknown switch, a switch without a value or a repeated switch ends the server before ' +
-      'anything is read (the usage is printed on stderr, exit code 2); `--help` prints the usage.'
+      'is configured`; the error names the switch that fixes it (`--capture-root <directory>`), because a client\'s ' +
+      'model answers from the tool result alone. An unknown switch, a switch without a value or a repeated switch ' +
+      'ends the server before anything is read (the usage is printed on stderr, exit code 2); `--help` prints the ' +
+      'usage. `--verbose` (no value) prints the ready line on stderr; by default the server writes nothing there, ' +
+      'since a client that loses the server process folds its stderr into the error text it shows.'
   );
   lines.push('');
   lines.push(
@@ -128,6 +131,26 @@ function render() {
   );
   lines.push('');
   lines.push(`> ${BENCHMARK_ACTOR_MCP_INSTRUCTIONS}`);
+  lines.push('');
+  lines.push('### A client that reads its server list once at start (Nigel)');
+  lines.push('');
+  lines.push(
+    'NI Nigel (NI.NigelLocalService 9.21, the LabVIEW 2026 Q3 AI chat) keeps its list of MCP servers in ' +
+      '`mcp.json` under `%LOCALAPPDATA%\\National Instruments\\NigelLocalService\\` and reads it when its service ' +
+      'starts. Measured on 23 December 2026 with this server:'
+  );
+  lines.push('');
+  lines.push('- After the entry of this server changes (a new version\'s command), stop the service process ' +
+    '`NI.NigelLocalService.exe` and start it again from its folder; NI Discovery did not restart a stopped ' +
+    'service within 40 seconds, and the service does not restart a server process that has ended.');
+  lines.push('- The chat window then shows "Nigel chatbot error. Please restart the application.": close it and start ' +
+    '`LVNigelChat.exe` again with its LabVIEW arguments (`--lv-version="26.3" --lv-bitness="x64"`).');
+  lines.push('- At the service start the chat agent and the connection to this server are built in parallel; when ' +
+    'the agent is built first the model has none of this server\'s tools and answers so ("I do not have access ' +
+    'to a labview-benchmark-actor server"). The service log ' +
+      '(`%ProgramData%\\National Instruments\\AIAssistants\\Logs\\AIAssistant.txt`) then shows the order; a second ' +
+    'service start built them in the order that gives the tools. Ask `get_server_info` to confirm that the model ' +
+    'reaches this server.');
   lines.push('');
   lines.push('## Active capture resources');
   lines.push('');
