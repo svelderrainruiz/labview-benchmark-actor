@@ -151,6 +151,15 @@ function render() {
       '(`%ProgramData%\\National Instruments\\AIAssistants\\Logs\\AIAssistant.txt`) then shows the order; a second ' +
     'service start built them in the order that gives the tools. Ask `get_server_info` to confirm that the model ' +
     'reaches this server.');
+  lines.push('- Every call shows an approval card with the tool\'s name and description, and the model answers from ' +
+    'that description as well: a description therefore says what an error means and that its text is to be quoted ' +
+    'verbatim, because the text carries the remedy.');
+  lines.push('- When an answer says "restart the MCP server", that means here: edit the entry of this server in ' +
+    '`mcp.json` (for example add `--capture-root <directory>` to its arguments) and stop and start the service ' +
+    'again. A variable set with `setx` reaches the server only when the service is started again from a process ' +
+    'that has it.');
+  lines.push('- Nigel counts every approved call against a weekly budget and shows the remainder as "MCP Call Limit" ' +
+    'after a call; no tool of this server needs a second call for the same answer.');
   lines.push('');
   lines.push('## Active capture resources');
   lines.push('');
