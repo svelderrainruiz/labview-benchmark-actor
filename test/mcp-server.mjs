@@ -66,8 +66,16 @@ assert(
   !/[A-Za-z]:[\\/]|\/home\/|\/Users\//.test(core.BENCHMARK_ACTOR_MCP_INSTRUCTIONS) && /get_host_capabilities/.test(core.BENCHMARK_ACTOR_MCP_INSTRUCTIONS),
   'the instructions name the first tool to call and carry no local path'
 );
+// Found through Nigel (3.4.0): the client shows a tool's description on its approval card and the model answers
+// from it; asked for the captures it dropped the remedy that the error text carries. The instructions and the
+// description of the capture listing therefore tell the model to quote an error verbatim.
+assert(/quote such a text verbatim/.test(core.BENCHMARK_ACTOR_MCP_INSTRUCTIONS), 'the instructions tell the model to quote a tool error verbatim');
 
 const listed = await core.handleBenchmarkActorMcpMessage({ id: 2, method: 'tools/list' }, deps);
+assert(
+  /quote it verbatim/.test(listed.result.tools.find((t) => t.name === 'list_captures').description),
+  'the list_captures description tells the model to quote an error verbatim'
+);
 const names = listed.result.tools.map((t) => t.name);
 assert(names.length === 9, 'tools/list publishes 9 tools');
 for (const n of ['get_host_capabilities', 'get_server_info', 'list_captures', 'get_benchmark_series', 'poll_coordination_bus', 'post_coordination_note', 'export_capture_clip', 'add_capture_marker', 'remove_capture_marker']) {

@@ -58,7 +58,7 @@ Without a capture root the capture tools and the `lba-capture` resources answer 
 
 The `initialize` answer carries `instructions` for the client's model. They end with one sentence per setting this launch lacks (a missing capture root, missing bus hosts). Without a limit the text is:
 
-> This server exposes the tools of the labview-benchmark-actor extension on this host. Call get_host_capabilities first: it reports what the host, its LabVIEW and its lbabus coordination CLI can do, and its error result means the CLI is not installed here or not on PATH. get_benchmark_series returns the deterministic reference series. list_captures lists the assembled captures of this host's capture root (latest first) and get_server_info reports the server version and which launch settings are present. A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused. Results carry metadata and hashes only, never screen pixels.
+> This server exposes the tools of the labview-benchmark-actor extension on this host. Call get_host_capabilities first: it reports what the host, its LabVIEW and its lbabus coordination CLI can do, and its error result means the CLI is not installed here or not on PATH. get_benchmark_series returns the deterministic reference series. list_captures lists the assembled captures of this host's capture root (latest first) and get_server_info reports the server version and which launch settings are present. A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused and, when a launch setting is missing, the remedy; quote such a text verbatim in your answer. Results carry metadata and hashes only, never screen pixels.
 
 ### A client that reads its server list once at start (Nigel)
 
@@ -67,6 +67,9 @@ NI Nigel (NI.NigelLocalService 9.21, the LabVIEW 2026 Q3 AI chat) keeps its list
 - After the entry of this server changes (a new version's command), stop the service process `NI.NigelLocalService.exe` and start it again from its folder; NI Discovery did not restart a stopped service within 40 seconds, and the service does not restart a server process that has ended.
 - The chat window then shows "Nigel chatbot error. Please restart the application.": close it and start `LVNigelChat.exe` again with its LabVIEW arguments (`--lv-version="26.3" --lv-bitness="x64"`).
 - At the service start the chat agent and the connection to this server are built in parallel; when the agent is built first the model has none of this server's tools and answers so ("I do not have access to a labview-benchmark-actor server"). The service log (`%ProgramData%\National Instruments\AIAssistants\Logs\AIAssistant.txt`) then shows the order; a second service start built them in the order that gives the tools. Ask `get_server_info` to confirm that the model reaches this server.
+- Every call shows an approval card with the tool's name and description, and the model answers from that description as well: a description therefore says what an error means and that its text is to be quoted verbatim, because the text carries the remedy.
+- When an answer says "restart the MCP server", that means here: edit the entry of this server in `mcp.json` (for example add `--capture-root <directory>` to its arguments) and stop and start the service again. A variable set with `setx` reaches the server only when the service is started again from a process that has it.
+- Nigel counts every approved call against a weekly budget and shows the remainder as "MCP Call Limit" after a call; no tool of this server needs a second call for the same answer.
 
 ## Active capture resources
 
@@ -93,7 +96,7 @@ _(no arguments)_
 
 ## `list_captures`
 
-List the assembled captures under this host's capture root, latest first (the capture that runId "latest" resolves to is marked). Metadata only: run ids, no pixels. An error result means no capture root is configured.
+List the assembled captures under this host's capture root, latest first (the capture that runId "latest" resolves to is marked). Metadata only: run ids, no pixels. An error names the missing or absent capture root and its remedy: quote it verbatim.
 
 **Arguments:**
 

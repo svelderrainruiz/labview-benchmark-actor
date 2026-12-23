@@ -4,6 +4,22 @@ All notable changes to the **LabVIEW Benchmark Actor** extension are documented 
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [3.5.0] - 2026-12-24
+
+### Changed
+
+- Using the 3.4.0 server from the Nigel AI chat client (23 December 2026) showed what a tool's description is
+  to that client: it is the text of the approval card of every call, and the client's model answers from it. Asked
+  for the captures of a host without a capture root, the model answered from the former description ("An error
+  result means no capture root is configured") and left out the remedy that the error text carries; asked for
+  the series of the latest capture, it quoted the error with the remedy. The description of `list_captures`
+  and the `initialize` instructions now tell the model to quote an error verbatim.
+- `docs/mcp-tools.md` records, for a client that reads its server list once at service start (Nigel), what
+  "restart the MCP server" means (edit the entry in `mcp.json`, then stop and start the service), that the
+  approval card shows the description, and that every approved call counts against a weekly budget.
+
 ## [3.4.0] - 2026-12-23
 
 ### Added
