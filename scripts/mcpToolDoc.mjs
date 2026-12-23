@@ -18,9 +18,11 @@ if (!existsSync(corePath)) {
   console.error('out/mcp/benchmarkActorMcpServer.js not found -- run `npm run compile` first.');
   process.exit(1);
 }
-const { BENCHMARK_ACTOR_MCP_TOOLS, BENCHMARK_ACTOR_MCP_PROTOCOL_VERSION, BENCHMARK_ACTOR_MCP_SERVER_NAME } =
+const { BENCHMARK_ACTOR_MCP_TOOLS, BENCHMARK_ACTOR_MCP_PROTOCOL_VERSION, BENCHMARK_ACTOR_MCP_SERVER_NAME, BENCHMARK_ACTOR_MCP_INSTRUCTIONS } =
   require(corePath);
 const { OLLAMA_DEFAULT_TOOLS } = require(corePath);
+// The launch switches of the standalone entrypoint (out/mcp/mcpLaunchSettings.js), listed from their registry.
+const { MCP_LAUNCH_SWITCHES } = require(join(root, 'out', 'mcp', 'mcpLaunchSettings.js'));
 
 // Fold in the ACG corroboration-grid tools staged into the bundle (out/acg-mcp-bundle/), so the generated
 // reference matches what the SINGLE server's tools/list actually publishes (LBA-REQ-029).
@@ -98,6 +100,34 @@ function render() {
   lines.push('failure).');
   lines.push('`--max-turns` bounds chat requests (default 8). At the limit the last calls are');
   lines.push('still counted; if there was no final reply, the final text hash is that of the empty string.');
+  lines.push('');
+  lines.push('## Launching the server from another MCP client');
+  lines.push('');
+  lines.push(
+    'The extension starts the server with the settings of its configuration in the process environment. ' +
+      'An MCP client that takes only a name, a command, arguments and a transport passes the same settings as ' +
+      'arguments of the command. Each switch takes one value, is accepted once and sets the environment variable ' +
+      'the server reads (a switch replaces a variable that is already set):'
+  );
+  lines.push('');
+  lines.push('| Switch | Environment variable | Extension setting |');
+  lines.push('| --- | --- | --- |');
+  for (const spec of MCP_LAUNCH_SWITCHES) {
+    lines.push(`| \`${spec.switch} <value>\` | \`${spec.env}\` | ${spec.setting} |`);
+  }
+  lines.push('');
+  lines.push(
+    'Without a capture root the capture tools and the `lba-capture` resources answer `Tool error: no capture root ' +
+      'is configured`. An unknown switch, a switch without a value or a repeated switch ends the server before ' +
+      'anything is read (the usage is printed on stderr, exit code 2); `--help` prints the usage.'
+  );
+  lines.push('');
+  lines.push(
+    'The `initialize` answer carries `instructions` for the client\'s model. They end with one sentence per ' +
+      'setting this launch lacks (a missing capture root, missing bus hosts). Without a limit the text is:'
+  );
+  lines.push('');
+  lines.push(`> ${BENCHMARK_ACTOR_MCP_INSTRUCTIONS}`);
   lines.push('');
   lines.push('## Active capture resources');
   lines.push('');

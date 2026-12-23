@@ -51,6 +51,19 @@ assert(
   'initialize serverInfo carries the server name + the injected version'
 );
 assert(init.result.capabilities && init.result.capabilities.tools, 'initialize advertises the tools capability');
+assert(
+  init.result.instructions === core.BENCHMARK_ACTOR_MCP_INSTRUCTIONS,
+  'initialize carries the instructions for the client model, with nothing appended when no limit is given'
+);
+const initLimited = await core.handleBenchmarkActorMcpMessage({ id: 1, method: 'initialize' }, { ...deps, limits: ['Limit one.', 'Limit two.'] });
+assert(
+  initLimited.result.instructions === `${core.BENCHMARK_ACTOR_MCP_INSTRUCTIONS}\nLimit one.\nLimit two.`,
+  'initialize appends one line per launch limit after the instructions'
+);
+assert(
+  !/[A-Za-z]:[\\/]|\/home\/|\/Users\//.test(core.BENCHMARK_ACTOR_MCP_INSTRUCTIONS) && /get_host_capabilities/.test(core.BENCHMARK_ACTOR_MCP_INSTRUCTIONS),
+  'the instructions name the first tool to call and carry no local path'
+);
 
 const listed = await core.handleBenchmarkActorMcpMessage({ id: 2, method: 'tools/list' }, deps);
 const names = listed.result.tools.map((t) => t.name);

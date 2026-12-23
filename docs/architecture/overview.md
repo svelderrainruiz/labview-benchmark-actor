@@ -275,6 +275,11 @@ multi-VM / Codespace topology.
   (LBA-REQ-019, ADR-0012).
 - A standalone Node client exposes permitted tools from the same stdio server to a local
   Ollama chat model, without an editor or additional listener (LBA-REQ-019, ADR-0092).
+- The same server, started by an MCP client that can pass only a command and its arguments,
+  takes the settings the extension passes in the environment as command-line switches
+  (capture root, lbabus executable, ffmpeg, bus hosts and log, UI root), and its `initialize`
+  answer carries instructions for the client model that end with one sentence per setting
+  the launch lacks (LBA-REQ-019, ADR-0012).
 - The MCP server preserves those four core tools and exposes active capture as
   bounded, read-only pathless resources: opaque run identity, explicit lifecycle,
   ordered frame/sample metadata, and frame bytes only on a requested validated
