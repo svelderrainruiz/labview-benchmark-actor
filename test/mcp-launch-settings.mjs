@@ -118,9 +118,10 @@ try {
   assert(/No capture root was given at launch/.test(plain[0].result.instructions), 'without a capture root the initialize instructions tell the model so');
   assert(/No coordination-bus hosts/.test(plain[0].result.instructions), 'without bus hosts the initialize instructions tell the model so');
   assert(
-    plain[1].result.isError === true && /no capture root is configured or it does not exist/.test(plain[1].result.content[0].text),
-    'without a capture root the capture tool answers the missing-root error'
+    plain[1].result.isError === true && /does not exist\. To read captures, start the server with --capture-root/.test(plain[1].result.content[0].text),
+    'without a capture root the capture tool answers the missing-root error, its own words ended with a period before the remedy'
   );
+  assert(!/\s{2,}/.test(plain[1].result.content[0].text), 'the error text holds no double space between its sentences');
   assert(/--capture-root <directory>/.test(plain[1].result.content[0].text), 'the missing-root error names the switch that fixes it (the model has no other instruction to quote)');
   const quietRun = run([], [initialize]);
   assert(!/MCP server ready/.test(quietRun.stderr), 'by default the ready line is not printed on stderr (a client folds stderr into its error text)');
@@ -128,7 +129,7 @@ try {
   const infoMsg = { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'get_server_info', arguments: {} } };
   const plainMore = responses(run([], [listMsg, infoMsg]).stdout);
   assert(
-    plainMore[0].result.isError === true && /no capture root is configured or it does not exist/.test(plainMore[0].result.content[0].text),
+    plainMore[0].result.isError === true && /does not exist\. To read captures/.test(plainMore[0].result.content[0].text),
     'without a capture root list_captures answers the missing-root error'
   );
   const plainInfo = JSON.parse(plainMore[1].result.content[0].text);
@@ -145,8 +146,8 @@ try {
     'a capture root and bus hosts given as switches remove the two limits from the instructions'
   );
   assert(
-    switched[1].result.isError === true && /no assembled capture \(capture\.json\) under the capture root/.test(switched[1].result.content[0].text),
-    'with the switch the capture tool reads that root (an empty root is a different answer than a missing one)'
+    switched[1].result.isError === true && /no assembled capture \(capture\.json\) under the capture root\.$/.test(switched[1].result.content[0].text),
+    'with the switch the capture tool reads that root (an empty root is a different answer than a missing one; the error ends with a period)'
   );
   const switchedMore = responses(run(['--capture-root', captureRoot], [listMsg, infoMsg]).stdout);
   const switchedList = JSON.parse(switchedMore[0].result.content[0].text);
@@ -160,7 +161,7 @@ try {
   const absentRoot = responses(run(['--capture-root', join(captureRoot, 'absent-root')], [listMsg]).stdout);
   assert(
     absentRoot[0].result.isError === true &&
-      /no capture root is configured or it does not exist/.test(absentRoot[0].result.content[0].text) &&
+      /does not exist\. To read captures/.test(absentRoot[0].result.content[0].text) &&
       /--capture-root <directory>/.test(absentRoot[0].result.content[0].text),
     'a capture root that is a path which does not exist answers the missing-root error with its remedy'
   );
