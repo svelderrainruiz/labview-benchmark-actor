@@ -21,6 +21,8 @@ export const BENCHMARK_ACTOR_MCP_INSTRUCTIONS =
   'Call get_host_capabilities first: it reports what the host, its LabVIEW and its lbabus coordination CLI can do, ' +
   'and its error result means the CLI is not installed here or not on PATH. ' +
   'get_benchmark_series returns the deterministic reference series. ' +
+  'list_captures lists the assembled captures of this host\'s capture root (latest first) and get_server_info ' +
+  'reports the server version and which launch settings are present. ' +
   'A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused. ' +
   'Results carry metadata and hashes only, never screen pixels.';
 
@@ -107,6 +109,20 @@ const coreRegistry: readonly (BenchmarkActorMcpTool & { ollamaDefault?: true })[
     description:
       "Report what the current host can actually run for LabVIEW benchmarking (LabVIEW runtime + bitness, " +
       "Docker engine, etc.) via the lbabus capabilities probe. Run this before proposing benchmark work.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'get_server_info',
+    description:
+      'Report the version of this labview-benchmark-actor MCP server and which launch settings are present ' +
+      '(capture root, lbabus, ffmpeg, bus hosts, bus log, UI root), as states only. Call this to answer which version serves this host.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'list_captures',
+    description:
+      "List the assembled captures under this host's capture root, latest first (the capture that runId " +
+      '"latest" resolves to is marked). Metadata only: run ids, no pixels. An error result means no capture root is configured.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {
@@ -237,6 +253,10 @@ export interface BenchmarkActorMcpToolDeps {
   /** Version reported in `initialize` → `serverInfo.version` (the extension/package version). */
   readonly serverVersion: string;
   getHostCapabilities(): Promise<McpToolResult>;
+  /** The server version and the present launch settings (states only, no path). */
+  getServerInfo(): Promise<McpToolResult>;
+  /** The assembled captures of the capture root, latest first. */
+  listCaptures(): Promise<McpToolResult>;
   getBenchmarkSeries(args?: { runId?: string }): Promise<McpToolResult>;
   pollCoordinationBus(args: { tail: number }): Promise<McpToolResult>;
   postCoordinationNote(args: { message: string }): Promise<McpToolResult>;
@@ -440,6 +460,10 @@ async function callTool(
   switch (name) {
     case 'get_host_capabilities':
       return deps.getHostCapabilities();
+    case 'get_server_info':
+      return deps.getServerInfo();
+    case 'list_captures':
+      return deps.listCaptures();
     case 'get_benchmark_series': {
       const seriesArgs = parseSeriesArgs(rawArguments);
       return seriesArgs ? deps.getBenchmarkSeries(seriesArgs) : deps.getBenchmarkSeries();

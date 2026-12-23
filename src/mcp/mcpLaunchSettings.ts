@@ -16,11 +16,20 @@ export interface McpLaunchSettings {
   netHosts?: string;
   netLog?: string;
   uiRoot?: string;
+  /** `--verbose`: print the ready line on stderr (a client shows a server's stderr in its error text). */
+  verbose?: boolean;
 }
+
+/** The environment variable of `--verbose`. */
+export const MCP_VERBOSE_ENV = 'LBA_MCP_VERBOSE';
+
+/** The switch that turns verbosity on; it takes no value. */
+export const MCP_VERBOSE_SWITCH = '--verbose';
 
 export interface McpLaunchSwitch {
   readonly switch: string;
-  readonly key: keyof McpLaunchSettings;
+  /** The setting the switch carries (every one but `verbose`, which takes no value). */
+  readonly key: Exclude<keyof McpLaunchSettings, 'verbose'>;
   readonly env: string;
   /** The extension setting the variable is normally built from. */
   readonly setting: string;
@@ -54,6 +63,13 @@ export function parseMcpLaunchArgs(argv: readonly string[]): McpLaunchParseResul
     if (token === '--help' || token === '-h') {
       return { ok: true, help: true, settings: {} };
     }
+    if (token === MCP_VERBOSE_SWITCH) {
+      if (settings.verbose) {
+        return fail(`${MCP_VERBOSE_SWITCH} is given more than once`);
+      }
+      settings.verbose = true;
+      continue;
+    }
     const spec = MCP_LAUNCH_SWITCHES.find((candidate) => candidate.switch === token);
     if (!spec) {
       return fail(`unknown argument "${token}"`);
@@ -82,12 +98,16 @@ export function applyMcpLaunchSettings(settings: McpLaunchSettings, env: NodeJS.
       env[spec.env] = value;
     }
   }
+  if (settings.verbose) {
+    env[MCP_VERBOSE_ENV] = '1';
+  }
 }
 
 export const MCP_LAUNCH_USAGE = [
   'Usage: node runBenchmarkActorMcpServer.js [switches]',
   'Each switch takes one value and sets the environment variable the extension passes at launch:',
   ...MCP_LAUNCH_SWITCHES.map((spec) => `  ${spec.switch.padEnd(14)} ${spec.env}  (${spec.setting})`),
+  `  ${MCP_VERBOSE_SWITCH.padEnd(14)} ${MCP_VERBOSE_ENV} (prints the ready line on stderr)`,
   'A switch is accepted once and replaces a variable that is already set. Without a switch the server',
   'reads the environment only: no capture root means the capture tools answer with an error.'
 ].join('\n');

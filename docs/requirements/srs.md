@@ -696,7 +696,9 @@ progressively.
     `initialize`, `tools/list`, and `tools/call` over newline-delimited stdio,
     publishing the four core tools — `get_host_capabilities`,
     `get_benchmark_series`, `poll_coordination_bus`, `post_coordination_note` —
-    plus the two capture tools of LBA-REQ-105, and returns `-32601` / `-32602` for an unknown method / tool.
+    plus the two capture tools of LBA-REQ-105, `list_captures` (the assembled
+    captures of the capture root, latest first) and `get_server_info` (the server
+    version and the present launch settings, as states only), and returns `-32601` / `-32602` for an unknown method / tool.
   - A missing `lbabus` degrades to a soft `isError` tool result, not a transport
     crash, so the agent can act on the message.
   - The definition provider (`benchmarkActorMcpServerProvider.ts`) registers with
@@ -998,8 +1000,8 @@ progressively.
   the operator step). The surface is now FOLDED into the single extension MCP server binary:
   `scripts/stage-acg-mcp.mjs` bundles the grid-tools closure into `out/acg-mcp-bundle/` (shipped in the
   `.vsix`), and `src/mcp/runBenchmarkActorMcpServer.ts` dynamically imports it so the one shipped server's
-  `tools/list` publishes all 16 tools (7 core + 9 grid); the folded stdio surface is asserted by the
-  `mcp-server` test and `docs/mcp-tools.md` is gated to 16 tools. Authored under the `repo-standards-review`
+  `tools/list` publishes all 18 tools (9 core + 9 grid); the folded stdio surface is asserted by the
+  `mcp-server` test and `docs/mcp-tools.md` is gated to 18 tools. Authored under the `repo-standards-review`
   singular-requirement directive (one `shall`).
 
 ### LBA-REQ-030: Pull requests target develop
