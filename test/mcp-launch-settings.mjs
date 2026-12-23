@@ -125,7 +125,9 @@ try {
     run(['--lbabus', join(captureRoot, 'absent-lbabus.exe')], [{ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_host_capabilities' } }]).stdout
   );
   assert(
-    givenCli[0].result.isError === true && /not found at the path given for lbabus/.test(givenCli[0].result.content[0].text),
+    givenCli[0].result.isError === true &&
+      /not found at the path given for lbabus/.test(givenCli[0].result.content[0].text) &&
+      !givenCli[0].result.content[0].text.includes('absent-lbabus.exe'),
     'an lbabus path given as a switch is the command the tools run, and a missing one is named without its path'
   );
 } finally {
