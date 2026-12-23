@@ -14,6 +14,21 @@
 export const BENCHMARK_ACTOR_MCP_PROTOCOL_VERSION = '2025-06-18';
 export const BENCHMARK_ACTOR_MCP_SERVER_NAME = 'labview-benchmark-actor';
 
+/** The `initialize` instructions for the client's model: only facts a client can verify by calling the tools.
+ *  A client that approves each call shows this text with the server, so it carries no path and no user name. */
+export const BENCHMARK_ACTOR_MCP_INSTRUCTIONS =
+  'This server exposes the tools of the labview-benchmark-actor extension on this host. ' +
+  'Call get_host_capabilities first: it reports what the host, its LabVIEW and its lbabus coordination CLI can do, ' +
+  'and its error result means the CLI is not installed here or not on PATH. ' +
+  'get_benchmark_series returns the deterministic reference series. ' +
+  'A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused. ' +
+  'Results carry metadata and hashes only, never screen pixels.';
+
+/** The full `instructions` text: the constant above, then one sentence per limit of this launch. */
+export function benchmarkActorMcpInstructions(limits: readonly string[] = []): string {
+  return [BENCHMARK_ACTOR_MCP_INSTRUCTIONS, ...limits].join('\n');
+}
+
 /** JSON-RPC 2.0 error codes used by the handler. */
 export const JSON_RPC_PARSE_ERROR = -32700;
 export const JSON_RPC_METHOD_NOT_FOUND = -32601;
@@ -243,6 +258,8 @@ export interface BenchmarkActorMcpToolDeps {
   readonly captureResources?: BenchmarkActorMcpResources;
   /** Read-only ecosystem UI page resource (LBA-REQ-143), listed and read beside the capture resources. */
   readonly uiResources?: BenchmarkActorMcpResources;
+  /** Sentences appended to the `initialize` instructions, one per setting the launching client did not provide. */
+  readonly limits?: readonly string[];
 }
 
 export interface ExportCaptureClipArgs {
@@ -486,7 +503,8 @@ export async function handleBenchmarkActorMcpMessage(
       return success(id, {
         protocolVersion: BENCHMARK_ACTOR_MCP_PROTOCOL_VERSION,
         capabilities: { tools: {}, resources: {} },
-        serverInfo: { name: BENCHMARK_ACTOR_MCP_SERVER_NAME, version: deps.serverVersion }
+        serverInfo: { name: BENCHMARK_ACTOR_MCP_SERVER_NAME, version: deps.serverVersion },
+        instructions: benchmarkActorMcpInstructions(deps.limits)
       });
 
     case 'notifications/initialized':

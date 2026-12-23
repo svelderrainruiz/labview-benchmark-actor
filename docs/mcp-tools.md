@@ -41,6 +41,25 @@ failure).
 `--max-turns` bounds chat requests (default 8). At the limit the last calls are
 still counted; if there was no final reply, the final text hash is that of the empty string.
 
+## Launching the server from another MCP client
+
+The extension starts the server with the settings of its configuration in the process environment. An MCP client that takes only a name, a command, arguments and a transport passes the same settings as arguments of the command. Each switch takes one value, is accepted once and sets the environment variable the server reads (a switch replaces a variable that is already set):
+
+| Switch | Environment variable | Extension setting |
+| --- | --- | --- |
+| `--lbabus <value>` | `LBA_LBABUS_PATH` | resolveLbabusExecutable() |
+| `--capture-root <value>` | `LBA_CAPTURE_ROOT` | labviewBenchmarkActor.captureStorageRoot (else the extension Global Storage) |
+| `--ffmpeg <value>` | `LBA_FFMPEG_PATH` | labviewBenchmarkActor.ffmpegPath |
+| `--net-hosts <value>` | `COLLAB_NET_HOSTS` | labviewBenchmarkActor.busNetHosts |
+| `--net-log <value>` | `COLLAB_NET_LOG` | labviewBenchmarkActor.busNetLog |
+| `--ui-root <value>` | `LBA_ECOSYSTEM_UI_ROOT` | labviewBenchmarkActor.ecosystemUiRoot |
+
+Without a capture root the capture tools and the `lba-capture` resources answer `Tool error: no capture root is configured`. An unknown switch, a switch without a value or a repeated switch ends the server before anything is read (the usage is printed on stderr, exit code 2); `--help` prints the usage.
+
+The `initialize` answer carries `instructions` for the client's model. They end with one sentence per setting this launch lacks (a missing capture root, missing bus hosts). Without a limit the text is:
+
+> This server exposes the tools of the labview-benchmark-actor extension on this host. Call get_host_capabilities first: it reports what the host, its LabVIEW and its lbabus coordination CLI can do, and its error result means the CLI is not installed here or not on PATH. get_benchmark_series returns the deterministic reference series. A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused. Results carry metadata and hashes only, never screen pixels.
+
 ## Active capture resources
 
 The same server lists bounded, pathless `lba-capture://session/{runId}` metadata resources and supports `resources/read` for session state, ordered frame/sample batches, and explicitly requested PNG frames. Batch and frame URI templates are listed by `resources/templates/list`; frame reads require the SHA-256 returned by a batch. The extension passes its Global Storage root only through the stdio process environment. Reads never control capture. See ADR-0084 / LBA-REQ-101.
