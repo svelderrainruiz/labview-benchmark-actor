@@ -300,6 +300,22 @@
       "validFrom": "3.3.0",
       "validThrough": "3.3.0",
       "purposes": ["quorum"]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA7WZORUWzypgKBLjNf62Eq3pEBFU2x5emWEy7gBUecDU=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.4.0",
+      "validThrough": "3.4.0",
+      "purposes": [
+        "visual"
+      ]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAKB4NxOdszzHNrSWo+xVoovNMWDOVNsRDTLX/v9QOWDM=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.4.0",
+      "validThrough": "3.4.0",
+      "purposes": [
+        "quorum"
+      ]
     }
   ]
 }
