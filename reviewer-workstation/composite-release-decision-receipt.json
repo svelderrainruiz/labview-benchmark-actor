@@ -6,9 +6,9 @@
   "capability": null,
   "candidate": {
     "component": "extension",
-    "version": "3.5.0",
-    "commit": "8a9ddf12c4ad4029e7e37dfbb69f2681b174069d",
-    "vsixSha256": "ffa8827ff6fead21e62962999ea6bf7e3d828db182e0bcd3a647910c4a8ebf86"
+    "version": "3.5.1",
+    "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
+    "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
   },
   "staged": {
     "drive": "await-agent-reply",
@@ -16,20 +16,20 @@
     "matched": true,
     "candidate": {
       "component": "extension",
-      "version": "3.5.0",
-      "commit": "8a9ddf12c4ad4029e7e37dfbb69f2681b174069d",
-      "vsixSha256": "ffa8827ff6fead21e62962999ea6bf7e3d828db182e0bcd3a647910c4a8ebf86"
+      "version": "3.5.1",
+      "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
+      "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
     },
     "frame": {
       "transport": "TCP",
       "remote": "127.0.0.1:49674",
-      "ts": "2026-12-23T22:45:23.708Z",
+      "ts": "2026-12-23T23:35:46.205Z",
       "senderId": "WIN",
       "seq": "2",
       "type": "DONE",
-      "task": "stage-3.5.0-8a9ddf1-json",
+      "task": "stage-3.5.1-4477d8c-json",
       "ackOf": null,
-      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.5.0\",\"commit\":\"8a9ddf12c4ad4029e7e37dfbb69f2681b174069d\",\"vsixSha256\":\"ffa8827ff6fead21e62962999ea6bf7e3d828db182e0bcd3a647910c4a8ebf86\"}}"
+      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.5.1\",\"commit\":\"4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc\",\"vsixSha256\":\"ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730\"}}"
     }
   },
   "machine": {
@@ -44,8 +44,8 @@
       "crossPlane": true,
       "consensusVerdict": "pass",
       "consensus": {
-        "version": "3.5.0",
-        "sourceCommit": "8a9ddf12c4ad4029e7e37dfbb69f2681b174069d",
+        "version": "3.5.1",
+        "sourceCommit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
         "verdict": "pass",
         "seriesHash": "7ad1c75d08244013d339c3f256fd14220a2df7cea56d5be5b38af2d82d68efaa",
         "pngSha256": null,
@@ -64,16 +64,16 @@
       {
         "schema": "labview-benchmark-actor/acg-human-signoff-v1",
         "subject": {
-          "verdictDigest": "f78012e51314ed164f109cb00d94758923328afd4be4cf861425aef9596078db",
+          "verdictDigest": "3575a25c1fc6d2826162cdb942b9746d3fff387b9d4af11cd3e3e9bf0b52e0a1",
           "consensusVerdict": "pass"
         },
         "reviewer": "reviewer@vi-tech.nl",
         "decision": "approve",
         "station": "WINDOWS_VM",
         "algorithm": "ed25519",
-        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPxdamvfiT2TiikT/nIQK/AjqNaf6L+P8A3bSE4AQRHc=\n-----END PUBLIC KEY-----\n",
-        "signedAt": "2026-12-23T22:49:01.446Z",
-        "signature": "80zU6nqlLkbeUOsl24Ugyktx39e9jZgEgq5vRoWUTaCxlwPk6hH07wl3SURVQfXnF8a4T3JT22nmz488fI4ZDQ=="
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAM6bqufFWD818fhsx2T0fojIIGe1NU61r4WYB2CwV1hQ=\n-----END PUBLIC KEY-----\n",
+        "signedAt": "2026-12-23T23:39:23.435Z",
+        "signature": "BzZ4x1gmkpJiQ7y/T248AuT9vx2v4gzTTcyFEwVYwM9vhBdo2kabAQdQxObtF9KmWxApfPNWMW0psInKJOihCQ=="
       }
     ]
   },
@@ -82,53 +82,53 @@
       "schema": "labview-benchmark-actor/reviewer-verdict@1",
       "target": {
         "component": "extension",
-        "version": "3.5.0",
-        "commit": "8a9ddf12c4ad4029e7e37dfbb69f2681b174069d",
-        "vsixSha256": "ffa8827ff6fead21e62962999ea6bf7e3d828db182e0bcd3a647910c4a8ebf86"
+        "version": "3.5.1",
+        "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
+        "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
       },
       "verdict": "pass",
       "reviewer": "reviewer@vi-tech.nl",
       "station": "WINDOWS_VM",
-      "notes": "Candidate 8a9ddf1: the 3.5.0 content with an error quoted verbatim in the list_captures description and the initialize instructions (pull request 287); VSIX sha256 ffa8827ff6fead21e62962999ea6bf7e3d828db182e0bcd3a647910c4a8ebf86. | route: ui (windows-sandbox sign-release.ps1)",
+      "notes": "Candidate 4477d8c: the 3.5.1 content, a system error is named by its code and never by its path (pull request 290); VSIX sha256 ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730. | route: ui (windows-sandbox sign-release.ps1)",
       "evidence": [
         {
           "kind": "cross-plane-run",
-          "ref": "51455136096"
+          "ref": "51463501705"
         },
         {
           "kind": "attestation-sha256",
-          "ref": "3c61f217996e40c304781972d54e447e1bc1b9baacecb379e511c0949bd793ae"
+          "ref": "8861140ba5b896ff1c12c18718fd122f5c0f4ff78043d0cb7f102090c0c9bb05"
         },
         {
           "kind": "windows-stage",
-          "ref": "stage-3.5.0-8a9ddf1-json"
+          "ref": "stage-3.5.1-4477d8c-json"
         },
         {
           "kind": "reviewer-infrastructure-receipt-sha256",
           "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
         }
       ],
-      "renderedAt": "2026-12-23T22:48:36.097Z"
+      "renderedAt": "2026-12-23T23:38:58.380Z"
     },
     "signOff": {
       "schema": "labview-benchmark-actor/acg-human-signoff-v1",
       "subject": {
-        "verdictDigest": "30ef50c9d5df7b8762a27d65c04be5744301d2905c01920449b069ebff4c3d15",
+        "verdictDigest": "29cc5225d1c9cd4032056c0cd57167973091a6b0267b0d3d89d2396a3322ae48",
         "consensusVerdict": "pass",
         "target": {
           "component": "extension",
-          "version": "3.5.0",
-          "commit": "8a9ddf12c4ad4029e7e37dfbb69f2681b174069d",
-          "vsixSha256": "ffa8827ff6fead21e62962999ea6bf7e3d828db182e0bcd3a647910c4a8ebf86"
+          "version": "3.5.1",
+          "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
+          "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
         }
       },
       "reviewer": "reviewer@vi-tech.nl",
       "decision": "approve",
       "station": "WINDOWS_VM",
       "algorithm": "ed25519",
-      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZ/x0blziD4O86nZgip2gPKg/C5hDf2EBd2jS8Ytd2Ic=\n-----END PUBLIC KEY-----\n",
-      "signedAt": "2026-12-23T22:48:36.098Z",
-      "signature": "o+YM0qtLByvm3OPGIIpx/2Nm48l26yWiG4BWVUtfHFRAynEd0UsdwQpyG6Kbpl8kRTHDpJE+LUgJnUZ7jlneAQ=="
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAbR9m2RiW8DHcWq4VzW+qX/QSRTtFFXveA967L2hhA04=\n-----END PUBLIC KEY-----\n",
+      "signedAt": "2026-12-23T23:38:58.382Z",
+      "signature": "O8IlTH3HHAGW2p20tTf/3kP0nn8BoRahju9QnRdcJy9etfP5ky2fiC8BmBQUmr+IHC8zQkia2K3VmIrfGuOKAA=="
     }
   },
   "reviewerAllowlist": {
@@ -566,6 +566,22 @@
         "purposes": [
           "quorum"
         ]
+      },
+      {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAbR9m2RiW8DHcWq4VzW+qX/QSRTtFFXveA967L2hhA04=\n-----END PUBLIC KEY-----\n",
+        "validFrom": "3.5.1",
+        "validThrough": "3.5.1",
+        "purposes": [
+          "visual"
+        ]
+      },
+      {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAM6bqufFWD818fhsx2T0fojIIGe1NU61r4WYB2CwV1hQ=\n-----END PUBLIC KEY-----\n",
+        "validFrom": "3.5.1",
+        "validThrough": "3.5.1",
+        "purposes": [
+          "quorum"
+        ]
       }
     ]
   },
@@ -590,7 +606,7 @@
   },
   "verdict": {
     "compositeReleaseProven": true,
-    "reason": "both gates publish for extension 3.5.0: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
+    "reason": "both gates publish for extension 3.5.1: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
   },
-  "digest": "a3c11b5bcc77ee4995d717acb146b913d7785f097840e2898f157a4d8e466dd9"
+  "digest": "ebc27cc32f083ebc20306ffcc8cab023bd8fb98fd0320b985fc684509e22b0ac"
 }
