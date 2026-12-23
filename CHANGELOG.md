@@ -4,7 +4,7 @@ All notable changes to the **LabVIEW Benchmark Actor** extension are documented 
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.4.0] - 2026-12-23
 
 ### Added
 
@@ -18,7 +18,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 - A tool error of a missing or absent capture root ends with the switch that fixes it (`--capture-root
   <directory>`, or `LBA_CAPTURE_ROOT`). Asked how the capture root is configured, the client's model answered
-  that it had no instruction to quote beyond the tool error, so the remedy now travels with the error.
+  that it had no instruction to quote beyond the tool error, so the remedy now travels with the error, after
+  a period that ends the error's own words.
 - The standalone server writes nothing on stderr by default: a client that loses the server process folds its
   stderr into the error text it shows. The ready line is printed only with `--verbose` (no value).
 - `docs/mcp-tools.md` records how a client that reads its server list once at service start (Nigel) takes a
