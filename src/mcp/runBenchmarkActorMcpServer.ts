@@ -5,6 +5,9 @@
  * unit-tested `benchmarkActorMcpServer` handler; this entrypoint only wires the streams and injects the
  * real tool implementations (shelling `lbabus`, reading the bundled mprr series). It is dependency-free
  * (Node built-ins only) so it adds nothing to the packaged extension's runtime dependency allowlist.
+ *
+ * Launch settings come from the process environment (what the extension passes) or, for a client that can
+ * pass only a command and its arguments, from the switches of `mcpLaunchSettings` (`--capture-root <dir>` ...).
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -27,9 +30,15 @@ import {
 } from '../mcp/benchmarkActorMcpServer';
 import { createActiveCaptureResourceProvider } from './activeCaptureEvidence';
 import { createEcosystemUiPageProvider } from './ecosystemUiPage';
+import { applyMcpLaunchSettings, parseMcpLaunchArgs, MCP_LAUNCH_USAGE } from './mcpLaunchSettings';
 
 const execFileAsync = promisify(execFile);
-const CLI = String(process.env.LBA_LBABUS_PATH ?? '').trim() || 'lbabus';
+
+/** The lbabus command: LBA_LBABUS_PATH (set by the extension at launch, or by the `--lbabus` switch), else the
+ *  bare command from PATH. Read per call so a switch applied at start is honoured. */
+export function lbabusCommand(): string {
+  return String(process.env.LBA_LBABUS_PATH ?? '').trim() || 'lbabus';
+}
 
 // out/mcp/runBenchmarkActorMcpServer.js -> the extension install root is two levels up.
 const repoRoot = path.join(__dirname, '..', '..');
@@ -41,6 +50,7 @@ export function errorText(error: unknown): string {
 /** Shell `lbabus`, folding stdout/stderr into a tool result. A missing CLI or non-zero exit is a
  *  soft, agent-readable `isError` result (not a transport crash), so the agent can act on it. */
 async function runLbabus(args: string[], timeoutMs: number): Promise<McpToolResult> {
+  const CLI = lbabusCommand();
   try {
     const { stdout, stderr } = await execFileAsync(CLI, args, {
       timeout: timeoutMs,
@@ -54,7 +64,9 @@ async function runLbabus(args: string[], timeoutMs: number): Promise<McpToolResu
     const err = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
     const detail =
       err.code === 'ENOENT'
-        ? `the '${CLI}' coordination CLI is not on PATH. Install it (see the repository README) to use this tool.`
+        ? /[\\/]/.test(CLI)
+          ? `the coordination CLI was not found at the path given for lbabus. Correct it (or put lbabus on PATH) to use this tool.`
+          : `the '${CLI}' coordination CLI is not on PATH. Install it (see the repository README) to use this tool.`
         : (err.stderr?.trim() || err.stdout?.trim() || err.message);
     return { content: [{ type: 'text', text: `Tool error: ${detail}` }], isError: true };
   }
@@ -197,16 +209,40 @@ export function createCaptureToolDeps(
   };
 }
 
-const serverDeps: BenchmarkActorMcpToolDeps = {
-  serverVersion: readServerVersion(),
-  getHostCapabilities: () => runLbabus(['capabilities'], 15000),
-  getBenchmarkSeries: (args) => getBenchmarkSeries(repoRoot, args),
-  ...createCaptureToolDeps(process.env.LBA_CAPTURE_ROOT ?? ''),
-  pollCoordinationBus: ({ tail }) => runLbabus(pollBusArgs(tail), 30000),
-  postCoordinationNote: ({ message }) => runLbabus(postNoteArgs(message), 20000),
-  captureResources: createActiveCaptureResourceProvider(process.env.LBA_CAPTURE_ROOT ?? ''),
-  uiResources: createEcosystemUiPageProvider(process.env.LBA_ECOSYSTEM_UI_ROOT ?? '')
-};
+/** One sentence per setting the launching client did not provide, told to the client's model in the
+ *  `initialize` instructions (no path, no user name). */
+export function describeLaunchLimits(env: NodeJS.ProcessEnv = process.env): string[] {
+  const limits: string[] = [];
+  if (!String(env.LBA_CAPTURE_ROOT ?? '').trim()) {
+    limits.push(
+      'No capture root was given at launch, so export_capture_clip, add_capture_marker and remove_capture_marker ' +
+        'and the lba-capture resources answer "Tool error: no capture root is configured" until the server is ' +
+        'started with --capture-root (or LBA_CAPTURE_ROOT).'
+    );
+  }
+  if (!String(env.COLLAB_NET_HOSTS ?? '').trim()) {
+    limits.push(
+      'No coordination-bus hosts were given at launch: poll_coordination_bus reads only the local receive log ' +
+        'and post_coordination_note posts nothing (--net-hosts, --net-log).'
+    );
+  }
+  return limits;
+}
+
+export function createServerDeps(): BenchmarkActorMcpToolDeps {
+  const captureRoot = process.env.LBA_CAPTURE_ROOT ?? '';
+  return {
+    serverVersion: readServerVersion(),
+    limits: describeLaunchLimits(),
+    getHostCapabilities: () => runLbabus(['capabilities'], 15000),
+    getBenchmarkSeries: (args) => getBenchmarkSeries(repoRoot, args, captureRoot),
+    ...createCaptureToolDeps(captureRoot),
+    pollCoordinationBus: ({ tail }) => runLbabus(pollBusArgs(tail), 30000),
+    postCoordinationNote: ({ message }) => runLbabus(postNoteArgs(message), 20000),
+    captureResources: createActiveCaptureResourceProvider(captureRoot),
+    uiResources: createEcosystemUiPageProvider(process.env.LBA_ECOSYSTEM_UI_ROOT ?? '')
+  };
+}
 
 // Fold the ACG corroboration-grid tools into THIS server from the bundled dep-free engines
 // (out/acg-mcp-bundle/, staged by scripts/stage-acg-mcp.mjs), so agents get the grid tools from the single
@@ -248,7 +284,7 @@ function writeResponse(response: unknown): void {
   process.stdout.write(`${JSON.stringify(response)}\n`);
 }
 
-async function dispatchLine(line: string): Promise<void> {
+async function dispatchLine(line: string, deps: BenchmarkActorMcpToolDeps): Promise<void> {
   const trimmed = line.trim();
   if (trimmed.length === 0) {
     return;
@@ -260,20 +296,36 @@ async function dispatchLine(line: string): Promise<void> {
     writeResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } });
     return;
   }
-  const response = await handleBenchmarkActorMcpMessage(message, serverDeps);
+  const response = await handleBenchmarkActorMcpMessage(message, deps);
   if (response !== null) {
     writeResponse(response);
   }
 }
 
-function dispatchLineSafely(line: string): void {
-  void dispatchLine(line).catch((error: unknown) => {
+function dispatchLineSafely(line: string, deps: BenchmarkActorMcpToolDeps): void {
+  void dispatchLine(line, deps).catch((error: unknown) => {
     process.stderr.write(`dispatch error: ${errorText(error)}\n`);
   });
 }
 
-export async function runBenchmarkActorMcpServer(): Promise<void> {
-  await loadAcgGridTools(serverDeps);
+/** Run the stdio server. The launch switches (`--capture-root <dir>` and the others, see mcpLaunchSettings)
+ *  are applied to the environment before the tool dependencies are built, so a client that can pass only a
+ *  command and its arguments gets the same settings the extension passes. A malformed argument prints the
+ *  usage on stderr and ends the process with exit code 2 before anything is read. Returns the exit code to
+ *  end with, or undefined to serve until stdin ends. */
+export async function runBenchmarkActorMcpServer(argv: readonly string[] = process.argv.slice(2)): Promise<number | undefined> {
+  const parsed = parseMcpLaunchArgs(argv);
+  if (!parsed.ok) {
+    process.stderr.write(`${parsed.error}\n${MCP_LAUNCH_USAGE}\n`);
+    return 2;
+  }
+  if (parsed.help) {
+    process.stderr.write(`${MCP_LAUNCH_USAGE}\n`);
+    return 0;
+  }
+  applyMcpLaunchSettings(parsed.settings);
+  const deps = createServerDeps();
+  await loadAcgGridTools(deps);
   let buffer = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk: string) => {
@@ -282,18 +334,23 @@ export async function runBenchmarkActorMcpServer(): Promise<void> {
     while (newlineIndex >= 0) {
       const line = buffer.slice(0, newlineIndex);
       buffer = buffer.slice(newlineIndex + 1);
-      dispatchLineSafely(line);
+      dispatchLineSafely(line, deps);
       newlineIndex = buffer.indexOf('\n');
     }
   });
   process.stdin.on('end', () => {
     if (buffer.trim().length > 0) {
-      dispatchLineSafely(buffer);
+      dispatchLineSafely(buffer, deps);
     }
   });
   process.stderr.write('labview-benchmark-actor MCP server ready (stdio, newline-delimited JSON-RPC)\n');
+  return undefined;
 }
 
 if (require.main === module) {
-  void runBenchmarkActorMcpServer();
+  void runBenchmarkActorMcpServer().then((code) => {
+    if (code !== undefined) {
+      process.exit(code);
+    }
+  });
 }

@@ -4,6 +4,22 @@ All notable changes to the **LabVIEW Benchmark Actor** extension are documented 
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The standalone MCP server takes its settings as command-line switches: `--capture-root`, `--lbabus`, `--ffmpeg`,
+`--net-hosts`, `--net-log` and `--ui-root`, each setting the environment variable the extension passes when it
+launches the server, and `initialize` answers with `instructions` for the client's model. Both come from using
+the server from the Nigel AI chat client (23 December 2026), whose MCP window takes only a name, a command,
+arguments and a transport: such a client could not give the server a capture root, so its capture tools and
+resources answered `Tool error: no capture root is configured`, and the model received no text on which tool
+to call first or what a `Tool error:` result means. The instructions end with one sentence per setting the
+launch lacks (a missing capture root, missing bus hosts). An unknown switch, a switch without a value or a
+repeated switch ends the server before anything is read (the usage on stderr, exit code 2); `--help` prints the
+usage. The launch section of `docs/mcp-tools.md` is generated from the switch registry.
+- An lbabus path given to the standalone server is reported without its path when the file is not found.
+
 ## [3.2.3] - 2026-12-20
 
 ### Changed
