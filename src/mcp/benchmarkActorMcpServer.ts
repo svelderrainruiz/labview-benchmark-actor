@@ -23,7 +23,8 @@ export const BENCHMARK_ACTOR_MCP_INSTRUCTIONS =
   'get_benchmark_series returns the deterministic reference series. ' +
   'list_captures lists the assembled captures of this host\'s capture root (latest first) and get_server_info ' +
   'reports the server version and which launch settings are present. ' +
-  'A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused. ' +
+  'A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused ' +
+  'and, when a launch setting is missing, the remedy; quote such a text verbatim in your answer. ' +
   'Results carry metadata and hashes only, never screen pixels.';
 
 /** The full `instructions` text: the constant above, then one sentence per limit of this launch. */
@@ -122,7 +123,8 @@ const coreRegistry: readonly (BenchmarkActorMcpTool & { ollamaDefault?: true })[
     name: 'list_captures',
     description:
       "List the assembled captures under this host's capture root, latest first (the capture that runId " +
-      '"latest" resolves to is marked). Metadata only: run ids, no pixels. An error result means no capture root is configured.',
+      '"latest" resolves to is marked). Metadata only: run ids, no pixels. An error names the missing or absent ' +
+      'capture root and its remedy: quote it verbatim.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {
