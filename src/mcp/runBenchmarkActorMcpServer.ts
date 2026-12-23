@@ -28,6 +28,7 @@ import {
   McpArgumentError,
   McpToolResult,
   RemoveCaptureMarkerArgs,
+  errorText,
   handleBenchmarkActorMcpMessage
 } from '../mcp/benchmarkActorMcpServer';
 import { createActiveCaptureResourceProvider } from './activeCaptureEvidence';
@@ -45,8 +46,14 @@ export function lbabusCommand(): string {
 // out/mcp/runBenchmarkActorMcpServer.js -> the extension install root is two levels up.
 const repoRoot = path.join(__dirname, '..', '..');
 
-export function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+export { errorText };
+
+/** The detail of a coordination CLI call that failed after printing nothing: its exit status, or the signal
+ *  that stopped it, never the message of the spawn, which repeats the command line with its arguments (the
+ *  path of the net log can be among them). */
+export function cliFailureDetail(err: NodeJS.ErrnoException & { status?: number | null; signal?: string | null }): string {
+  const how = err.signal ? `stopped with ${err.signal}` : `exit ${err.status ?? 'unknown'}`;
+  return `the command failed (${how}) without output`;
 }
 
 /** Shell `lbabus`, folding stdout/stderr into a tool result. A missing CLI or non-zero exit is a
@@ -63,13 +70,13 @@ async function runLbabus(args: string[], timeoutMs: number): Promise<McpToolResu
       .join('\n');
     return { content: [{ type: 'text', text: text.length > 0 ? text : '(no output)' }] };
   } catch (error) {
-    const err = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+    const err = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; status?: number | null; signal?: string | null };
     const detail =
       err.code === 'ENOENT'
         ? /[\\/]/.test(CLI)
           ? `the coordination CLI was not found at the path given for lbabus. Correct it (or put lbabus on PATH) to use this tool.`
           : `the '${CLI}' coordination CLI is not on PATH. Install it (see the repository README) to use this tool.`
-        : (err.stderr?.trim() || err.stdout?.trim() || err.message);
+        : (err.stderr?.trim() || err.stdout?.trim() || cliFailureDetail(err));
     return { content: [{ type: 'text', text: `Tool error: ${detail}` }], isError: true };
   }
 }
