@@ -536,7 +536,7 @@ assert(server.errorText(new Error('boom')) === 'boom', 'errorText unwraps an Err
 // quotes an error text verbatim (local judge, built commit of 3.5.0).
 const unreadable = Object.assign(
   new Error("EPERM: operation not permitted, open 'C:\\Users\\someone\\captures\\run-1\\capture.json'"),
-  { errno: -4048, code: 'EPERM' }
+  { code: 'EPERM', errno: null }
 );
 assert(server.errorText(unreadable) === 'EPERM', 'errorText names a system error by its code');
 let realSystem = null;
@@ -550,8 +550,10 @@ assert(
   `errorText names a real system error (${realSystem && realSystem.code}) by its code only, got: ${server.errorText(realSystem)}`
 );
 assert(
-  server.errorText(Object.assign(new Error('Custom Error'), { code: 'CUSTOM' })) === 'Custom Error',
-  'errorText names an error that is not a system error by its message, even when it has a code'
+  server.errorText(Object.assign(new Error('Custom Error'), { code: 'CUSTOM' })) === 'Custom Error' &&
+    server.errorText(Object.assign(new Error('Custom Error'), { code: 'random', errno: -1 })) === 'Custom Error' &&
+    server.errorText(Object.assign(new Error('Custom Error'), { code: 'C:\\Users\\someone' })) === 'Custom Error',
+  'errorText names an error that is not a system error by its message, whatever its code property'
 );
 const unreadableResult = server.captureToolError(unreadable, tmpdir());
 assert(

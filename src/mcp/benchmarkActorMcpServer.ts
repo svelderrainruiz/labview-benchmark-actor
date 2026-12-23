@@ -314,16 +314,19 @@ function failure(id: number | string | null, code: number, message: string): Jso
   return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
-/** The text of an error for a tool answer. A system error (an error of the operating system, which carries an
- *  errno: a file that cannot be read, a link that cannot be followed) is named by its code, never by its message:
- *  the message names the file by its path, and a client's model quotes an error text verbatim. Any other error,
- *  with or without a code property of its own, is named by its message, a non-Error throwable by its string. */
+/** A system error code as Node names it: an upper-case token such as EPERM, ENOENT or UNKNOWN. A token of this
+ *  shape cannot hold a path. */
+const SYSTEM_ERROR_CODE = /^(E[A-Z0-9_]{1,63}|UNKNOWN|EOF)$/;
+
+/** The text of an error for a tool answer. A system error (an error of the operating system or of the network
+ *  stack, named by a code such as EPERM: a file that cannot be read, a program that cannot be started) is named
+ *  by its code, never by its message: the message names the file or the program by its path, and a client's model
+ *  quotes an error text verbatim. Any other error, with or without a code property of its own, is named by its
+ *  message, a non-Error throwable by its string. */
 export function errorText(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
-  const system = error as NodeJS.ErrnoException;
-  return typeof system.code === 'string' && system.code.length > 0 && typeof system.errno === 'number'
-    ? system.code
-    : error.message;
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && SYSTEM_ERROR_CODE.test(code) ? code : error.message;
 }
 
 /** Normalize a folded extra-tool return value into an MCP tool result (wrap a plain value as pretty JSON). */
