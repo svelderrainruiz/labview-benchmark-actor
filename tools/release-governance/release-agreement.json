@@ -1880,6 +1880,77 @@
               "signature": "rWfPm04tBKyhGoucWkUAlYiyGcMAG7AJfXnP7gvOHJyvFQcOcQSLCFrlKZfqMNBX/Er1rIzKLqtDfGe0CGL7Bg=="
             }
           }
+        },
+        "3.4.0": {
+          "summary": "extension 3.4.0 release agreement",
+          "signoffs": {
+            "WIN": {
+              "agreed": true,
+              "reviewedCommit": "b2e33164d1b3be09a1528022d4b23bf40a2a0dac",
+              "at": "2026-12-23T21:45:10.111Z",
+              "note": "Offline Windows Sandbox staged exact VSIX SHA-256 69a044e65613d53dc3b87003b3695e42d859edb323a5f28378762167555e2ea6 and emitted correlated DONE stage-3.4.0-b2e3316-json over loopback (ADR-0096)"
+            },
+            "LINUX": {
+              "agreed": true,
+              "reviewedCommit": "b2e33164d1b3be09a1528022d4b23bf40a2a0dac",
+              "at": "2026-12-23T21:45:10.111Z",
+              "note": "Cross-plane corroboration run 51443137807 and attestation 9cda14004a081f9ef15473d62c5728a18478e179c3eec13aace2b418bf3992e4 passed on ubuntu-22.04, ubuntu-24.04, windows-2022 and windows-2025 at b2e33164d1b3be09a1528022d4b23bf40a2a0dac; repro run 51443142815 reproduced 69a044e65613d53dc3b87003b3695e42d859edb323a5f28378762167555e2ea6 on ubuntu-latest and windows-latest"
+            }
+          },
+          "visualReview": {
+            "verdict": {
+              "schema": "labview-benchmark-actor/reviewer-verdict@1",
+              "target": {
+                "component": "extension",
+                "version": "3.4.0",
+                "commit": "b2e33164d1b3be09a1528022d4b23bf40a2a0dac",
+                "vsixSha256": "69a044e65613d53dc3b87003b3695e42d859edb323a5f28378762167555e2ea6"
+              },
+              "verdict": "pass",
+              "reviewer": "reviewer@vi-tech.nl",
+              "station": "WINDOWS_VM",
+              "notes": "Candidate b2e3316: the 3.4.0 content with the period before the capture-root remedy (pull request 285); VSIX sha256 69a044e65613d53dc3b87003b3695e42d859edb323a5f28378762167555e2ea6. | route: ui (windows-sandbox sign-release.ps1)",
+              "evidence": [
+                {
+                  "kind": "cross-plane-run",
+                  "ref": "51443137807"
+                },
+                {
+                  "kind": "attestation-sha256",
+                  "ref": "9cda14004a081f9ef15473d62c5728a18478e179c3eec13aace2b418bf3992e4"
+                },
+                {
+                  "kind": "windows-stage",
+                  "ref": "stage-3.4.0-b2e3316-json"
+                },
+                {
+                  "kind": "reviewer-infrastructure-receipt-sha256",
+                  "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
+                }
+              ],
+              "renderedAt": "2026-12-23T21:44:11.273Z"
+            },
+            "signOff": {
+              "schema": "labview-benchmark-actor/acg-human-signoff-v1",
+              "subject": {
+                "verdictDigest": "c0dcf7f1d177e01bf3997fc040f22e31ef4a15d5fae06b6cb10b96440e9cafd7",
+                "consensusVerdict": "pass",
+                "target": {
+                  "component": "extension",
+                  "version": "3.4.0",
+                  "commit": "b2e33164d1b3be09a1528022d4b23bf40a2a0dac",
+                  "vsixSha256": "69a044e65613d53dc3b87003b3695e42d859edb323a5f28378762167555e2ea6"
+                }
+              },
+              "reviewer": "reviewer@vi-tech.nl",
+              "decision": "approve",
+              "station": "WINDOWS_VM",
+              "algorithm": "ed25519",
+              "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA7WZORUWzypgKBLjNf62Eq3pEBFU2x5emWEy7gBUecDU=\n-----END PUBLIC KEY-----\n",
+              "signedAt": "2026-12-23T21:44:11.275Z",
+              "signature": "t+dNIUaoXX4T1/O8wgEhxO3DBjync0i9ARHiEECtUN0ZcEPxIQhFiUzfD1zfLyiCZb3tSOJLdYM9Z8RLsAnLCg=="
+            }
+          }
         }
       }
     }

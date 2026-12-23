@@ -54,22 +54,46 @@ The extension starts the server with the settings of its configuration in the pr
 | `--net-log <value>` | `COLLAB_NET_LOG` | labviewBenchmarkActor.busNetLog |
 | `--ui-root <value>` | `LBA_ECOSYSTEM_UI_ROOT` | labviewBenchmarkActor.ecosystemUiRoot |
 
-Without a capture root the capture tools and the `lba-capture` resources answer `Tool error: no capture root is configured`. An unknown switch, a switch without a value or a repeated switch ends the server before anything is read (the usage is printed on stderr, exit code 2); `--help` prints the usage.
+Without a capture root the capture tools and the `lba-capture` resources answer `Tool error: no capture root is configured`; the error names the switch that fixes it (`--capture-root <directory>`), because a client's model answers from the tool result alone. An unknown switch, a switch without a value or a repeated switch ends the server before anything is read (the usage is printed on stderr, exit code 2); `--help` prints the usage. `--verbose` (no value) prints the ready line on stderr; by default the server writes nothing there, since a client that loses the server process folds its stderr into the error text it shows.
 
 The `initialize` answer carries `instructions` for the client's model. They end with one sentence per setting this launch lacks (a missing capture root, missing bus hosts). Without a limit the text is:
 
-> This server exposes the tools of the labview-benchmark-actor extension on this host. Call get_host_capabilities first: it reports what the host, its LabVIEW and its lbabus coordination CLI can do, and its error result means the CLI is not installed here or not on PATH. get_benchmark_series returns the deterministic reference series. A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused. Results carry metadata and hashes only, never screen pixels.
+> This server exposes the tools of the labview-benchmark-actor extension on this host. Call get_host_capabilities first: it reports what the host, its LabVIEW and its lbabus coordination CLI can do, and its error result means the CLI is not installed here or not on PATH. get_benchmark_series returns the deterministic reference series. list_captures lists the assembled captures of this host's capture root (latest first) and get_server_info reports the server version and which launch settings are present. A result whose text starts with "Tool error:" is an answer, not a transport failure: it names what is missing or refused. Results carry metadata and hashes only, never screen pixels.
+
+### A client that reads its server list once at start (Nigel)
+
+NI Nigel (NI.NigelLocalService 9.21, the LabVIEW 2026 Q3 AI chat) keeps its list of MCP servers in `mcp.json` under `%LOCALAPPDATA%\National Instruments\NigelLocalService\` and reads it when its service starts. Measured on 23 December 2026 with this server:
+
+- After the entry of this server changes (a new version's command), stop the service process `NI.NigelLocalService.exe` and start it again from its folder; NI Discovery did not restart a stopped service within 40 seconds, and the service does not restart a server process that has ended.
+- The chat window then shows "Nigel chatbot error. Please restart the application.": close it and start `LVNigelChat.exe` again with its LabVIEW arguments (`--lv-version="26.3" --lv-bitness="x64"`).
+- At the service start the chat agent and the connection to this server are built in parallel; when the agent is built first the model has none of this server's tools and answers so ("I do not have access to a labview-benchmark-actor server"). The service log (`%ProgramData%\National Instruments\AIAssistants\Logs\AIAssistant.txt`) then shows the order; a second service start built them in the order that gives the tools. Ask `get_server_info` to confirm that the model reaches this server.
 
 ## Active capture resources
 
 The same server lists bounded, pathless `lba-capture://session/{runId}` metadata resources and supports `resources/read` for session state, ordered frame/sample batches, and explicitly requested PNG frames. Batch and frame URI templates are listed by `resources/templates/list`; frame reads require the SHA-256 returned by a batch. The extension passes its Global Storage root only through the stdio process environment. Reads never control capture. See ADR-0084 / LBA-REQ-101.
 When the `labviewBenchmarkActor.ecosystemUiRoot` setting names a checkout of the ecosystem-ui package (`ecosystem-ui-types`), the same server also lists `lba-ecosystem://ui/page` (`text/html`): the page that the package's `src/page.ts` renders for its `examples/reference-reading.ts`. The server loads those two files from that folder, which the extension passes only through the stdio process environment, and writes nothing. See ADR-0106 / LBA-REQ-143.
 
-The registry publishes 16 tools: 7 core tools and 9 folded corroboration grid tools.
+The registry publishes 18 tools: 9 core tools and 9 folded corroboration grid tools.
 
 ## `get_host_capabilities`
 
 Report what the current host can actually run for LabVIEW benchmarking (LabVIEW runtime + bitness, Docker engine, etc.) via the lbabus capabilities probe. Run this before proposing benchmark work.
+
+**Arguments:**
+
+_(no arguments)_
+
+## `get_server_info`
+
+Report the version of this labview-benchmark-actor MCP server and which launch settings are present (capture root, lbabus, ffmpeg, bus hosts, bus log, UI root), as states only. Call this to answer which version serves this host.
+
+**Arguments:**
+
+_(no arguments)_
+
+## `list_captures`
+
+List the assembled captures under this host's capture root, latest first (the capture that runId "latest" resolves to is marked). Metadata only: run ids, no pixels. An error result means no capture root is configured.
 
 **Arguments:**
 

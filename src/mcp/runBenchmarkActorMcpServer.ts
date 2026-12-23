@@ -11,15 +11,17 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { ClipRunner, clipFfmpegCommand, exportCaptureClip } from '../captureClip';
-import { appendCaptureMarker, buildAgentCueMarker, isTwinMarker, loadMarkerImageGrab, removeCaptureMarkerByRef, resolveCaptureDir } from '../captureMarkers';
+import { appendCaptureMarker, buildAgentCueMarker, isTwinMarker, listCaptureDirs, loadMarkerImageGrab, removeCaptureMarkerByRef, resolveCaptureDir } from '../captureMarkers';
 import {
   AddCaptureMarkerArgs,
+  BENCHMARK_ACTOR_MCP_PROTOCOL_VERSION,
+  BENCHMARK_ACTOR_MCP_SERVER_NAME,
   BenchmarkActorMcpToolDeps,
   ExportCaptureClipArgs,
   JsonRpcRequest,
@@ -30,7 +32,7 @@ import {
 } from '../mcp/benchmarkActorMcpServer';
 import { createActiveCaptureResourceProvider } from './activeCaptureEvidence';
 import { createEcosystemUiPageProvider } from './ecosystemUiPage';
-import { applyMcpLaunchSettings, parseMcpLaunchArgs, MCP_LAUNCH_USAGE } from './mcpLaunchSettings';
+import { applyMcpLaunchSettings, parseMcpLaunchArgs, MCP_LAUNCH_USAGE, MCP_VERBOSE_ENV } from './mcpLaunchSettings';
 
 const execFileAsync = promisify(execFile);
 
@@ -83,6 +85,55 @@ export function readServerVersion(root: string = repoRoot): string {
 
 export const MAX_SERIES_GPU_SAMPLES = 1000;
 
+/** At most this many captures in one list_captures answer (the latest first). */
+export const MAX_LISTED_CAPTURES = 200;
+
+/** What a tool error of a missing or absent capture root ends with: the switch that fixes it. A client's model
+ *  answers from the tool result alone (found through Nigel: it has no other instruction to quote), so the
+ *  remedy travels with the error. */
+export const CAPTURE_ROOT_REMEDY =
+  ' To read captures, start the server with --capture-root <directory> (or set LBA_CAPTURE_ROOT) pointing at an existing directory of assembled captures.';
+
+/** `Tool error: <text>.`: the error text is one sentence that ends with a period (the thrown messages carry none), then
+ *  the remedy when the capture root is what is missing, so that the remedy never runs on into the error's own words. */
+export function captureToolError(error: unknown, captureRoot: string): McpToolResult {
+  const remedy = String(captureRoot ?? '').trim() && existsSync(captureRoot) ? '' : CAPTURE_ROOT_REMEDY;
+  const text = errorText(error).trimEnd();
+  return { content: [{ type: 'text', text: `Tool error: ${text}${/[.!?]$/.test(text) ? '' : '.'}${remedy}` }], isError: true };
+}
+
+/** The assembled captures of the capture root, latest first (the order every "latest" answer uses). */
+export function listCaptures(captureRoot: string): McpToolResult {
+  try {
+    if (!String(captureRoot ?? '').trim() || !existsSync(captureRoot)) {
+      throw new Error('no capture root is configured or it does not exist');
+    }
+    const captures = listCaptureDirs(captureRoot);
+    return jsonResult({
+      schema: 'labview-benchmark-actor/capture-list@v1',
+      count: captures.length,
+      latest: captures.length > 0 ? captures[0].runId : null,
+      listed: Math.min(captures.length, MAX_LISTED_CAPTURES),
+      captures: captures.slice(0, MAX_LISTED_CAPTURES).map((capture, index) => ({ runId: capture.runId, latest: index === 0 }))
+    });
+  } catch (error) {
+    return captureToolError(error, captureRoot);
+  }
+}
+
+/** Which launch settings are present, as states only (a client shows the answer to its user: no path). */
+export function serverLaunchInfo(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const state = (value: unknown): string => (String(value ?? '').trim() ? 'present' : 'missing');
+  return {
+    captureRoot: state(env.LBA_CAPTURE_ROOT),
+    lbabus: state(env.LBA_LBABUS_PATH) === 'present' ? 'path given' : 'from PATH',
+    ffmpeg: state(env.LBA_FFMPEG_PATH),
+    netHosts: state(env.COLLAB_NET_HOSTS),
+    netLog: state(env.COLLAB_NET_LOG),
+    uiRoot: state(env.LBA_ECOSYSTEM_UI_ROOT)
+  };
+}
+
 /** The GPU series of one assembled local capture (metadata only), strided to at most 1000 samples. */
 export function captureGpuSeries(captureRoot: string, runId: string): Record<string, unknown> {
   const capture = resolveCaptureDir(captureRoot, runId);
@@ -111,7 +162,7 @@ export async function getBenchmarkSeries(
     try {
       capture = captureGpuSeries(captureRoot, args.runId);
     } catch (error) {
-      return { content: [{ type: 'text', text: `Tool error: capture ${args.runId} unavailable: ${errorText(error)}` }], isError: true };
+      return captureToolError(`capture ${args.runId} unavailable: ${errorText(error)}`, captureRoot);
     }
   }
   try {
@@ -159,16 +210,13 @@ export function postNoteArgs(message: string): string[] {
 function jsonResult(value: unknown): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
 }
-function toolError(error: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: `Tool error: ${errorText(error)}` }], isError: true };
-}
-
 /** The capture-mutating tools over LBA_CAPTURE_ROOT. Clips stay inside the capture directory; results are receipts. */
 export function createCaptureToolDeps(
   captureRoot: string,
   root: string = repoRoot,
   options: { run?: ClipRunner; ffmpeg?: string } = {}
 ): Pick<BenchmarkActorMcpToolDeps, 'exportCaptureClip' | 'addCaptureMarker' | 'removeCaptureMarker'> {
+  const captureError = (error: unknown): McpToolResult => captureToolError(error, captureRoot);
   return {
     async exportCaptureClip(args: ExportCaptureClipArgs): Promise<McpToolResult> {
       try {
@@ -176,7 +224,7 @@ export function createCaptureToolDeps(
         const { runId: _runId, ...clipOptions } = args;
         return jsonResult(await exportCaptureClip(dir, clipOptions, { ffmpeg: options.ffmpeg ?? clipFfmpegCommand(), run: options.run }));
       } catch (error) {
-        return toolError(error);
+        return captureError(error);
       }
     },
     async addCaptureMarker(args: AddCaptureMarkerArgs): Promise<McpToolResult> {
@@ -192,7 +240,7 @@ export function createCaptureToolDeps(
         if (twin >= 0) return jsonResult({ runId: capture.runId, markerIndex: twin, marker: existing[twin] });
         return jsonResult({ runId: capture.runId, markerIndex: count - 1, marker });
       } catch (error) {
-        return toolError(error);
+        return captureError(error);
       }
     },
     // LBA-REQ-115: one marker by id or index; the result names it and the count left.
@@ -203,7 +251,7 @@ export function createCaptureToolDeps(
         const removed = removeCaptureMarkerByRef(path.join(capture.dir, 'capture.json'), ref);
         return jsonResult({ runId: capture.runId, markerIndex: removed.index, marker: removed.marker, markers: removed.remaining });
       } catch (error) {
-        return toolError(error);
+        return captureError(error);
       }
     }
   };
@@ -215,8 +263,8 @@ export function describeLaunchLimits(env: NodeJS.ProcessEnv = process.env): stri
   const limits: string[] = [];
   if (!String(env.LBA_CAPTURE_ROOT ?? '').trim()) {
     limits.push(
-      'No capture root was given at launch, so export_capture_clip, add_capture_marker and remove_capture_marker ' +
-        'and the lba-capture resources answer "Tool error: no capture root is configured" until the server is ' +
+      'No capture root was given at launch, so list_captures, export_capture_clip, add_capture_marker and ' +
+        'remove_capture_marker and the lba-capture resources answer "Tool error: no capture root is configured" until the server is ' +
         'started with --capture-root (or LBA_CAPTURE_ROOT).'
     );
   }
@@ -234,6 +282,8 @@ export function createServerDeps(): BenchmarkActorMcpToolDeps {
   return {
     serverVersion: readServerVersion(),
     limits: describeLaunchLimits(),
+    getServerInfo: () => Promise.resolve(jsonResult({ name: BENCHMARK_ACTOR_MCP_SERVER_NAME, version: readServerVersion(), protocolVersion: BENCHMARK_ACTOR_MCP_PROTOCOL_VERSION, launch: serverLaunchInfo() })),
+    listCaptures: () => Promise.resolve(listCaptures(captureRoot)),
     getHostCapabilities: () => runLbabus(['capabilities'], 15000),
     getBenchmarkSeries: (args) => getBenchmarkSeries(repoRoot, args, captureRoot),
     ...createCaptureToolDeps(captureRoot),
@@ -343,7 +393,11 @@ export async function runBenchmarkActorMcpServer(argv: readonly string[] = proce
       dispatchLineSafely(buffer, deps);
     }
   });
-  process.stderr.write('labview-benchmark-actor MCP server ready (stdio, newline-delimited JSON-RPC)\n');
+  // Quiet by default: a client folds a server's stderr into its error text (found through Nigel), so the ready
+  // line is printed only on request (`--verbose`).
+  if (process.env[MCP_VERBOSE_ENV] === '1') {
+    process.stderr.write('labview-benchmark-actor MCP server ready (stdio, newline-delimited JSON-RPC)\n');
+  }
   return undefined;
 }
 
