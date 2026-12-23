@@ -290,9 +290,15 @@
       "purposes": ["visual"]
     },
     {
-      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3DV31oy35T3oOvK82KanOqgB6rrEKUm3Q6t743bfhcc=\n-----END PUBLIC KEY-----\n",
-      "validFrom": "3.2.3",
-      "validThrough": "3.2.3",
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZIMUgnXs4FMc7x/VnGIEzVg/BzRg07ALs6ovMwd5+rU=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.3.0",
+      "validThrough": "3.3.0",
+      "purposes": ["visual"]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAyb1ukrwM2wOmRtVzVJ86+X6akKBALhUhirWjU4PTVo8=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.3.0",
+      "validThrough": "3.3.0",
       "purposes": ["quorum"]
     }
   ]
