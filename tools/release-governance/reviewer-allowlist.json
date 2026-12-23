@@ -317,7 +317,7 @@
         "quorum"
       ]
     },
-        {
+    {
       "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZ/x0blziD4O86nZgip2gPKg/C5hDf2EBd2jS8Ytd2Ic=\n-----END PUBLIC KEY-----\n",
       "validFrom": "3.5.0",
       "validThrough": "3.5.0",
@@ -325,7 +325,7 @@
         "visual"
       ]
     },
-        {
+    {
       "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPxdamvfiT2TiikT/nIQK/AjqNaf6L+P8A3bSE4AQRHc=\n-----END PUBLIC KEY-----\n",
       "validFrom": "3.5.0",
       "validThrough": "3.5.0",
