@@ -532,6 +532,30 @@ const seriesOk = await server.getBenchmarkSeries();
 assert(!seriesOk.isError && /benchmark-series@v1/.test(seriesOk.content[0].text), 'getBenchmarkSeries reads the real bundled series by default');
 assert(server.errorText('a bare string') === 'a bare string', 'errorText passes a non-Error throwable through as a string');
 assert(server.errorText(new Error('boom')) === 'boom', 'errorText unwraps an Error to its message');
+// A system error is named by its code, never by its message (which names the file by its path): a client's model
+// quotes an error text verbatim (local judge, built commit of 3.5.0).
+const unreadable = Object.assign(
+  new Error("EPERM: operation not permitted, open 'C:\\Users\\someone\\captures\\run-1\\capture.json'"),
+  { code: 'EPERM' }
+);
+assert(server.errorText(unreadable) === 'EPERM', 'errorText names a system error by its code');
+const unreadableResult = server.captureToolError(unreadable, tmpdir());
+assert(
+  !unreadableResult.content[0].text.includes('C:\\Users') && unreadableResult.content[0].text === 'Tool error: EPERM.',
+  `captureToolError of a system error names no path, got: ${JSON.stringify(unreadableResult)}`
+);
+const unreadableNoRoot = server.captureToolError(unreadable, '');
+assert(/start the server with --capture-root/.test(unreadableNoRoot.content[0].text), 'captureToolError of a system error without a capture root still names the remedy');
+// A CLI failure without output names its exit or its signal, never the command line (the spawn error repeats it).
+const failedCli = Object.assign(new Error('Command failed: lbabus net poll --log C:\\Users\\someone\\net.log --tail 5'), { status: 3 });
+assert(
+  !server.cliFailureDetail(failedCli).includes('C:\\Users') && server.cliFailureDetail(failedCli) === 'the command failed (exit 3) without output',
+  `cliFailureDetail names the exit without the command line, got: ${server.cliFailureDetail(failedCli)}`
+);
+assert(
+  server.cliFailureDetail(Object.assign(new Error('Command failed: lbabus net poll'), { killed: true, signal: 'SIGTERM' })) === 'the command failed (stopped with SIGTERM) without output',
+  'cliFailureDetail names the signal of a killed command'
+);
 const savedNetHosts = process.env.COLLAB_NET_HOSTS;
 const savedNetLog = process.env.COLLAB_NET_LOG;
 process.env.COLLAB_NET_HOSTS = ' 127.0.0.1:7420 ';

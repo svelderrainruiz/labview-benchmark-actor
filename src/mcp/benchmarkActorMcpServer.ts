@@ -314,8 +314,14 @@ function failure(id: number | string | null, code: number, message: string): Jso
   return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/** The text of an error for a tool answer. A system error (a file that cannot be read, a link that cannot be
+ *  followed) is named by its code, never by its message: the message names the file by its path, and a client's
+ *  model quotes an error text verbatim. Any other error is named by its message, a non-Error throwable by its
+ *  string. */
+export function errorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && code.length > 0 ? code : error.message;
 }
 
 /** Normalize a folded extra-tool return value into an MCP tool result (wrap a plain value as pretty JSON). */
@@ -581,7 +587,7 @@ export async function handleBenchmarkActorMcpMessage(
         } catch (error) {
           // A page provider that fails while listing or reading is a failure of the request, not a miss: it is
           // answered as a JSON-RPC error of its own code naming the cause, apart from the code of a miss.
-          return failure(id, MCP_RESOURCE_READ_FAILED, `resource read failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+          return failure(id, MCP_RESOURCE_READ_FAILED, `resource read failed: ${error instanceof Error ? `${error.name}: ${errorText(error)}` : String(error)}`);
         }
       } else {
         contents = await resourceContentsOf(deps.captureResources, params.uri);
