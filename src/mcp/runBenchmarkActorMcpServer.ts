@@ -52,7 +52,9 @@ export { errorText };
  *  that stopped it, never the message of the spawn, which repeats the command line with its arguments (the
  *  path of the net log can be among them). */
 export function cliFailureDetail(err: NodeJS.ErrnoException & { status?: number | null; signal?: string | null }): string {
-  const how = err.signal ? `stopped with ${err.signal}` : `exit ${err.status ?? 'unknown'}`;
+  const how = err.signal
+    ? `stopped with ${err.signal}`
+    : typeof err.status === 'number' ? `exit ${err.status}` : 'no exit status';
   return `the command failed (${how}) without output`;
 }
 

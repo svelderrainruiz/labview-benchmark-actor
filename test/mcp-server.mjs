@@ -536,9 +536,23 @@ assert(server.errorText(new Error('boom')) === 'boom', 'errorText unwraps an Err
 // quotes an error text verbatim (local judge, built commit of 3.5.0).
 const unreadable = Object.assign(
   new Error("EPERM: operation not permitted, open 'C:\\Users\\someone\\captures\\run-1\\capture.json'"),
-  { code: 'EPERM' }
+  { errno: -4048, code: 'EPERM' }
 );
 assert(server.errorText(unreadable) === 'EPERM', 'errorText names a system error by its code');
+let realSystem = null;
+try {
+  readFileSync(tmpdir());
+} catch (error) {
+  realSystem = error;
+}
+assert(
+  realSystem && server.errorText(realSystem) === realSystem.code && !server.errorText(realSystem).includes(tmpdir()),
+  `errorText names a real system error (${realSystem && realSystem.code}) by its code only, got: ${server.errorText(realSystem)}`
+);
+assert(
+  server.errorText(Object.assign(new Error('Custom Error'), { code: 'CUSTOM' })) === 'Custom Error',
+  'errorText names an error that is not a system error by its message, even when it has a code'
+);
 const unreadableResult = server.captureToolError(unreadable, tmpdir());
 assert(
   !unreadableResult.content[0].text.includes('C:\\Users') && unreadableResult.content[0].text === 'Tool error: EPERM.',
@@ -555,6 +569,11 @@ assert(
 assert(
   server.cliFailureDetail(Object.assign(new Error('Command failed: lbabus net poll'), { killed: true, signal: 'SIGTERM' })) === 'the command failed (stopped with SIGTERM) without output',
   'cliFailureDetail names the signal of a killed command'
+);
+assert(
+  server.cliFailureDetail(Object.assign(new Error('Command failed: lbabus net poll'), { status: null, signal: null })) ===
+    'the command failed (no exit status) without output',
+  'cliFailureDetail names a failure with no exit status as such, never as "exit null"'
 );
 const savedNetHosts = process.env.COLLAB_NET_HOSTS;
 const savedNetLog = process.env.COLLAB_NET_LOG;
