@@ -6,6 +6,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+### Fixed
+
+- The answer of a capture the server's user cannot read ended with `Ask for read access to that capture, or
+  name a run id whose list_captures entry says readable true.` while a readable capture existed: `latest` was
+  the unreadable capture and the answer gave no way to a readable one short of a second `list_captures` call
+  (found by using the 3.5.3 server from the Nigel AI chat client on 24 December 2026). When the capture root
+  holds a capture the server's user can read, every capture tool's answer now ends with
+  `The newest capture that is readable now is <run id>.`; with no readable capture the answer is unchanged.
+  A run id is named, never a path (ADR-0100).
+
 ## [3.5.3] - 2026-12-24
 
 ### Fixed
