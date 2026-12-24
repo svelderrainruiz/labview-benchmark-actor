@@ -314,14 +314,26 @@ function failure(id: number | string | null, code: number, message: string): Jso
   return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
-/** The text of an error for a tool answer. A system error (a file that cannot be read, a link that cannot be
- *  followed) is named by its code, never by its message: the message names the file by its path, and a client's
- *  model quotes an error text verbatim. Any other error is named by its message, a non-Error throwable by its
- *  string. */
+/** A system error code as Node names it: an upper-case token such as EPERM, ENOENT or UNKNOWN. A token of this
+ *  shape cannot hold a path. */
+const SYSTEM_ERROR_CODE = /^(E[A-Z0-9_]{1,63}|UNKNOWN|EOF)$/;
+
+/** The code of a system error, else undefined. A system error, as Node raises it from the operating system,
+ *  carries its code in its message ("EPERM: operation not permitted, open '<path>'"; "spawn <program> ENOENT"):
+ *  the message names the file or the program by its path, so only the code is returned. */
+function systemErrorCode(error: Error): string | undefined {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (typeof code !== 'string' || !SYSTEM_ERROR_CODE.test(code)) return undefined;
+  const message = error.message;
+  return message.includes(`${code}:`) || message.endsWith(` ${code}`) ? code : undefined;
+}
+
+/** The text of an error for a tool answer: a system error by its code (a token that cannot hold a path), any
+ *  other error by its message, with or without a code property of its own, a non-Error throwable by its string.
+ *  A client's model quotes an error text verbatim. */
 export function errorText(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
-  const code = (error as NodeJS.ErrnoException).code;
-  return typeof code === 'string' && code.length > 0 ? code : error.message;
+  return systemErrorCode(error) ?? error.message;
 }
 
 /** Normalize a folded extra-tool return value into an MCP tool result (wrap a plain value as pretty JSON). */

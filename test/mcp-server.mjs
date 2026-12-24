@@ -536,13 +536,38 @@ assert(server.errorText(new Error('boom')) === 'boom', 'errorText unwraps an Err
 // quotes an error text verbatim (local judge, built commit of 3.5.0).
 const unreadable = Object.assign(
   new Error("EPERM: operation not permitted, open 'C:\\Users\\someone\\captures\\run-1\\capture.json'"),
-  { code: 'EPERM' }
+  { code: 'EPERM', errno: null }
 );
 assert(server.errorText(unreadable) === 'EPERM', 'errorText names a system error by its code');
+let realSystem = null;
+try {
+  readFileSync(tmpdir());
+} catch (error) {
+  realSystem = error;
+}
+assert(
+  realSystem && server.errorText(realSystem) === realSystem.code && !server.errorText(realSystem).includes(tmpdir()),
+  `errorText names a real system error (${realSystem && realSystem.code}) by its code only, got: ${server.errorText(realSystem)}`
+);
 const unreadableResult = server.captureToolError(unreadable, tmpdir());
 assert(
   !unreadableResult.content[0].text.includes('C:\\Users') && unreadableResult.content[0].text === 'Tool error: EPERM.',
   `captureToolError of a system error names no path, got: ${JSON.stringify(unreadableResult)}`
+);
+// A system error carries its code in its message, as Node writes it (also for a program that cannot be started,
+// and inside a wrapped message); an error whose message does not carry its code keeps its message.
+assert(server.errorText(Object.assign(new Error('spawn C:\\Users\\someone\\lbabus.exe ENOENT'), { code: 'ENOENT' })) === 'ENOENT', 'errorText names a program that cannot be started by its code');
+assert(
+  server.errorText(Object.assign(new Error('cannot read the capture: EPERM: operation not permitted, open C:\\Users\\someone\\capture.json'), { code: 'EPERM' })) === 'EPERM',
+  'errorText names a wrapped system error by its code'
+);
+assert(
+  server.errorText(Object.assign(new Error('Custom Error'), { code: 'CUSTOM' })) === 'Custom Error' &&
+    server.errorText(Object.assign(new Error('Custom Error'), { code: 'random', errno: -1 })) === 'Custom Error' &&
+    server.errorText(Object.assign(new Error('Custom logic failed'), { code: 'ERR_CUSTOM' })) === 'Custom logic failed' &&
+    server.errorText(Object.assign(new Error('Custom Logic'), { code: 'UNKNOWN' })) === 'Custom Logic' &&
+    server.errorText(Object.assign(new Error('Custom Error'), { code: 'C:\\Users\\someone' })) === 'Custom Error',
+  'errorText names an error whose message does not carry its code by its message, whatever its code property'
 );
 const unreadableNoRoot = server.captureToolError(unreadable, '');
 assert(/start the server with --capture-root/.test(unreadableNoRoot.content[0].text), 'captureToolError of a system error without a capture root still names the remedy');
@@ -555,6 +580,11 @@ assert(
 assert(
   server.cliFailureDetail(Object.assign(new Error('Command failed: lbabus net poll'), { killed: true, signal: 'SIGTERM' })) === 'the command failed (stopped with SIGTERM) without output',
   'cliFailureDetail names the signal of a killed command'
+);
+assert(
+  server.cliFailureDetail(Object.assign(new Error('Command failed: lbabus net poll'), { status: null, signal: null })) ===
+    'the command failed (no exit status) without output',
+  'cliFailureDetail names a failure with no exit status as such, never as "exit null"'
 );
 const savedNetHosts = process.env.COLLAB_NET_HOSTS;
 const savedNetLog = process.env.COLLAB_NET_LOG;
