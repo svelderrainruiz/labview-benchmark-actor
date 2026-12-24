@@ -582,6 +582,23 @@ assert(
 );
 const unreadableResultText = server.captureToolError(new Error(unreadableText), tmpdir());
 assert(unreadableResultText.content[0].text === `Tool error: ${unreadableText}`, 'the unreadable-capture error is quoted once, with one period');
+// Found through Nigel (3.5.3): `latest` was a capture the user could not read while a readable capture existed, and the
+// answer named no way to that capture. With a readable capture the text ends with the newest one; without one it is unchanged.
+const readableRunId = 'b6e0594b-f695-4697-9670-9deb7fa5afb9';
+const unreadableWayOn = server.captureUnavailableText('357ce805-1111-4222-8333-444455556666', 'EPERM', readableRunId);
+assert(
+  unreadableWayOn === `${unreadableText} The newest capture that is readable now is ${readableRunId}.`,
+  `captureUnavailableText ends with the newest readable capture when one is given, got: ${unreadableWayOn}`
+);
+assert(
+  server.captureUnavailableText('x', 'EACCES', undefined) ===
+    "capture x unavailable: the server's user cannot read it (EACCES). Ask for read access to that capture, or name a run id whose list_captures entry says readable true.",
+  'without a readable capture the text names none'
+);
+assert(
+  server.newestReadableCaptureRunId('') === undefined && server.newestReadableCaptureRunId(join(tmpdir(), 'no-such-capture-root')) === undefined,
+  'no capture root, no readable capture'
+);
 assert(server.captureIsReadable(tmpdir()) === false, 'a directory without a capture record is not a readable capture');
 assert(/readable says whether the server can read each capture/.test(core.BENCHMARK_ACTOR_MCP_TOOLS.find((t) => t.name === 'list_captures').description), 'the list_captures description tells the model what readable means');
 // A CLI failure without output names its exit or its signal, never the command line (the spawn error repeats it).

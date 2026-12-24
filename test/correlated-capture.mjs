@@ -870,9 +870,13 @@ const click = (frameIndex, admitted = true, extra = {}) => ({ id: `m-${frameInde
   // share a time (measured on Windows: most pairs written back to back do), and the order then falls to the
   // name; the denied capture is made the latest by a wide margin.
   utimesSync(join(denied.dir, 'capture-meta.json'), 4102444800, 4102444800);
+  // Found through Nigel (3.5.3): the error also names the newest capture the server's user can read, when there is
+  // one; `odd` is made the newest readable capture by a wide margin.
+  utimesSync(join(odd.dir, 'capture-meta.json'), 4102444700, 4102444700);
   const deniedText = new RegExp(
     `^Tool error: capture ${denied.uuid} unavailable: the server's user cannot read it \\((EPERM|EACCES)\\)\\. ` +
-      'Ask for read access to that capture, or name a run id whose list_captures entry says readable true\\.$'
+      'Ask for read access to that capture, or name a run id whose list_captures entry says readable true\\. ' +
+      `The newest capture that is readable now is ${odd.uuid}\\.$`
   );
   if (process.platform === 'win32') execFileSync('icacls', [deniedFile, '/deny', `${process.env.USERNAME}:R`], { stdio: 'ignore' });
   else chmodSync(deniedFile, 0o000);
@@ -885,6 +889,7 @@ const click = (frameIndex, admitted = true, extra = {}) => ({ id: `m-${frameInde
           listed.captures.filter((capture) => capture.runId !== denied.uuid).every((capture) => capture.readable === true),
         'list_captures marks the one capture the server cannot read and no other'
       );
+      assert(runner.newestReadableCaptureRunId(capRoot) === odd.uuid, 'the newest readable capture is named from the list order');
       const deniedDeps = runner.createCaptureToolDeps(capRoot);
       const deniedAnswers = [
         ['get_benchmark_series by id', await runner.getBenchmarkSeries(undefined, { runId: denied.uuid }, capRoot)],
