@@ -258,7 +258,17 @@ export function removeCaptureMarkerByRef(
     const holders = markers
       .map((m, i) => (m && typeof m === 'object' && (m as Record<string, unknown>).id === ref.id ? i : -1))
       .filter((i) => i >= 0);
-    if (holders.length === 0) throw new Error(`no marker has id ${JSON.stringify(ref.id)}`);
+    if (holders.length === 0) {
+      // Name a way on (ADR-0045): no tool lists a capture's markers, so the refusal lists what the capture holds.
+      const known = markers
+        .map((m, i) => `index ${i} id ${JSON.stringify(m && typeof m === 'object' ? (m as Record<string, unknown>).id ?? null : null)}`)
+        .join(', ');
+      throw new Error(
+        known.length > 0
+          ? `no marker has id ${JSON.stringify(ref.id)}; the capture has ${markers.length} marker(s): ${known}. Give one of these ids, or a markerIndex`
+          : `no marker has id ${JSON.stringify(ref.id)}; the capture has 0 marker(s). Add a marker first`
+      );
+    }
     if (holders.length > 1) throw new Error(`id ${JSON.stringify(ref.id)} is held by markers ${holders.join(', ')}; give markerIndex instead`);
     index = holders[0];
   }
