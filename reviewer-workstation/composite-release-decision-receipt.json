@@ -7,8 +7,8 @@
   "candidate": {
     "component": "extension",
     "version": "3.5.1",
-    "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
-    "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
+    "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+    "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
   },
   "staged": {
     "drive": "await-agent-reply",
@@ -17,19 +17,19 @@
     "candidate": {
       "component": "extension",
       "version": "3.5.1",
-      "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
-      "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
+      "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+      "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
     },
     "frame": {
       "transport": "TCP",
       "remote": "127.0.0.1:49674",
-      "ts": "2026-12-23T23:35:46.205Z",
+      "ts": "2026-12-24T00:15:07.176Z",
       "senderId": "WIN",
       "seq": "2",
       "type": "DONE",
-      "task": "stage-3.5.1-4477d8c-json",
+      "task": "stage-3.5.1-b4bf950-json",
       "ackOf": null,
-      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.5.1\",\"commit\":\"4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc\",\"vsixSha256\":\"ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730\"}}"
+      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.5.1\",\"commit\":\"b4bf95075e6d95b57ecc7523c06b6f3c5b196596\",\"vsixSha256\":\"ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d\"}}"
     }
   },
   "machine": {
@@ -45,7 +45,7 @@
       "consensusVerdict": "pass",
       "consensus": {
         "version": "3.5.1",
-        "sourceCommit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
+        "sourceCommit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
         "verdict": "pass",
         "seriesHash": "7ad1c75d08244013d339c3f256fd14220a2df7cea56d5be5b38af2d82d68efaa",
         "pngSha256": null,
@@ -64,7 +64,7 @@
       {
         "schema": "labview-benchmark-actor/acg-human-signoff-v1",
         "subject": {
-          "verdictDigest": "3575a25c1fc6d2826162cdb942b9746d3fff387b9d4af11cd3e3e9bf0b52e0a1",
+          "verdictDigest": "e145df31191c5081df7a2af4abb971bba6ac1757852fab284fa9782dd155795b",
           "consensusVerdict": "pass"
         },
         "reviewer": "reviewer@vi-tech.nl",
@@ -72,8 +72,8 @@
         "station": "WINDOWS_VM",
         "algorithm": "ed25519",
         "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAM6bqufFWD818fhsx2T0fojIIGe1NU61r4WYB2CwV1hQ=\n-----END PUBLIC KEY-----\n",
-        "signedAt": "2026-12-23T23:39:23.435Z",
-        "signature": "BzZ4x1gmkpJiQ7y/T248AuT9vx2v4gzTTcyFEwVYwM9vhBdo2kabAQdQxObtF9KmWxApfPNWMW0psInKJOihCQ=="
+        "signedAt": "2026-12-24T00:18:50.152Z",
+        "signature": "Z++wBpvMKtQVx3r3OTAmUsmo2/Lz5JM6jDyvNNeLdlIniQeFySon2qHVXaZpVKXB9oNQRNwRb+2Hqvb2LSJBCQ=="
       }
     ]
   },
@@ -83,43 +83,43 @@
       "target": {
         "component": "extension",
         "version": "3.5.1",
-        "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
-        "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
+        "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+        "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
       },
       "verdict": "pass",
       "reviewer": "reviewer@vi-tech.nl",
       "station": "WINDOWS_VM",
-      "notes": "Candidate 4477d8c: the 3.5.1 content, a system error is named by its code and never by its path (pull request 290); VSIX sha256 ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730. | route: ui (windows-sandbox sign-release.ps1)",
+      "notes": "3.5.1 at b4bf950: the fix of the judge finding at the built commit of 3.5.0, refined by pull request 292 (a system error is an error whose message carries its code; a CLI failure with no exit status is named as such); MCP tool answers checked through the UI route of the sandboxed reviewer station: no tool text names a host path; the extension's views (Launch Frame Correlator, series panels) load as in 3.5.0; no visual change against 3.5.0 was expected and none was found. | route: ui (windows-sandbox sign-release.ps1)",
       "evidence": [
         {
           "kind": "cross-plane-run",
-          "ref": "51463501705"
+          "ref": "51470047277"
         },
         {
           "kind": "attestation-sha256",
-          "ref": "8861140ba5b896ff1c12c18718fd122f5c0f4ff78043d0cb7f102090c0c9bb05"
+          "ref": "644a90aacab79a4a1f0b7fb53669e23396f9d1d6a5b833ae30263888700bacbf"
         },
         {
           "kind": "windows-stage",
-          "ref": "stage-3.5.1-4477d8c-json"
+          "ref": "stage-3.5.1-b4bf950-json"
         },
         {
           "kind": "reviewer-infrastructure-receipt-sha256",
           "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
         }
       ],
-      "renderedAt": "2026-12-23T23:38:58.380Z"
+      "renderedAt": "2026-12-24T00:18:26.107Z"
     },
     "signOff": {
       "schema": "labview-benchmark-actor/acg-human-signoff-v1",
       "subject": {
-        "verdictDigest": "29cc5225d1c9cd4032056c0cd57167973091a6b0267b0d3d89d2396a3322ae48",
+        "verdictDigest": "6d9579ea5b862b9afdc5906a1b72a46b71fff5c6d722970ea3af3f312a31e88e",
         "consensusVerdict": "pass",
         "target": {
           "component": "extension",
           "version": "3.5.1",
-          "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
-          "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
+          "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+          "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
         }
       },
       "reviewer": "reviewer@vi-tech.nl",
@@ -127,8 +127,8 @@
       "station": "WINDOWS_VM",
       "algorithm": "ed25519",
       "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAbR9m2RiW8DHcWq4VzW+qX/QSRTtFFXveA967L2hhA04=\n-----END PUBLIC KEY-----\n",
-      "signedAt": "2026-12-23T23:38:58.382Z",
-      "signature": "O8IlTH3HHAGW2p20tTf/3kP0nn8BoRahju9QnRdcJy9etfP5ky2fiC8BmBQUmr+IHC8zQkia2K3VmIrfGuOKAA=="
+      "signedAt": "2026-12-24T00:18:26.109Z",
+      "signature": "Xmxjsj3S5Tg8Qow1TgHvuhO5Z/YqiRjLt9rle/mEhp9nB2vWKRcaNA1F+jH/z8CxbynKh6jiB9YarjTUjFV+Cw=="
     }
   },
   "reviewerAllowlist": {
@@ -608,5 +608,5 @@
     "compositeReleaseProven": true,
     "reason": "both gates publish for extension 3.5.1: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
   },
-  "digest": "ebc27cc32f083ebc20306ffcc8cab023bd8fb98fd0320b985fc684509e22b0ac"
+  "digest": "3d6a9106cfe293eec283f8dae3146f9d22a67c894d6ddbbd459b766b23b34bd9"
 }

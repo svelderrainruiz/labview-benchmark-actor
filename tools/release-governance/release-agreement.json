@@ -2028,15 +2028,15 @@
           "signoffs": {
             "WIN": {
               "agreed": true,
-              "reviewedCommit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
-              "at": "2026-12-23T23:43:36.833Z",
-              "note": "Offline Windows Sandbox staged exact VSIX SHA-256 ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730 and emitted correlated DONE stage-3.5.1-4477d8c-json over loopback (ADR-0096)"
+              "reviewedCommit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+              "at": "2026-12-24T00:19:33.729Z",
+              "note": "windows-2022 and windows-2025 concurred (run 51470047277); VSIX sha256 ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d reproduced on windows-latest (run 51470053707) and staged in the offline Windows Sandbox (stage-3.5.1-b4bf950-json)"
             },
             "LINUX": {
               "agreed": true,
-              "reviewedCommit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
-              "at": "2026-12-23T23:43:36.833Z",
-              "note": "Cross-plane corroboration run 51463501705 and attestation 8861140ba5b896ff1c12c18718fd122f5c0f4ff78043d0cb7f102090c0c9bb05 passed on ubuntu-22.04, ubuntu-24.04, windows-2022 and windows-2025 at 4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc; repro run 51463505594 reproduced ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730 on ubuntu-latest and windows-latest"
+              "reviewedCommit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+              "at": "2026-12-24T00:19:33.729Z",
+              "note": "ubuntu-22.04 and ubuntu-24.04 concurred (quorum pass, 4 of 4 witnesses, run 51470047277 at b4bf95075e6d95b57ecc7523c06b6f3c5b196596); VSIX sha256 ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d reproduced on ubuntu-latest (run 51470053707)"
             }
           },
           "visualReview": {
@@ -2045,43 +2045,43 @@
               "target": {
                 "component": "extension",
                 "version": "3.5.1",
-                "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
-                "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
+                "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+                "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
               },
               "verdict": "pass",
               "reviewer": "reviewer@vi-tech.nl",
               "station": "WINDOWS_VM",
-              "notes": "Candidate 4477d8c: the 3.5.1 content, a system error is named by its code and never by its path (pull request 290); VSIX sha256 ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730. | route: ui (windows-sandbox sign-release.ps1)",
+              "notes": "3.5.1 at b4bf950: the fix of the judge finding at the built commit of 3.5.0, refined by pull request 292 (a system error is an error whose message carries its code; a CLI failure with no exit status is named as such); MCP tool answers checked through the UI route of the sandboxed reviewer station: no tool text names a host path; the extension's views (Launch Frame Correlator, series panels) load as in 3.5.0; no visual change against 3.5.0 was expected and none was found. | route: ui (windows-sandbox sign-release.ps1)",
               "evidence": [
                 {
                   "kind": "cross-plane-run",
-                  "ref": "51463501705"
+                  "ref": "51470047277"
                 },
                 {
                   "kind": "attestation-sha256",
-                  "ref": "8861140ba5b896ff1c12c18718fd122f5c0f4ff78043d0cb7f102090c0c9bb05"
+                  "ref": "644a90aacab79a4a1f0b7fb53669e23396f9d1d6a5b833ae30263888700bacbf"
                 },
                 {
                   "kind": "windows-stage",
-                  "ref": "stage-3.5.1-4477d8c-json"
+                  "ref": "stage-3.5.1-b4bf950-json"
                 },
                 {
                   "kind": "reviewer-infrastructure-receipt-sha256",
                   "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
                 }
               ],
-              "renderedAt": "2026-12-23T23:38:58.380Z"
+              "renderedAt": "2026-12-24T00:18:26.107Z"
             },
             "signOff": {
               "schema": "labview-benchmark-actor/acg-human-signoff-v1",
               "subject": {
-                "verdictDigest": "29cc5225d1c9cd4032056c0cd57167973091a6b0267b0d3d89d2396a3322ae48",
+                "verdictDigest": "6d9579ea5b862b9afdc5906a1b72a46b71fff5c6d722970ea3af3f312a31e88e",
                 "consensusVerdict": "pass",
                 "target": {
                   "component": "extension",
                   "version": "3.5.1",
-                  "commit": "4477d8cf0905a5a5db9de0b3d8ad9da8d32b0ddc",
-                  "vsixSha256": "ca854ddd82aa71ab82281a05ef2d0834bac15ec19be8341ab277687603994730"
+                  "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+                  "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
                 }
               },
               "reviewer": "reviewer@vi-tech.nl",
@@ -2089,8 +2089,8 @@
               "station": "WINDOWS_VM",
               "algorithm": "ed25519",
               "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAbR9m2RiW8DHcWq4VzW+qX/QSRTtFFXveA967L2hhA04=\n-----END PUBLIC KEY-----\n",
-              "signedAt": "2026-12-23T23:38:58.382Z",
-              "signature": "O8IlTH3HHAGW2p20tTf/3kP0nn8BoRahju9QnRdcJy9etfP5ky2fiC8BmBQUmr+IHC8zQkia2K3VmIrfGuOKAA=="
+              "signedAt": "2026-12-24T00:18:26.109Z",
+              "signature": "Xmxjsj3S5Tg8Qow1TgHvuhO5Z/YqiRjLt9rle/mEhp9nB2vWKRcaNA1F+jH/z8CxbynKh6jiB9YarjTUjFV+Cw=="
             }
           }
         }
