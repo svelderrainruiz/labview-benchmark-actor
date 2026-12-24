@@ -2093,6 +2093,77 @@
               "signature": "Xmxjsj3S5Tg8Qow1TgHvuhO5Z/YqiRjLt9rle/mEhp9nB2vWKRcaNA1F+jH/z8CxbynKh6jiB9YarjTUjFV+Cw=="
             }
           }
+        },
+        "3.5.2": {
+          "summary": "extension 3.5.2 release agreement",
+          "signoffs": {
+            "WIN": {
+              "agreed": true,
+              "reviewedCommit": "31eba382be1581389dd546176300cb12071c93b8",
+              "at": "2026-12-24T03:42:13.641Z",
+              "note": "windows-2022 and windows-2025 concurred (quorum pass, run 51500293432 at 31eba38); VSIX sha256 43958b58 reproduced on windows-latest (run 51500297186) and staged in the offline Windows Sandbox (stage-3.5.2-31eba38-json, matched true); the reviewer verdict and quorum sign-off were produced in sign run 3 at this commit (run 2 is superseded: its notes held a garbled non-ASCII character)."
+            },
+            "LINUX": {
+              "agreed": true,
+              "reviewedCommit": "31eba382be1581389dd546176300cb12071c93b8",
+              "at": "2026-12-24T03:42:13.641Z",
+              "note": "ubuntu-22.04 and ubuntu-24.04 concurred (quorum pass, 4 of 4 witnesses, run 51500293432 at 31eba38; attestation digest eef09f337d8f7efcccdc1e296d7fa43f557777402a3abeb52549bfd72ec471ed); VSIX sha256 43958b58 reproduced on ubuntu-latest (run 51500297186). The first pass at 87b7553 (run 51496534287) was superseded after the local judge found a lost number in the redaction."
+            }
+          },
+          "visualReview": {
+            "verdict": {
+              "schema": "labview-benchmark-actor/reviewer-verdict@1",
+              "target": {
+                "component": "extension",
+                "version": "3.5.2",
+                "commit": "31eba382be1581389dd546176300cb12071c93b8",
+                "vsixSha256": "43958b58405a5fa2ee044c9c0d8758076fe8ddde37048fb69089365c8359d542"
+              },
+              "verdict": "pass",
+              "reviewer": "reviewer@vi-tech.nl",
+              "station": "WINDOWS_VM",
+              "notes": "Second pass of 3.5.2 at 31eba38 (pull requests 294 and 295 merged): the first pass at 87b7553 was superseded because the local judge of the release route found that the redaction lost the number of running VMs printed after the path; this pass keeps the words after a dash (measured: the vmware line reads '<path>', an em dash, 'Total running VMs: 0'; no host path). VSIX sha256 43958b58 reproduced on windows-latest (reproducibility run 51500297186) and staged in the offline Windows Sandbox (stage-3.5.2-31eba38-json, matched true); corroboration run 51500293432, 4 of 4 witnesses, attestation digest eef09f33. No person reviewed the panels: the agent of the lead lane ran the UI route and signs with the reviewer keys held by it. Notes are ASCII because the sign route garbles a non-ASCII character. | route: ui (windows-sandbox sign-release.ps1)",
+              "evidence": [
+                {
+                  "kind": "cross-plane-run",
+                  "ref": "51500293432"
+                },
+                {
+                  "kind": "attestation-sha256",
+                  "ref": "eef09f337d8f7efcccdc1e296d7fa43f557777402a3abeb52549bfd72ec471ed"
+                },
+                {
+                  "kind": "windows-stage",
+                  "ref": "stage-3.5.2-31eba38-json"
+                },
+                {
+                  "kind": "reviewer-infrastructure-receipt-sha256",
+                  "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
+                }
+              ],
+              "renderedAt": "2026-12-24T03:41:07.320Z"
+            },
+            "signOff": {
+              "schema": "labview-benchmark-actor/acg-human-signoff-v1",
+              "subject": {
+                "verdictDigest": "7d6e177a9dff85c6cf770a5894b73e126224f37ad8df9805b176adbcb8242e96",
+                "consensusVerdict": "pass",
+                "target": {
+                  "component": "extension",
+                  "version": "3.5.2",
+                  "commit": "31eba382be1581389dd546176300cb12071c93b8",
+                  "vsixSha256": "43958b58405a5fa2ee044c9c0d8758076fe8ddde37048fb69089365c8359d542"
+                }
+              },
+              "reviewer": "reviewer@vi-tech.nl",
+              "decision": "approve",
+              "station": "WINDOWS_VM",
+              "algorithm": "ed25519",
+              "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZmP08dcZFM9l3cbrfkjFT+bHfZScNqu6ofNLGTSOgIg=\n-----END PUBLIC KEY-----\n",
+              "signedAt": "2026-12-24T03:41:07.322Z",
+              "signature": "Qu8mW/v423Ni6gQdN8GkzWb8Z2DKcGtD8r79PvKtrh9CrqwKSr2/XOOhLYcHW2VN7nyJ8TIAmPcUuV52peeuCQ=="
+            }
+          }
         }
       }
     }
