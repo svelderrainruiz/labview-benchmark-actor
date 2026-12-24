@@ -866,6 +866,10 @@ const click = (frameIndex, admitted = true, extra = {}) => ({ id: `m-${frameInde
   // where a process may still read it (elevated), the case is skipped.
   const denied = makeCapture(capRoot, { frames: [] });
   const deniedFile = join(denied.dir, 'capture.json');
+  // "latest" is the capture whose record time is newest. Two records written within one step of the file clock
+  // share a time (measured on Windows: most pairs written back to back do), and the order then falls to the
+  // name; the denied capture is made the latest by a wide margin.
+  utimesSync(join(denied.dir, 'capture-meta.json'), 4102444800, 4102444800);
   const deniedText = new RegExp(
     `^Tool error: capture ${denied.uuid} unavailable: the server's user cannot read it \\((EPERM|EACCES)\\)\\. ` +
       'Ask for read access to that capture, or name a run id whose list_captures entry says readable true\\.$'
