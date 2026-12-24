@@ -124,8 +124,8 @@ const coreRegistry: readonly (BenchmarkActorMcpTool & { ollamaDefault?: true })[
     name: 'list_captures',
     description:
       "List the assembled captures under this host's capture root, latest first (the capture that runId " +
-      '"latest" resolves to is marked). Metadata only: run ids, no pixels. An error names the missing or absent ' +
-      'capture root and its remedy: quote it verbatim.',
+      '"latest" resolves to is marked; readable says whether the server can read each capture). Metadata only: run ids, ' +
+      'no pixels. An error names the missing or absent capture root and its remedy: quote it verbatim.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {
