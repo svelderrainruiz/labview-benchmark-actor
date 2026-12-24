@@ -7,7 +7,7 @@
   "candidate": {
     "component": "extension",
     "version": "3.5.3",
-    "commit": "f01b370f470f6a25ef9ccaa5100c6907b896b791",
+    "commit": "790607a27a3f0e26fff0bdd3d2110a6a06a939c5",
     "vsixSha256": "4435c504081379321e941a6a5805790d03f10fac1faea261173dd03e925a0079"
   },
   "staged": {
@@ -17,19 +17,19 @@
     "candidate": {
       "component": "extension",
       "version": "3.5.3",
-      "commit": "f01b370f470f6a25ef9ccaa5100c6907b896b791",
+      "commit": "790607a27a3f0e26fff0bdd3d2110a6a06a939c5",
       "vsixSha256": "4435c504081379321e941a6a5805790d03f10fac1faea261173dd03e925a0079"
     },
     "frame": {
       "transport": "TCP",
       "remote": "127.0.0.1:49674",
-      "ts": "2026-12-24T04:50:05.725Z",
+      "ts": "2026-12-24T05:19:06.308Z",
       "senderId": "WIN",
       "seq": "2",
       "type": "DONE",
-      "task": "stage-3.5.3-f01b370-json",
+      "task": "stage-3.5.3-790607a-json",
       "ackOf": null,
-      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.5.3\",\"commit\":\"f01b370f470f6a25ef9ccaa5100c6907b896b791\",\"vsixSha256\":\"4435c504081379321e941a6a5805790d03f10fac1faea261173dd03e925a0079\"}}"
+      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.5.3\",\"commit\":\"790607a27a3f0e26fff0bdd3d2110a6a06a939c5\",\"vsixSha256\":\"4435c504081379321e941a6a5805790d03f10fac1faea261173dd03e925a0079\"}}"
     }
   },
   "machine": {
@@ -45,7 +45,7 @@
       "consensusVerdict": "pass",
       "consensus": {
         "version": "3.5.3",
-        "sourceCommit": "f01b370f470f6a25ef9ccaa5100c6907b896b791",
+        "sourceCommit": "790607a27a3f0e26fff0bdd3d2110a6a06a939c5",
         "verdict": "pass",
         "seriesHash": "7ad1c75d08244013d339c3f256fd14220a2df7cea56d5be5b38af2d82d68efaa",
         "pngSha256": null,
@@ -64,7 +64,7 @@
       {
         "schema": "labview-benchmark-actor/acg-human-signoff-v1",
         "subject": {
-          "verdictDigest": "57329042fdec4d03beb2e0a3006cee02c79b75c73213abca9ddd0706ce53ae89",
+          "verdictDigest": "945bdabf168e891ea4d2ebdfdb25d93c9cd0a3fd76cd7f5ac4ad91b3d051009f",
           "consensusVerdict": "pass"
         },
         "reviewer": "reviewer@vi-tech.nl",
@@ -72,8 +72,8 @@
         "station": "WINDOWS_VM",
         "algorithm": "ed25519",
         "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAsAJ82BuVSnXO1gKo+zShRhl3SOo4E3dKOr+9jXNv2Oc=\n-----END PUBLIC KEY-----\n",
-        "signedAt": "2026-12-24T04:53:43.158Z",
-        "signature": "QX891bUlcztaNFdBrPQtmxKx3OqaZWOopXZ8GLhuyamk3zitzXti/iewHPHCLr/k12KMx27+75YM9OTbonw4DA=="
+        "signedAt": "2026-12-24T05:22:45.578Z",
+        "signature": "peLyn9mZkmWpmKVizQajqQ8QmZ/G/dF/MdRSupBDV5e42QaHzSZt3egVeBIYNGbux37cKKI5eN+B02+BgNJDDA=="
       }
     ]
   },
@@ -83,42 +83,42 @@
       "target": {
         "component": "extension",
         "version": "3.5.3",
-        "commit": "f01b370f470f6a25ef9ccaa5100c6907b896b791",
+        "commit": "790607a27a3f0e26fff0bdd3d2110a6a06a939c5",
         "vsixSha256": "4435c504081379321e941a6a5805790d03f10fac1faea261173dd03e925a0079"
       },
       "verdict": "pass",
       "reviewer": "reviewer@vi-tech.nl",
       "station": "WINDOWS_VM",
-      "notes": "3.5.3 staged in the offline Windows Sandbox (stage-3.5.3-f01b370-json); corroboration run 51511319771 4 of 4; repro run 51511323288; the unreadable-capture text of every capture tool reviewed; pass. | route: ui (windows-sandbox sign-release.ps1)",
+      "notes": "3.5.3 staged in the offline Windows Sandbox (stage-3.5.3-790607a-json); corroboration run 51515473047 4 of 4; repro run 51515476584; the unreadable-capture text of every capture tool reviewed; pass. | route: ui (windows-sandbox sign-release.ps1)",
       "evidence": [
         {
           "kind": "cross-plane-run",
-          "ref": "51511319771"
+          "ref": "51515473047"
         },
         {
           "kind": "attestation-sha256",
-          "ref": "f7c5f7ec6d763030256d5e2d1bde2497af304f0fe5537cea876fcfe4cd0125ed"
+          "ref": "c36c6dc3946cda0af926f85cf73fa81612cbcc1a079837820667bba99811695c"
         },
         {
           "kind": "windows-stage",
-          "ref": "stage-3.5.3-f01b370-json"
+          "ref": "stage-3.5.3-790607a-json"
         },
         {
           "kind": "reviewer-infrastructure-receipt-sha256",
           "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
         }
       ],
-      "renderedAt": "2026-12-24T04:53:17.984Z"
+      "renderedAt": "2026-12-24T05:22:20.086Z"
     },
     "signOff": {
       "schema": "labview-benchmark-actor/acg-human-signoff-v1",
       "subject": {
-        "verdictDigest": "104d5a1415de56a89ad4f3bcae5f40ae3050ee735465a750bb09ef26397e29f6",
+        "verdictDigest": "43884e11b1083397ec71b73a84d3323b21c1e8cd59e3a2c9ad277bf6aa9bc5fc",
         "consensusVerdict": "pass",
         "target": {
           "component": "extension",
           "version": "3.5.3",
-          "commit": "f01b370f470f6a25ef9ccaa5100c6907b896b791",
+          "commit": "790607a27a3f0e26fff0bdd3d2110a6a06a939c5",
           "vsixSha256": "4435c504081379321e941a6a5805790d03f10fac1faea261173dd03e925a0079"
         }
       },
@@ -127,8 +127,8 @@
       "station": "WINDOWS_VM",
       "algorithm": "ed25519",
       "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAVm85pDf7oe5YZhURl6XFA3pbjQe3pCCJnk7wBNL2sm8=\n-----END PUBLIC KEY-----\n",
-      "signedAt": "2026-12-24T04:53:17.986Z",
-      "signature": "0F9o1IldJyvqBDuOfh75xlQswmMXgU5BGCbOl5DnndunlbNh8Dws7LPserVylNMmfHRzhEDWwlRv3vR+PwVyDw=="
+      "signedAt": "2026-12-24T05:22:20.087Z",
+      "signature": "XX0LR8Knjgo7Qf4yOPPBpuJYJ2zPTB7dEvIYw/0xtHhhJev/7TjFvpwnU4NGB1Tkwo+q9Jq7ipBpFGc16jN4Aw=="
     }
   },
   "reviewerAllowlist": {
@@ -640,5 +640,5 @@
     "compositeReleaseProven": true,
     "reason": "both gates publish for extension 3.5.3: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
   },
-  "digest": "abfacd3641bf69d1985d39380df65b4d44019b17b3097d5aadfda918cd845003"
+  "digest": "548dfabc690ac6febc26903dc0aa18b18e53ac9ea89fb3bd9143d83a61a2ecec"
 }
