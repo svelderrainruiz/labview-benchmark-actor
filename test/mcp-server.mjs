@@ -571,6 +571,19 @@ assert(
 );
 const unreadableNoRoot = server.captureToolError(unreadable, '');
 assert(/start the server with --capture-root/.test(unreadableNoRoot.content[0].text), 'captureToolError of a system error without a capture root still names the remedy');
+// Found through Nigel (3.5.2): "capture latest unavailable: EPERM." named neither the capture nor the cause. The text
+// names the capture by its run id, the cause by its class and two ways on; it carries no path.
+const unreadableText = server.captureUnavailableText('357ce805-1111-4222-8333-444455556666', 'EPERM');
+assert(
+  unreadableText ===
+    "capture 357ce805-1111-4222-8333-444455556666 unavailable: the server's user cannot read it (EPERM). " +
+      'Ask for read access to that capture, or name a run id whose list_captures entry says readable true.',
+  `captureUnavailableText names the capture, the cause and the remedy, got: ${unreadableText}`
+);
+const unreadableResultText = server.captureToolError(new Error(unreadableText), tmpdir());
+assert(unreadableResultText.content[0].text === `Tool error: ${unreadableText}`, 'the unreadable-capture error is quoted once, with one period');
+assert(server.captureIsReadable(tmpdir()) === false, 'a directory without a capture record is not a readable capture');
+assert(/readable says whether the server can read each capture/.test(core.BENCHMARK_ACTOR_MCP_TOOLS.find((t) => t.name === 'list_captures').description), 'the list_captures description tells the model what readable means');
 // A CLI failure without output names its exit or its signal, never the command line (the spawn error repeats it).
 const failedCli = Object.assign(new Error('Command failed: lbabus net poll --log C:\\Users\\someone\\net.log --tail 5'), { status: 3 });
 assert(

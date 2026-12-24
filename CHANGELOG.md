@@ -6,6 +6,20 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.5.3] - 2026-12-24
+
+### Fixed
+
+- The MCP server answered `capture latest unavailable: EPERM.` for `get_benchmark_series` with runId `latest`
+  on a capture the server's user could not read: the answer named neither the capture nor the cause, and gave no
+  way on (found by using the 3.5.2 server from the Nigel AI chat client on 24 December 2026). Every capture tool
+  (`get_benchmark_series`, `export_capture_clip`, `add_capture_marker`, `remove_capture_marker`) now answers
+  `capture <run id> unavailable: the server's user cannot read it (EPERM). Ask for read access to that capture,
+  or name a run id whose list_captures entry says readable true.`; the run id is the one `latest` resolved to and
+  the answer carries no path (ADR-0100). Each entry of `list_captures` says `readable`, true when the server's
+  user can open the capture's record. Readability is judged by opening the record, because an access probe
+  passes on a denied file on Windows.
+
 ## [3.5.2] - 2026-12-24
 
 ### Fixed
