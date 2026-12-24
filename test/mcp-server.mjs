@@ -549,16 +549,25 @@ assert(
   realSystem && server.errorText(realSystem) === realSystem.code && !server.errorText(realSystem).includes(tmpdir()),
   `errorText names a real system error (${realSystem && realSystem.code}) by its code only, got: ${server.errorText(realSystem)}`
 );
-assert(
-  server.errorText(Object.assign(new Error('Custom Error'), { code: 'CUSTOM' })) === 'Custom Error' &&
-    server.errorText(Object.assign(new Error('Custom Error'), { code: 'random', errno: -1 })) === 'Custom Error' &&
-    server.errorText(Object.assign(new Error('Custom Error'), { code: 'C:\\Users\\someone' })) === 'Custom Error',
-  'errorText names an error that is not a system error by its message, whatever its code property'
-);
 const unreadableResult = server.captureToolError(unreadable, tmpdir());
 assert(
   !unreadableResult.content[0].text.includes('C:\\Users') && unreadableResult.content[0].text === 'Tool error: EPERM.',
   `captureToolError of a system error names no path, got: ${JSON.stringify(unreadableResult)}`
+);
+// A system error carries its code in its message, as Node writes it (also for a program that cannot be started,
+// and inside a wrapped message); an error whose message does not carry its code keeps its message.
+assert(server.errorText(Object.assign(new Error('spawn C:\\Users\\someone\\lbabus.exe ENOENT'), { code: 'ENOENT' })) === 'ENOENT', 'errorText names a program that cannot be started by its code');
+assert(
+  server.errorText(Object.assign(new Error('cannot read the capture: EPERM: operation not permitted, open C:\\Users\\someone\\capture.json'), { code: 'EPERM' })) === 'EPERM',
+  'errorText names a wrapped system error by its code'
+);
+assert(
+  server.errorText(Object.assign(new Error('Custom Error'), { code: 'CUSTOM' })) === 'Custom Error' &&
+    server.errorText(Object.assign(new Error('Custom Error'), { code: 'random', errno: -1 })) === 'Custom Error' &&
+    server.errorText(Object.assign(new Error('Custom logic failed'), { code: 'ERR_CUSTOM' })) === 'Custom logic failed' &&
+    server.errorText(Object.assign(new Error('Custom Logic'), { code: 'UNKNOWN' })) === 'Custom Logic' &&
+    server.errorText(Object.assign(new Error('Custom Error'), { code: 'C:\\Users\\someone' })) === 'Custom Error',
+  'errorText names an error whose message does not carry its code by its message, whatever its code property'
 );
 const unreadableNoRoot = server.captureToolError(unreadable, '');
 assert(/start the server with --capture-root/.test(unreadableNoRoot.content[0].text), 'captureToolError of a system error without a capture root still names the remedy');
