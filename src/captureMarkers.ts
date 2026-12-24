@@ -105,6 +105,18 @@ export function buildAgentCueMarker(record: CaptureRecordLike, request: AgentCue
   };
 }
 
+/** Refuse an agent-given instant past the capture's last frame: it would otherwise be stored on that frame, not admitted,
+ *  with no word on why. Instants inside the capture that match no frame within tolerance stay legitimate non-admitted cues. */
+export function refuseInstantPastLastFrame(frames: unknown, instantMs: number): void {
+  if (!Array.isArray(frames) || frames.length === 0) return;
+  const lastMs = Math.max(...frames.map((f) => Number((f as { tMs?: unknown }).tMs)).filter(Number.isFinite));
+  if (Number.isFinite(lastMs) && instantMs > lastMs) {
+    throw new Error(
+      `"instantMs" must be at most ${lastMs} (ms since frame 0): ${instantMs} lies past the capture's last frame; give an instant from 0 to ${lastMs}, or a frame index`
+    );
+  }
+}
+
 /** Agent-cue markers for automatic GPU cues: each cue's epoch ms is mapped onto the frame axis (ms - startMs). */
 export function gpuCueMarkers(record: CaptureRecordLike, cues: readonly GpuCue[], grab: MarkerImageGrabFn, createdAt?: string): Array<Record<string, unknown>> {
   const startMs = typeof record.startMs === 'number' && Number.isFinite(record.startMs) ? record.startMs : 0;

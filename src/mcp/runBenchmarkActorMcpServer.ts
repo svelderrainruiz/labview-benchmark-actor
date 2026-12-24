@@ -17,7 +17,16 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { ClipRunner, clipFfmpegCommand, exportCaptureClip } from '../captureClip';
-import { appendCaptureMarker, buildAgentCueMarker, isTwinMarker, listCaptureDirs, loadMarkerImageGrab, removeCaptureMarkerByRef, resolveCaptureDir } from '../captureMarkers';
+import {
+  appendCaptureMarker,
+  buildAgentCueMarker,
+  isTwinMarker,
+  listCaptureDirs,
+  loadMarkerImageGrab,
+  refuseInstantPastLastFrame,
+  removeCaptureMarkerByRef,
+  resolveCaptureDir
+} from '../captureMarkers';
 import { redactPaths } from '../traceCheck';
 import {
   AddCaptureMarkerArgs,
@@ -344,6 +353,7 @@ export function createCaptureToolDeps(
         refuseUnreadableCapture(capture.dir, capture.runId, captureRoot);
         const capturePath = path.join(capture.dir, 'capture.json');
         const record = JSON.parse(readFileSync(capturePath, 'utf8')) as Parameters<typeof buildAgentCueMarker>[0];
+        if (args.instantMs !== undefined) refuseInstantPastLastFrame(record.frames, args.instantMs);
         const marker = buildAgentCueMarker(record, args, await loadMarkerImageGrab(root));
         const existing = Array.isArray(record.markers) ? (record.markers as unknown[]) : [];
         const count = appendCaptureMarker(capturePath, marker);

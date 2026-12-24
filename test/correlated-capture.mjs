@@ -944,6 +944,14 @@ const click = (frameIndex, admitted = true, extra = {}) => ({ id: `m-${frameInde
   assert(again.markerIndex === 2 && again.marker.id === addedBody.marker.id && JSON.parse(readFileSync(join(cap.dir, 'capture.json'), 'utf8')).markers.length === 3, 'an identical cue is not stored twice; the stored one is reported (#138)');
   const addFail = await tools.addCaptureMarker({ runId: randomUUID(), instantMs: 0, label: 'x' });
   assert(addFail.isError && /not found/.test(addFail.content[0].text), 'a cue for an unknown capture is a tool error');
+  const capLastMs = Math.max(...JSON.parse(readFileSync(join(cap.dir, 'capture.json'), 'utf8')).frames.map((f) => f.tMs));
+  const addPast = await tools.addCaptureMarker({ runId: cap.uuid, instantMs: capLastMs + 1, label: 'x' });
+  assert(
+    addPast.isError &&
+      new RegExp(`"instantMs" must be at most ${capLastMs} \\(ms since frame 0\\): ${capLastMs + 1} lies past the capture's last frame; give an instant from 0 to ${capLastMs}, or a frame index`).test(addPast.content[0].text) &&
+      JSON.parse(readFileSync(join(cap.dir, 'capture.json'), 'utf8')).markers.length === 3,
+    'an instant past the capture\'s last frame is refused with the bound and stored nowhere (E12)'
+  );
 
   // LBA-REQ-115: remove_capture_marker over the capture root.
   const capFile = join(cap.dir, 'capture.json');
