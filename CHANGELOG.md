@@ -6,6 +6,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.5.2] - 2026-12-24
+
 ### Fixed
 
 - The `get_host_capabilities` answer of the MCP server named the install path of a program on the host (the
