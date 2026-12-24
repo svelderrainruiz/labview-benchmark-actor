@@ -431,7 +431,7 @@ export async function loadAcgGridTools(deps: BenchmarkActorMcpToolDeps, root: st
       try {
         return gridDispatch(name, args);
       } catch (error) {
-        // Bridge the bundled grid's own McpArgumentError to this server's, so a bad arg maps to -32602.
+        // Bridge the bundled grid's own McpArgumentError to this server's, so a bad arg rides the isError envelope.
         if (GridArgError && error instanceof GridArgError) {
           throw new McpArgumentError(errorText(error));
         }

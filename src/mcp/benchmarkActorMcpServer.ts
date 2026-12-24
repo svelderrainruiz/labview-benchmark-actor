@@ -280,7 +280,7 @@ export interface BenchmarkActorMcpToolDeps {
    * {@link dispatchExtraTool}. Kept injected (not static) so the pure handler stays domain-free.
    */
   readonly extraTools?: readonly BenchmarkActorMcpTool[];
-  /** Execute a folded extra tool by name. Throw {@link McpArgumentError} for a bad argument shape (-32602). */
+  /** Execute a folded extra tool by name. Throw {@link McpArgumentError} for a bad argument shape (an isError tool result). */
   dispatchExtraTool?(name: string, args: unknown): Promise<unknown> | unknown;
   /** Read-only active-capture MCP resources; independent of the core tool registry. */
   readonly captureResources?: BenchmarkActorMcpResources;
@@ -445,6 +445,10 @@ export function parseAddMarkerArgs(rawArguments: unknown): AddCaptureMarkerArgs 
   const instantMs = args.instantMs;
   if (instantMs !== undefined && (typeof instantMs !== 'number' || !Number.isFinite(instantMs))) {
     throw new McpArgumentError('"instantMs" must be a finite number');
+  }
+  // ms since frame 0 cannot be negative: a negative instant would otherwise land on frame 0 as an admitted marker.
+  if (instantMs !== undefined && instantMs < 0) {
+    throw new McpArgumentError(`"instantMs" must be 0 or greater (ms since frame 0): ${instantMs} lies before frame 0; give an instant from 0 up, or a frame index`);
   }
   if ((instantMs === undefined) === (frameIndex === undefined)) {
     throw new McpArgumentError('give exactly one of "instantMs" or "frameIndex"');
@@ -631,8 +635,11 @@ export async function handleBenchmarkActorMcpMessage(
         const result = await deps.dispatchExtraTool!(params.name, params.arguments);
         return success(id, toMcpResult(result));
       } catch (error) {
+        // An argument error rides inside the result envelope (isError), not as a JSON-RPC -32602: a protocol
+        // error carries the reason only to the client, and a chat client can show it as a bare "Function
+        // failed" without the reason (Nigel finding E10), so the agent could not correct its own arguments.
         if (error instanceof McpArgumentError) {
-          return failure(id, JSON_RPC_INVALID_PARAMS, error.message);
+          return success(id, { content: [{ type: 'text', text: `Tool error: ${error.message}.` }], isError: true });
         }
         // A folded (extra) tool's genuine execution failure rides inside the result envelope per MCP so the
         // agent can read it; a CORE tool's non-argument failure propagates (as before) for the transport to log.
