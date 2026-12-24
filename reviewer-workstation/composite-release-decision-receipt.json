@@ -6,9 +6,9 @@
   "capability": null,
   "candidate": {
     "component": "extension",
-    "version": "3.5.1",
-    "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
-    "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
+    "version": "3.5.2",
+    "commit": "87b7553419eabdeffa0a90d650b91c969bc5577b",
+    "vsixSha256": "204ca453b5c16f6eb8675cf0971b544367f172fbd07083e60957e3db4e20f303"
   },
   "staged": {
     "drive": "await-agent-reply",
@@ -16,20 +16,20 @@
     "matched": true,
     "candidate": {
       "component": "extension",
-      "version": "3.5.1",
-      "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
-      "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
+      "version": "3.5.2",
+      "commit": "87b7553419eabdeffa0a90d650b91c969bc5577b",
+      "vsixSha256": "204ca453b5c16f6eb8675cf0971b544367f172fbd07083e60957e3db4e20f303"
     },
     "frame": {
       "transport": "TCP",
       "remote": "127.0.0.1:49674",
-      "ts": "2026-12-24T00:15:07.176Z",
+      "ts": "2026-12-24T03:08:21.830Z",
       "senderId": "WIN",
       "seq": "2",
       "type": "DONE",
-      "task": "stage-3.5.1-b4bf950-json",
+      "task": "stage-3.5.2-87b7553-json",
       "ackOf": null,
-      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.5.1\",\"commit\":\"b4bf95075e6d95b57ecc7523c06b6f3c5b196596\",\"vsixSha256\":\"ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d\"}}"
+      "payload": "{\"schema\":\"labview-benchmark-actor/release-stage@1\",\"candidate\":{\"component\":\"extension\",\"version\":\"3.5.2\",\"commit\":\"87b7553419eabdeffa0a90d650b91c969bc5577b\",\"vsixSha256\":\"204ca453b5c16f6eb8675cf0971b544367f172fbd07083e60957e3db4e20f303\"}}"
     }
   },
   "machine": {
@@ -44,8 +44,8 @@
       "crossPlane": true,
       "consensusVerdict": "pass",
       "consensus": {
-        "version": "3.5.1",
-        "sourceCommit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
+        "version": "3.5.2",
+        "sourceCommit": "87b7553419eabdeffa0a90d650b91c969bc5577b",
         "verdict": "pass",
         "seriesHash": "7ad1c75d08244013d339c3f256fd14220a2df7cea56d5be5b38af2d82d68efaa",
         "pngSha256": null,
@@ -64,16 +64,16 @@
       {
         "schema": "labview-benchmark-actor/acg-human-signoff-v1",
         "subject": {
-          "verdictDigest": "e145df31191c5081df7a2af4abb971bba6ac1757852fab284fa9782dd155795b",
+          "verdictDigest": "376f9ff6115c6092098923ab6335a4a7d89d8e90c45a6316772397fd3058e895",
           "consensusVerdict": "pass"
         },
         "reviewer": "reviewer@vi-tech.nl",
         "decision": "approve",
         "station": "WINDOWS_VM",
         "algorithm": "ed25519",
-        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAM6bqufFWD818fhsx2T0fojIIGe1NU61r4WYB2CwV1hQ=\n-----END PUBLIC KEY-----\n",
-        "signedAt": "2026-12-24T00:18:50.152Z",
-        "signature": "Z++wBpvMKtQVx3r3OTAmUsmo2/Lz5JM6jDyvNNeLdlIniQeFySon2qHVXaZpVKXB9oNQRNwRb+2Hqvb2LSJBCQ=="
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA6rduABDFmeWTxNS8gIlktVkIYEy+RpQcfievdkj2dTo=\n-----END PUBLIC KEY-----\n",
+        "signedAt": "2026-12-24T03:12:21.263Z",
+        "signature": "NQ13NnVNhQuIHePZDigIylIKiS9Gpg+n6SfRIYiYe6vzXfawaWizZexj5dbm/PwIdXiIIGcaKiL524RIowmEAQ=="
       }
     ]
   },
@@ -82,53 +82,53 @@
       "schema": "labview-benchmark-actor/reviewer-verdict@1",
       "target": {
         "component": "extension",
-        "version": "3.5.1",
-        "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
-        "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
+        "version": "3.5.2",
+        "commit": "87b7553419eabdeffa0a90d650b91c969bc5577b",
+        "vsixSha256": "204ca453b5c16f6eb8675cf0971b544367f172fbd07083e60957e3db4e20f303"
       },
       "verdict": "pass",
       "reviewer": "reviewer@vi-tech.nl",
       "station": "WINDOWS_VM",
-      "notes": "3.5.1 at b4bf950: the fix of the judge finding at the built commit of 3.5.0, refined by pull request 292 (a system error is an error whose message carries its code; a CLI failure with no exit status is named as such); MCP tool answers checked through the UI route of the sandboxed reviewer station: no tool text names a host path; the extension's views (Launch Frame Correlator, series panels) load as in 3.5.0; no visual change against 3.5.0 was expected and none was found. | route: ui (windows-sandbox sign-release.ps1)",
+      "notes": "3.5.2 at 87b7553: the redaction of host paths in the answers of the coordination CLI tools (pull request 294: runLbabus passes its success text and its failure detail through redactHostPaths; the description of get_host_capabilities says that paths are replaced by <path>); measured on the compiled server over stdio with lbabus v0.15.0: 597 characters with one drive path in 3.5.1, 522 characters and no drive path in this build (the vmware line reads [yes] vmware <path>); the capture tools answer as in 3.5.1 (code only, no path); the extension's views load as in 3.5.1; no visual change against 3.5.1 was expected and none was found. | route: ui (windows-sandbox sign-release.ps1)",
       "evidence": [
         {
           "kind": "cross-plane-run",
-          "ref": "51470047277"
+          "ref": "51496534287"
         },
         {
           "kind": "attestation-sha256",
-          "ref": "644a90aacab79a4a1f0b7fb53669e23396f9d1d6a5b833ae30263888700bacbf"
+          "ref": "133493e33d17ed1af1cc889b7c6e2340bbdbcf3836b84dd95d2cf4d6084b4682"
         },
         {
           "kind": "windows-stage",
-          "ref": "stage-3.5.1-b4bf950-json"
+          "ref": "stage-3.5.2-87b7553-json"
         },
         {
           "kind": "reviewer-infrastructure-receipt-sha256",
           "ref": "9f5fedfbae0aabb43b08b128470b9199c2a4b657801b33d5fc2a29972d28796c"
         }
       ],
-      "renderedAt": "2026-12-24T00:18:26.107Z"
+      "renderedAt": "2026-12-24T03:12:02.046Z"
     },
     "signOff": {
       "schema": "labview-benchmark-actor/acg-human-signoff-v1",
       "subject": {
-        "verdictDigest": "6d9579ea5b862b9afdc5906a1b72a46b71fff5c6d722970ea3af3f312a31e88e",
+        "verdictDigest": "61d5fe87ab71f04484c24d3af00652da498dbe205cacd5732d61a086f8128ac1",
         "consensusVerdict": "pass",
         "target": {
           "component": "extension",
-          "version": "3.5.1",
-          "commit": "b4bf95075e6d95b57ecc7523c06b6f3c5b196596",
-          "vsixSha256": "ea13e41b686192bd69db8898fb8477db6d2defab75e43fc20c0f9c922891334d"
+          "version": "3.5.2",
+          "commit": "87b7553419eabdeffa0a90d650b91c969bc5577b",
+          "vsixSha256": "204ca453b5c16f6eb8675cf0971b544367f172fbd07083e60957e3db4e20f303"
         }
       },
       "reviewer": "reviewer@vi-tech.nl",
       "decision": "approve",
       "station": "WINDOWS_VM",
       "algorithm": "ed25519",
-      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAbR9m2RiW8DHcWq4VzW+qX/QSRTtFFXveA967L2hhA04=\n-----END PUBLIC KEY-----\n",
-      "signedAt": "2026-12-24T00:18:26.109Z",
-      "signature": "Xmxjsj3S5Tg8Qow1TgHvuhO5Z/YqiRjLt9rle/mEhp9nB2vWKRcaNA1F+jH/z8CxbynKh6jiB9YarjTUjFV+Cw=="
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZmP08dcZFM9l3cbrfkjFT+bHfZScNqu6ofNLGTSOgIg=\n-----END PUBLIC KEY-----\n",
+      "signedAt": "2026-12-24T03:12:02.047Z",
+      "signature": "dYGZTOtceXVcLEyukxDtma4tdBXPmaxrnXKBsv+E/yw2NtYELzwqCG3XaMGrDFJVkVT4fJ9SvOnfcl3mwGgqAQ=="
     }
   },
   "reviewerAllowlist": {
@@ -582,6 +582,22 @@
         "purposes": [
           "quorum"
         ]
+      },
+      {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZmP08dcZFM9l3cbrfkjFT+bHfZScNqu6ofNLGTSOgIg=\n-----END PUBLIC KEY-----\n",
+        "validFrom": "3.5.2",
+        "validThrough": "3.5.2",
+        "purposes": [
+          "visual"
+        ]
+      },
+      {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA6rduABDFmeWTxNS8gIlktVkIYEy+RpQcfievdkj2dTo=\n-----END PUBLIC KEY-----\n",
+        "validFrom": "3.5.2",
+        "validThrough": "3.5.2",
+        "purposes": [
+          "quorum"
+        ]
       }
     ]
   },
@@ -606,7 +622,7 @@
   },
   "verdict": {
     "compositeReleaseProven": true,
-    "reason": "both gates publish for extension 3.5.1: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
+    "reason": "both gates publish for extension 3.5.2: machine quorum + enrolled sign-off (ADR-0018) AND human visual PASS (LBA-REQ-057), bound to the same net-staged candidate"
   },
-  "digest": "3d6a9106cfe293eec283f8dae3146f9d22a67c894d6ddbbd459b766b23b34bd9"
+  "digest": "688660d548780a3451e23f9c7c9213b520042a61e9aeed9bfc0b732873cbe8ae"
 }
