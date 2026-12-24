@@ -112,7 +112,7 @@ Return the deterministic mprr ring-buffer benchmark metric series the extension'
 
 ## `poll_coordination_bus`
 
-Read the latest cross-plane (WIN <-> LINUX) coordination-bus messages from the live-only lbabus net bus (net poll of the local receive-log). The bus is the authoritative "what is next" channel.
+Read the latest cross-plane (WIN <-> LINUX) coordination-bus messages from the live-only lbabus net bus (net poll of the local receive-log). The bus is the authoritative "what is next" channel. Without a receive log at launch the answer says that nothing can be polled and names the server switch that sets one (--net-log): a no-op, not an error; quote it verbatim.
 
 **Arguments:**
 
@@ -120,7 +120,7 @@ Read the latest cross-plane (WIN <-> LINUX) coordination-bus messages from the l
 
 ## `post_coordination_note`
 
-Post a NOTE to the cross-plane coordination bus over the live-only lbabus net bus (net send).
+Post a NOTE to the cross-plane coordination bus over the live-only lbabus net bus (net send). Without a peer host at launch the answer says that the note was not sent and names the server switch that sets one (--net-hosts): a no-op, not an error; quote it verbatim.
 
 **Arguments:**
 

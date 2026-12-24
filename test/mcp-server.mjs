@@ -654,6 +654,22 @@ assert(server.pollBusArgs(4).includes('--log'), 'pollBusArgs includes a configur
 assert(server.postNoteArgs('hello').includes('--hosts'), 'postNoteArgs includes configured peers');
 if (savedNetHosts === undefined) delete process.env.COLLAB_NET_HOSTS; else process.env.COLLAB_NET_HOSTS = savedNetHosts;
 if (savedNetLog === undefined) delete process.env.COLLAB_NET_LOG; else process.env.COLLAB_NET_LOG = savedNetLog;
+// Without a receive log or a peer host at launch, both coordination tools answer a no-op in this server's terms,
+// not the CLI's `[stderr]` hint naming settings the server does not read (found through Nigel on 24 December 2026).
+delete process.env.COLLAB_NET_HOSTS;
+delete process.env.COLLAB_NET_LOG;
+{
+  const unconfigured = server.createServerDeps();
+  const unpolled = await unconfigured.pollCoordinationBus({ tail: 5 });
+  const unposted = await unconfigured.postCoordinationNote({ message: 'E7 probe' });
+  assert(unpolled.content[0].text === 'poll_coordination_bus: nothing to poll, because no receive log is configured for this server. Start the server with --net-log <receive log file>, then poll again.' && !unpolled.isError,
+    `unconfigured poll answers the no-op in the server's terms (got: ${unpolled.content[0].text})`);
+  assert(unposted.content[0].text === 'post_coordination_note: the note was not sent, because no peer host is configured for this server. Start the server with --net-hosts <hosts>, then post again.' && !unposted.isError,
+    `unconfigured post answers the no-op in the server's terms (got: ${unposted.content[0].text})`);
+}
+if (savedNetHosts === undefined) delete process.env.COLLAB_NET_HOSTS; else process.env.COLLAB_NET_HOSTS = savedNetHosts;
+if (savedNetLog === undefined) delete process.env.COLLAB_NET_LOG; else process.env.COLLAB_NET_LOG = savedNetLog;
+console.log('mcp-unconfigured-bus: PASS -- poll and post without a log or a peer answer the no-op in the server\'s terms');
 console.log('mcp-stdio-corrupt: PASS -- version=unknown fallback + soft series isError + errorText folding (graceful)');
 
 // ---- 4. STDIO with lbabus ABSENT (broken PATH): get_host_capabilities degrades to a SOFT ENOENT isError,
