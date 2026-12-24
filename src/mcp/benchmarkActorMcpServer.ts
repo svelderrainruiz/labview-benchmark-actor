@@ -109,7 +109,8 @@ const coreRegistry: readonly (BenchmarkActorMcpTool & { ollamaDefault?: true })[
     ollamaDefault: true,
     description:
       "Report what the current host can actually run for LabVIEW benchmarking (LabVIEW runtime + bitness, " +
-      "Docker engine, etc.) via the lbabus capabilities probe. Run this before proposing benchmark work.",
+      "Docker engine, etc.) via the lbabus capabilities probe. Run this before proposing benchmark work. " +
+      "Paths of the host in the answer are replaced by <path>.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {

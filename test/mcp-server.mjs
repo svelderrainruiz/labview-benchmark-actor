@@ -586,6 +586,36 @@ assert(
     'the command failed (no exit status) without output',
   'cliFailureDetail names a failure with no exit status as such, never as "exit null"'
 );
+// ---- A coordination CLI answer carries no path of the host (found through Nigel on 23 December 2026: the capabilities
+//          text named the install path of a program on the host). The wiring runs with node standing in for the CLI. ----
+const savedLbabusPath = process.env.LBA_LBABUS_PATH;
+process.env.LBA_LBABUS_PATH = process.execPath;
+const capsLine = '  [yes] vmware       C:\\Program Files (x86)\\VMware\\VMware Workstation\\vmrun.exe — Total running VMs: 0';
+const capsAnswer = await server.runLbabus(['-e', `console.log(${JSON.stringify(capsLine)})`], 15000);
+const deniedAnswer = await server.runLbabus(['-e', `console.error(${JSON.stringify('open C:\\Users\\someone\\lba.log denied')}); process.exit(2)`], 15000);
+if (savedLbabusPath === undefined) delete process.env.LBA_LBABUS_PATH; else process.env.LBA_LBABUS_PATH = savedLbabusPath;
+assert(capsAnswer.content[0].text === '  [yes] vmware       <path> — Total running VMs: 0', `[stdio] the capabilities line names no path and keeps its data, got: ${capsAnswer.content[0].text}`);
+assert(
+  deniedAnswer.isError === true && deniedAnswer.content[0].text === 'Tool error: open <path>',
+  `[stdio] the failure detail names no path, got: ${deniedAnswer.content[0].text}`
+);
+const longAnswer = server.redactHostPaths(`${'line\n'.repeat(600)}see C:\\runs\\a\\b`);
+assert(longAnswer.endsWith('see <path>') && !longAnswer.includes('(truncated)'), 'redactHostPaths redacts a whole answer without cutting it');
+// The words after a dash that follows a path stay only when the rest of the clause cannot hold any part of a path.
+const keepTail = [
+  ['C:\\tools - count: 3', '<path> - count: 3'],
+  ['x C:\\tools – y: 1', 'x <path> – y: 1'],
+  ['C:\\a — b — c', '<path> — b — c'],
+  ['C:\\a — "x"', '<path> — "x"'],
+  ['C:\\a—b c', '<path>'],
+  ['see C:\\runs\\a — b\\log.txt', 'see <path>'],
+  ['see C:\\runs\\a — ~user x', 'see <path>'],
+  ['see C:\\runs\\a — ../x', 'see <path>']
+];
+for (const [input, expected] of keepTail) {
+  assert(server.redactHostPaths(input) === expected, `redactHostPaths keeps the words after a dash only when they hold no path: ${input} -> ${server.redactHostPaths(input)}`);
+}
+console.log('mcp-redaction: PASS -- coordination CLI answers and failures carry no host path');
 const savedNetHosts = process.env.COLLAB_NET_HOSTS;
 const savedNetLog = process.env.COLLAB_NET_LOG;
 process.env.COLLAB_NET_HOSTS = ' 127.0.0.1:7420 ';

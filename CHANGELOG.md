@@ -6,6 +6,19 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.5.2] - 2026-12-24
+
+### Fixed
+
+- The `get_host_capabilities` answer of the MCP server named the install path of a program on the host (the
+  `vmrun.exe` line of the lbabus capabilities text, found by using the server from the Nigel AI chat client on
+  23 December 2026). The answers and the failure details of the coordination CLI tools (`get_host_capabilities`,
+  `poll_coordination_bus`, `post_coordination_note`) now replace every path by `<path>` under the rule of
+  ADR-0100, without cutting the answer. The words that follow an unquoted path up to the end of its clause go
+  with it, except after a dash between spaces (` — `, ` – `, ` - `): when the rest of the clause cannot hold any
+  part of a path, the words after the dash stay, so the `vmrun.exe` line now reads `<path> — Total running VMs: 0`
+  (the release judge of 24 December 2026 found that the first form of this fix lost the number).
+
 ## [3.5.1] - 2026-12-24
 
 ### Fixed
