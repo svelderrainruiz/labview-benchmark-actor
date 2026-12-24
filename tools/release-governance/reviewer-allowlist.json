@@ -332,6 +332,22 @@
       "purposes": [
         "quorum"
       ]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAbR9m2RiW8DHcWq4VzW+qX/QSRTtFFXveA967L2hhA04=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.5.1",
+      "validThrough": "3.5.1",
+      "purposes": [
+        "visual"
+      ]
+    },
+    {
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAM6bqufFWD818fhsx2T0fojIIGe1NU61r4WYB2CwV1hQ=\n-----END PUBLIC KEY-----\n",
+      "validFrom": "3.5.1",
+      "validThrough": "3.5.1",
+      "purposes": [
+        "quorum"
+      ]
     }
   ]
 }

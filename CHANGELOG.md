@@ -6,6 +6,22 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-24
+
+### Fixed
+
+- The local judge of the release route, run on the built commit of 3.5.0, found that an error text of the MCP
+  server can name a file by its path while the server's instruction is to quote an error verbatim: a capture
+  whose `capture.json` exists but cannot be read was answered as `capture <id> unavailable: EPERM: operation not
+  permitted, open '<the path of the file>'` (measured on 23 December 2026). A system error (an error of the
+  operating system, which repeats its code in its message, such as `EPERM` or `ENOENT`: a file that cannot be
+  read, and the like) is now named by its code only (`capture <id> unavailable: EPERM.`); the same rule holds for
+  a resource that cannot be read. A coordination CLI call that fails without output is named by its exit status or
+  by the signal that stopped it, no longer by the command line that Node repeats in the message of the spawn (it
+  can hold the path of the net log). Any other error is still named by its message.
+- 3.5.0 was published as a GitHub release only: its Marketplace publication was not approved while this defect
+  was open.
+
 ## [3.5.0] - 2026-12-24
 
 ### Changed

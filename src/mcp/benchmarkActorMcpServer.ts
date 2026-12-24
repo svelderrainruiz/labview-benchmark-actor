@@ -314,8 +314,26 @@ function failure(id: number | string | null, code: number, message: string): Jso
   return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/** A system error code as Node names it: an upper-case token such as EPERM, ENOENT or UNKNOWN. A token of this
+ *  shape cannot hold a path. */
+const SYSTEM_ERROR_CODE = /^(E[A-Z0-9_]{1,63}|UNKNOWN|EOF)$/;
+
+/** The code of a system error, else undefined. A system error, as Node raises it from the operating system,
+ *  carries its code in its message ("EPERM: operation not permitted, open '<path>'"; "spawn <program> ENOENT"):
+ *  the message names the file or the program by its path, so only the code is returned. */
+function systemErrorCode(error: Error): string | undefined {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (typeof code !== 'string' || !SYSTEM_ERROR_CODE.test(code)) return undefined;
+  const message = error.message;
+  return message.includes(`${code}:`) || message.endsWith(` ${code}`) ? code : undefined;
+}
+
+/** The text of an error for a tool answer: a system error by its code (a token that cannot hold a path), any
+ *  other error by its message, with or without a code property of its own, a non-Error throwable by its string.
+ *  A client's model quotes an error text verbatim. */
+export function errorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return systemErrorCode(error) ?? error.message;
 }
 
 /** Normalize a folded extra-tool return value into an MCP tool result (wrap a plain value as pretty JSON). */
@@ -581,7 +599,7 @@ export async function handleBenchmarkActorMcpMessage(
         } catch (error) {
           // A page provider that fails while listing or reading is a failure of the request, not a miss: it is
           // answered as a JSON-RPC error of its own code naming the cause, apart from the code of a miss.
-          return failure(id, MCP_RESOURCE_READ_FAILED, `resource read failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+          return failure(id, MCP_RESOURCE_READ_FAILED, `resource read failed: ${error instanceof Error ? `${error.name}: ${errorText(error)}` : String(error)}`);
         }
       } else {
         contents = await resourceContentsOf(deps.captureResources, params.uri);
