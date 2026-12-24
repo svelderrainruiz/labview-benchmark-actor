@@ -6,9 +6,9 @@
 // curves, and the correlator's marker button, list, removal and Undo (LBA-REQ-114, LBA-REQ-115).
 // No real nvidia-smi or ffmpeg is needed: both are injected runners. Run after `npm run compile`.
 import { JSDOM } from 'jsdom';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -860,6 +860,44 @@ const click = (frameIndex, admitted = true, extra = {}) => ({ id: `m-${frameInde
   assert(!('capture' in plain), 'get_benchmark_series without runId is unchanged');
   const missing = await runner.getBenchmarkSeries(undefined, { runId: randomUUID() }, capRoot);
   assert(missing.isError && /unavailable: capture .* not found/.test(missing.content[0].text), 'an unknown capture is a tool error');
+  // Found through Nigel (3.5.2): a capture the server's user cannot read answered "capture latest unavailable:
+  // EPERM." (no capture named, no cause, no way on). Every capture tool names the capture by its run id and the
+  // cause, and the list says which captures the server can read. The fixture is denied read access for this user;
+  // where a process may still read it (elevated), the case is skipped.
+  const denied = makeCapture(capRoot, { frames: [] });
+  const deniedFile = join(denied.dir, 'capture.json');
+  const deniedText = new RegExp(
+    `^Tool error: capture ${denied.uuid} unavailable: the server's user cannot read it \\((EPERM|EACCES)\\)\\. ` +
+      'Ask for read access to that capture, or name a run id whose list_captures entry says readable true\\.$'
+  );
+  if (process.platform === 'win32') execFileSync('icacls', [deniedFile, '/deny', `${process.env.USERNAME}:R`], { stdio: 'ignore' });
+  else chmodSync(deniedFile, 0o000);
+  const deniedOk = !runner.captureIsReadable(denied.dir);
+  try {
+    if (deniedOk) {
+      const listed = JSON.parse(runner.listCaptures(capRoot).content[0].text);
+      assert(
+        listed.captures.find((capture) => capture.runId === denied.uuid)?.readable === false &&
+          listed.captures.filter((capture) => capture.runId !== denied.uuid).every((capture) => capture.readable === true),
+        'list_captures marks the one capture the server cannot read and no other'
+      );
+      const deniedDeps = runner.createCaptureToolDeps(capRoot);
+      const deniedAnswers = [
+        ['get_benchmark_series by id', await runner.getBenchmarkSeries(undefined, { runId: denied.uuid }, capRoot)],
+        ['get_benchmark_series latest', await runner.getBenchmarkSeries(undefined, { runId: 'latest' }, capRoot)],
+        ['export_capture_clip', await deniedDeps.exportCaptureClip({ runId: denied.uuid })],
+        ['add_capture_marker', await deniedDeps.addCaptureMarker({ runId: denied.uuid, instantMs: 0, label: 'x' })],
+        ['remove_capture_marker', await deniedDeps.removeCaptureMarker({ runId: denied.uuid, id: 'a' })]
+      ];
+      for (const [tool, answer] of deniedAnswers) {
+        assert(answer.isError === true && deniedText.test(answer.content[0].text), `${tool} of an unreadable capture names the capture, the cause and the remedy, got: ${answer.content[0].text}`);
+      }
+    }
+  } finally {
+    if (process.platform === 'win32') execFileSync('icacls', [deniedFile, '/remove:d', process.env.USERNAME], { stdio: 'ignore' });
+    else chmodSync(deniedFile, 0o644);
+  }
+  assert(runner.captureIsReadable(denied.dir), 'the record is readable again once its access is restored');
   const savedRoot = process.env.LBA_CAPTURE_ROOT;
   delete process.env.LBA_CAPTURE_ROOT;
   const noRoot = await runner.getBenchmarkSeries(undefined, { runId: 'latest' });

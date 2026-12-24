@@ -11,7 +11,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -122,7 +122,58 @@ export function captureToolError(error: unknown, captureRoot: string): McpToolRe
   return { content: [{ type: 'text', text: `Tool error: ${text}${/[.!?]$/.test(text) ? '' : '.'}${remedy}` }], isError: true };
 }
 
-/** The assembled captures of the capture root, latest first (the order every "latest" answer uses). */
+/** The codes of a file the server's user may not read (the access control of a capture is the usual cause). */
+const UNREADABLE_CODES = new Set(['EPERM', 'EACCES']);
+
+/** What the error of a capture the server's user cannot read ends with: two ways on, found through Nigel (3.5.2). */
+export const UNREADABLE_CAPTURE_REMEDY =
+  ' Ask for read access to that capture, or name a run id whose list_captures entry says readable true.';
+
+/** The code of the system error that keeps the server's user from opening a capture's record for reading, or
+ *  undefined when the record opens (an access() probe passes on a denied file on Windows, so the record is opened). */
+function unreadableCaptureCode(dir: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path.join(dir, 'capture.json'), 'r');
+    return undefined;
+  } catch (error) {
+    const code = errorText(error);
+    return UNREADABLE_CODES.has(code) ? code : undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** Whether the server's user can open a capture's record for reading: what list_captures says of each capture. */
+export function captureIsReadable(dir: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path.join(dir, 'capture.json'), 'r');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** `capture <run id> unavailable: the server's user cannot read it (EPERM).` and the remedy: the capture by its run id
+ *  (the one `latest` resolved to), the cause by its class, no path (ADR-0100). */
+export function captureUnavailableText(runId: string, code: string): string {
+  return `capture ${runId} unavailable: the server's user cannot read it (${code}).${UNREADABLE_CAPTURE_REMEDY}`;
+}
+
+/** The named error a tool throws for a capture the server's user cannot read; its message is the whole text. */
+class UnreadableCaptureError extends Error {}
+
+/** Throws the named error before a tool reads a capture the server's user cannot read; a readable capture passes. */
+function refuseUnreadableCapture(dir: string, runId: string): void {
+  const code = unreadableCaptureCode(dir);
+  if (code) throw new UnreadableCaptureError(captureUnavailableText(runId, code));
+}
+
+/** The assembled captures of the capture root, latest first (the order every "latest" answer uses); each entry says
+ *  whether the server's user can read the capture. */
 export function listCaptures(captureRoot: string): McpToolResult {
   try {
     if (!String(captureRoot ?? '').trim() || !existsSync(captureRoot)) {
@@ -134,7 +185,9 @@ export function listCaptures(captureRoot: string): McpToolResult {
       count: captures.length,
       latest: captures.length > 0 ? captures[0].runId : null,
       listed: Math.min(captures.length, MAX_LISTED_CAPTURES),
-      captures: captures.slice(0, MAX_LISTED_CAPTURES).map((capture, index) => ({ runId: capture.runId, latest: index === 0 }))
+      captures: captures
+        .slice(0, MAX_LISTED_CAPTURES)
+        .map((capture, index) => ({ runId: capture.runId, latest: index === 0, readable: captureIsReadable(capture.dir) }))
     });
   } catch (error) {
     return captureToolError(error, captureRoot);
@@ -157,6 +210,7 @@ export function serverLaunchInfo(env: NodeJS.ProcessEnv = process.env): Record<s
 /** The GPU series of one assembled local capture (metadata only), strided to at most 1000 samples. */
 export function captureGpuSeries(captureRoot: string, runId: string): Record<string, unknown> {
   const capture = resolveCaptureDir(captureRoot, runId);
+  refuseUnreadableCapture(capture.dir, capture.runId);
   const record = JSON.parse(readFileSync(path.join(capture.dir, 'capture.json'), 'utf8')) as { startMs?: unknown; gpu?: Record<string, unknown> };
   if (!record.gpu) {
     return { runId: capture.runId, gpu: { available: false, reason: 'this capture predates GPU sampling (capture.json has no gpu block)' } };
@@ -182,7 +236,7 @@ export async function getBenchmarkSeries(
     try {
       capture = captureGpuSeries(captureRoot, args.runId);
     } catch (error) {
-      return captureToolError(`capture ${args.runId} unavailable: ${errorText(error)}`, captureRoot);
+      return captureToolError(error instanceof UnreadableCaptureError ? error : `capture ${args.runId} unavailable: ${errorText(error)}`, captureRoot);
     }
   }
   try {
@@ -240,7 +294,8 @@ export function createCaptureToolDeps(
   return {
     async exportCaptureClip(args: ExportCaptureClipArgs): Promise<McpToolResult> {
       try {
-        const { dir } = resolveCaptureDir(captureRoot, args.runId);
+        const { dir, runId } = resolveCaptureDir(captureRoot, args.runId);
+        refuseUnreadableCapture(dir, runId);
         const { runId: _runId, ...clipOptions } = args;
         return jsonResult(await exportCaptureClip(dir, clipOptions, { ffmpeg: options.ffmpeg ?? clipFfmpegCommand(), run: options.run }));
       } catch (error) {
@@ -250,6 +305,7 @@ export function createCaptureToolDeps(
     async addCaptureMarker(args: AddCaptureMarkerArgs): Promise<McpToolResult> {
       try {
         const capture = resolveCaptureDir(captureRoot, args.runId);
+        refuseUnreadableCapture(capture.dir, capture.runId);
         const capturePath = path.join(capture.dir, 'capture.json');
         const record = JSON.parse(readFileSync(capturePath, 'utf8')) as Parameters<typeof buildAgentCueMarker>[0];
         const marker = buildAgentCueMarker(record, args, await loadMarkerImageGrab(root));
@@ -267,6 +323,7 @@ export function createCaptureToolDeps(
     async removeCaptureMarker(args: RemoveCaptureMarkerArgs): Promise<McpToolResult> {
       try {
         const capture = resolveCaptureDir(captureRoot, args.runId);
+        refuseUnreadableCapture(capture.dir, capture.runId);
         const { runId: _runId, ...ref } = args;
         const removed = removeCaptureMarkerByRef(path.join(capture.dir, 'capture.json'), ref);
         return jsonResult({ runId: capture.runId, markerIndex: removed.index, marker: removed.marker, markers: removed.remaining });
