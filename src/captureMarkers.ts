@@ -309,7 +309,8 @@ export function resolveCaptureDir(root: string, runId?: string): { dir: string; 
   const captures = listCaptureDirs(root);
   if (runId !== undefined && runId !== 'latest') {
     const hit = captures.find((capture) => capture.runId.toLowerCase() === runId.toLowerCase());
-    if (!hit) throw new Error(`capture ${runId} not found under the capture root`);
+    // Name a way on (ADR-0045, finding of 24 December 2026 made from Nigel): the agent is told which tool lists the ids.
+    if (!hit) throw new Error(`capture ${runId} not found under the capture root; call list_captures to see the run ids it holds`);
     return hit;
   }
   if (captures.length === 0) throw new Error('no assembled capture (capture.json) under the capture root');

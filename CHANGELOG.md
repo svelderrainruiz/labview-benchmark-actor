@@ -41,6 +41,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   what the capture holds: `Tool error: no marker has id "nope"; the capture has 1 marker(s): index 0 id
   "cue-1500-1". Give one of these ids, or a markerIndex.` With no marker it says `the capture has 0 marker(s).
   Add a marker first.` A refused removal still writes nothing.
+- A run id no capture holds answered `Tool error: capture <run id> not found under the capture root.` and named no
+  way to a valid id (found with `export_capture_clip` through the Nigel AI chat client on 24 December 2026, where
+  `get_benchmark_series` answers the same case as `capture <run id> unavailable: capture <run id> not found under
+  the capture root.`). The refusal now ends with `; call list_captures to see the run ids it holds` in every tool.
+  The two tools keep their own leading shape.
 
 ## [3.5.3] - 2026-12-24
 

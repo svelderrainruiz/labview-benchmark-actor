@@ -863,7 +863,7 @@ const click = (frameIndex, admitted = true, extra = {}) => ({ id: `m-${frameInde
   const plain = JSON.parse((await runner.getBenchmarkSeries()).content[0].text);
   assert(!('capture' in plain), 'get_benchmark_series without runId is unchanged');
   const missing = await runner.getBenchmarkSeries(undefined, { runId: randomUUID() }, capRoot);
-  assert(missing.isError && /unavailable: capture .* not found/.test(missing.content[0].text), 'an unknown capture is a tool error');
+  assert(missing.isError && /unavailable: capture .* not found under the capture root; call list_captures to see the run ids it holds/.test(missing.content[0].text), 'an unknown capture is a tool error that names the tool listing the ids');
   // Found through Nigel (3.5.2): a capture the server's user cannot read answered "capture latest unavailable:
   // EPERM." (no capture named, no cause, no way on). Every capture tool names the capture by its run id and the
   // cause, and the list says which captures the server can read. The fixture is denied read access for this user;
