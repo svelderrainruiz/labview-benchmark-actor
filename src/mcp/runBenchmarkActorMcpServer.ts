@@ -18,6 +18,7 @@ import { promisify } from 'node:util';
 
 import { ClipRunner, clipFfmpegCommand, exportCaptureClip } from '../captureClip';
 import { appendCaptureMarker, buildAgentCueMarker, isTwinMarker, listCaptureDirs, loadMarkerImageGrab, removeCaptureMarkerByRef, resolveCaptureDir } from '../captureMarkers';
+import { redactPaths } from '../traceCheck';
 import {
   AddCaptureMarkerArgs,
   BENCHMARK_ACTOR_MCP_PROTOCOL_VERSION,
@@ -58,9 +59,17 @@ export function cliFailureDetail(err: NodeJS.ErrnoException & { status?: number 
   return `the command failed (${how}) without output`;
 }
 
+/** The text of a coordination CLI answer without the host's paths (found through Nigel on 23 December 2026: the
+ *  capabilities text named the install path of a program on the host). Every path becomes `<path>` by the rule of
+ *  `redactPaths` (ADR-0100); the answer is never cut. */
+export function redactHostPaths(text: string): string {
+  return redactPaths(text, { runFolder: '', others: [] }, { maxLength: Infinity });
+}
+
 /** Shell `lbabus`, folding stdout/stderr into a tool result. A missing CLI or non-zero exit is a
- *  soft, agent-readable `isError` result (not a transport crash), so the agent can act on it. */
-async function runLbabus(args: string[], timeoutMs: number): Promise<McpToolResult> {
+ *  soft, agent-readable `isError` result (not a transport crash), so the agent can act on it.
+ *  Neither the answer nor the error names a path of the host. */
+export async function runLbabus(args: string[], timeoutMs: number): Promise<McpToolResult> {
   const CLI = lbabusCommand();
   try {
     const { stdout, stderr } = await execFileAsync(CLI, args, {
@@ -70,7 +79,7 @@ async function runLbabus(args: string[], timeoutMs: number): Promise<McpToolResu
     const text = [stdout.trimEnd(), stderr.trim() ? `[stderr] ${stderr.trimEnd()}` : '']
       .filter((s) => s.length > 0)
       .join('\n');
-    return { content: [{ type: 'text', text: text.length > 0 ? text : '(no output)' }] };
+    return { content: [{ type: 'text', text: text.length > 0 ? redactHostPaths(text) : '(no output)' }] };
   } catch (error) {
     const err = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; status?: number | null; signal?: string | null };
     const detail =
@@ -78,7 +87,7 @@ async function runLbabus(args: string[], timeoutMs: number): Promise<McpToolResu
         ? /[\\/]/.test(CLI)
           ? `the coordination CLI was not found at the path given for lbabus. Correct it (or put lbabus on PATH) to use this tool.`
           : `the '${CLI}' coordination CLI is not on PATH. Install it (see the repository README) to use this tool.`
-        : (err.stderr?.trim() || err.stdout?.trim() || cliFailureDetail(err));
+        : redactHostPaths(err.stderr?.trim() || err.stdout?.trim() || cliFailureDetail(err));
     return { content: [{ type: 'text', text: `Tool error: ${detail}` }], isError: true };
   }
 }

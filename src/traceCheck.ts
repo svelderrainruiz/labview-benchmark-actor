@@ -275,10 +275,14 @@ function trimSeparators(path: string): string {
  * - Unquoted, a known path followed by `\` or `/`, and every other path, runs to the end of its clause: the next
  *   quote, `;`, `|` or line end. A known path followed by anything else is replaced alone.
  * Some words after an unquoted path may go with it; no part of a path stays.
+ *
+ * `maxLength` is the longest text that is redacted whole (`MAX_CAUSE_LENGTH`); a longer one is cut there. A caller
+ * that redacts a whole answer passes a larger limit, or `Infinity` for none.
  */
-export function redactPaths(text: string, knownPaths: { runFolder: string; others: readonly string[] }): string {
-  const truncated = text.length > MAX_CAUSE_LENGTH;
-  const input = truncated ? text.slice(0, MAX_CAUSE_LENGTH) : text;
+export function redactPaths(text: string, knownPaths: { runFolder: string; others: readonly string[] }, options: { maxLength?: number } = {}): string {
+  const limit = options.maxLength ?? MAX_CAUSE_LENGTH;
+  const truncated = text.length > limit;
+  const input = truncated ? text.slice(0, limit) : text;
   const lower = input.toLowerCase();
   const n = input.length;
   const known = [
