@@ -252,6 +252,8 @@ const isSeparator = (ch: string | undefined): boolean => ch === '\\' || ch === '
 const isLineEnd = (ch: string | undefined): boolean => ch === '\r' || ch === '\n';
 /** The characters that end an unquoted path's clause (besides the line end). */
 const isClauseEnd = (ch: string | undefined): boolean => ch === '"' || ch === "'" || ch === ';' || ch === '|' || isLineEnd(ch);
+/** The dashes of a separator between two spaces (` — `, ` – `, ` - `): after it, `keepTailAfterDash` keeps the words of a clause. */
+const isDash = (ch: string | undefined): boolean => ch === '\u2014' || ch === '\u2013' || ch === '-';
 /** A quote closes a quoted path only when whitespace, `,` `;` `:` `.` `)` `|` or the end of the text follows it. */
 const closesQuote = (next: string | undefined): boolean => next === undefined || isSpace(next) || ',;:.)|'.includes(next);
 
@@ -278,8 +280,12 @@ function trimSeparators(path: string): string {
  *
  * `maxLength` is the longest text that is redacted whole (`MAX_CAUSE_LENGTH`); a longer one is cut there. A caller
  * that redacts a whole answer passes a larger limit, or `Infinity` for none.
+ *
+ * With `keepTailAfterDash` (an answer of a program on the host, whose words after a path are data and not part of
+ * it), an unquoted path ends before the first dash between two spaces (` — `, ` – `, ` - `) when the rest of its
+ * clause holds no `\`, `/` or `~`: the words after the dash stay. Otherwise the clause rule above holds.
  */
-export function redactPaths(text: string, knownPaths: { runFolder: string; others: readonly string[] }, options: { maxLength?: number } = {}): string {
+export function redactPaths(text: string, knownPaths: { runFolder: string; others: readonly string[] }, options: { maxLength?: number; keepTailAfterDash?: boolean } = {}): string {
   const limit = options.maxLength ?? MAX_CAUSE_LENGTH;
   const truncated = text.length > limit;
   const input = truncated ? text.slice(0, limit) : text;
@@ -335,6 +341,19 @@ export function redactPaths(text: string, knownPaths: { runFolder: string; other
     return undefined;
   };
 
+  /** Where an unquoted path that runs on ends: before the first dash between spaces when the rest of the clause holds no path
+   *  separator (`keepTailAfterDash`), else at the end of its clause. */
+  const runsOnEnd = (from: number): number => {
+    const end = Math.max(nextClauseEnd[from], from);
+    if (!options.keepTailAfterDash) return end;
+    for (let p = from; p + 2 < end; p += 1) {
+      if (input[p] === ' ' && isDash(input[p + 1]) && input[p + 2] === ' ') {
+        return /[\\/~]/.test(input.slice(p + 3, end)) ? end : p;
+      }
+    }
+    return end;
+  };
+
   let out = '';
   let i = 0;
   while (i < n) {
@@ -359,7 +378,7 @@ export function redactPaths(text: string, knownPaths: { runFolder: string; other
       i += path.length;
       continue;
     }
-    const end = Math.max(nextClauseEnd[i + path.length], i + path.length);
+    const end = runsOnEnd(i + path.length);
     if (isSpace(input[end - 1]) && end - 1 >= i + path.length) out += ' ';
     i = end;
   }

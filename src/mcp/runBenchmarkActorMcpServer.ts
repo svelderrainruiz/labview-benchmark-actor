@@ -61,9 +61,11 @@ export function cliFailureDetail(err: NodeJS.ErrnoException & { status?: number 
 
 /** The text of a coordination CLI answer without the host's paths (found through Nigel on 23 December 2026: the
  *  capabilities text named the install path of a program on the host). Every path becomes `<path>` by the rule of
- *  `redactPaths` (ADR-0100); the answer is never cut. */
+ *  `redactPaths` (ADR-0100); the answer is never cut, and the words after a dash that follows a path stay when they
+ *  cannot hold any part of a path (the number of running VMs of the capabilities text; found by the judge of the
+ *  release route on 24 December 2026). */
 export function redactHostPaths(text: string): string {
-  return redactPaths(text, { runFolder: '', others: [] }, { maxLength: Infinity });
+  return redactPaths(text, { runFolder: '', others: [] }, { maxLength: Infinity, keepTailAfterDash: true });
 }
 
 /** Shell `lbabus`, folding stdout/stderr into a tool result. A missing CLI or non-zero exit is a
