@@ -46,6 +46,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   `get_benchmark_series` answers the same case as `capture <run id> unavailable: capture <run id> not found under
   the capture root.`). The refusal now ends with `; call list_captures to see the run ids it holds` in every tool.
   The two tools keep their own leading shape.
+- `add_capture_marker` with an `instantMs` past the capture's last frame stored a marker on that last frame, not
+  admitted, with a `deltaMs` in the hundreds of thousands and no word that the instant lies outside the capture
+  (found with `instantMs` 999999 on a 12-frame, 2750 ms capture through the Nigel AI chat client on 24 December
+  2026). The tool now refuses it: `Tool error: "instantMs" must be at most <last frame ms> (ms since frame 0):
+  <instant> lies past the capture's last frame; give an instant from 0 to <last frame ms>, or a frame index.` An
+  instant inside the capture that matches no frame within tolerance is still stored as a marker that is not admitted.
 
 ## [3.5.3] - 2026-12-24
 
