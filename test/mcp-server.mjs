@@ -113,11 +113,14 @@ const unknownTool = await core.handleBenchmarkActorMcpMessage(
 );
 assert(unknownTool.error && unknownTool.error.code === -32602, 'unknown tool -> -32602 invalid params');
 
+// An argument error (core, folded or grid tool) rides inside the result envelope with isError, so an agent
+// whose client hides JSON-RPC error messages reads the reason and corrects the call (Nigel finding E10).
+const badArgText = (res, pattern) => !res.error && res.result && res.result.isError === true && pattern.test(res.result.content[0].text);
 const badArg = await core.handleBenchmarkActorMcpMessage(
   { id: 5, method: 'tools/call', params: { name: 'post_coordination_note', arguments: {} } },
   deps
 );
-assert(badArg.error && badArg.error.code === -32602, 'missing required arg -> -32602 invalid params');
+assert(badArgText(badArg, /^Tool error: "message" must be a non-empty string\.$/), 'missing required arg -> an isError tool result naming the argument');
 
 const unknownMethod = await core.handleBenchmarkActorMcpMessage({ id: 6, method: 'foo/bar' }, deps);
 assert(unknownMethod.error && unknownMethod.error.code === -32601, 'unknown method -> -32601 method not found');
@@ -151,7 +154,7 @@ const badTail = await core.handleBenchmarkActorMcpMessage(
   { id: 10, method: 'tools/call', params: { name: 'poll_coordination_bus', arguments: { tail: 999 } } },
   deps
 );
-assert(badTail.error && badTail.error.code === -32602, 'poll_coordination_bus with an out-of-range tail -> -32602');
+assert(badArgText(badTail, /^Tool error: "tail" must be an integer between 1 and 100\.$/), 'poll_coordination_bus with an out-of-range tail -> an isError tool result naming the bound');
 const caps = await core.handleBenchmarkActorMcpMessage(
   { id: 11, method: 'tools/call', params: { name: 'get_host_capabilities' } },
   deps
@@ -168,23 +171,23 @@ const posted = await core.handleBenchmarkActorMcpMessage(
 );
 assert(posted.result.content[0].text === 'posted hi', 'post_coordination_note routes a validated message to the injected dep');
 
-// parseTail / parseMessage boundary branches (all via the fake deps; -32602 short-circuits before any dep runs).
+// parseTail / parseMessage boundary branches (all via the fake deps; an argument error short-circuits before any dep runs).
 const tailNonObj = await core.handleBenchmarkActorMcpMessage({ id: 14, method: 'tools/call', params: { name: 'poll_coordination_bus', arguments: 'nope' } }, deps);
-assert(tailNonObj.error && tailNonObj.error.code === -32602, 'poll with non-object arguments -> -32602');
+assert(badArgText(tailNonObj, /arguments must be an object/), 'poll with non-object arguments -> an isError tool result');
 const tailAbsentKey = await core.handleBenchmarkActorMcpMessage({ id: 15, method: 'tools/call', params: { name: 'poll_coordination_bus', arguments: { other: 1 } } }, deps);
 assert(tailAbsentKey.result.content[0].text === 'poll tail=10', 'poll with an object lacking a tail key defaults tail to 10');
 const tailFloat = await core.handleBenchmarkActorMcpMessage({ id: 16, method: 'tools/call', params: { name: 'poll_coordination_bus', arguments: { tail: 2.5 } } }, deps);
-assert(tailFloat.error && tailFloat.error.code === -32602, 'poll with a non-integer tail -> -32602');
+assert(badArgText(tailFloat, /"tail" must be an integer between 1 and 100/), 'poll with a non-integer tail -> an isError tool result');
 const tailLow = await core.handleBenchmarkActorMcpMessage({ id: 17, method: 'tools/call', params: { name: 'poll_coordination_bus', arguments: { tail: 0 } } }, deps);
-assert(tailLow.error && tailLow.error.code === -32602, 'poll with tail below 1 -> -32602');
+assert(badArgText(tailLow, /"tail" must be an integer between 1 and 100/), 'poll with tail below 1 -> an isError tool result');
 const msgNonObj = await core.handleBenchmarkActorMcpMessage({ id: 18, method: 'tools/call', params: { name: 'post_coordination_note', arguments: 'hi' } }, deps);
-assert(msgNonObj.error && msgNonObj.error.code === -32602, 'post with non-object arguments -> -32602');
+assert(badArgText(msgNonObj, /arguments must be an object with a "message" string/), 'post with non-object arguments -> an isError tool result');
 const msgBlank = await core.handleBenchmarkActorMcpMessage({ id: 19, method: 'tools/call', params: { name: 'post_coordination_note', arguments: { message: '   ' } } }, deps);
-assert(msgBlank.error && msgBlank.error.code === -32602, 'post with a blank (whitespace-only) message -> -32602');
+assert(badArgText(msgBlank, /"message" must be a non-empty string/), 'post with a blank (whitespace-only) message -> an isError tool result');
 
 // Folded EXTRA tools: the ACG corroboration-grid surface is injected at runtime; a mock here proves the pure
 // handler PUBLISHES the injected tools in tools/list, ROUTES a call to dispatchExtraTool and wraps its result,
-// maps a folded-tool argument error to -32602, and rides a genuine folded-tool failure in the isError envelope.
+// rides a folded-tool argument error in the isError envelope, and rides a genuine folded-tool failure there too.
 const extraTool = { name: 'demo_grid_tool', description: 'demo', inputSchema: { type: 'object', properties: {}, additionalProperties: false } };
 const extraDeps = {
   ...deps,
@@ -206,7 +209,7 @@ const alreadyWrappedDeps = {
 const alreadyWrapped = await core.handleBenchmarkActorMcpMessage({ id: 211, method: 'tools/call', params: { name: 'demo_grid_tool' } }, alreadyWrappedDeps);
 assert(alreadyWrapped.result.content[0].text === 'already wrapped', 'folded tools preserve an existing MCP result envelope');
 const extraBad = await core.handleBenchmarkActorMcpMessage({ id: 22, method: 'tools/call', params: { name: 'demo_grid_tool', arguments: { bad: true } } }, extraDeps);
-assert(extraBad.error && extraBad.error.code === -32602, 'a folded-tool argument error -> -32602');
+assert(badArgText(extraBad, /^Tool error: bad demo arg\.$/), 'a folded-tool argument error rides isError in the result envelope');
 const extraBoom = await core.handleBenchmarkActorMcpMessage({ id: 23, method: 'tools/call', params: { name: 'demo_grid_tool', arguments: { boom: true } } }, extraDeps);
 assert(extraBoom.result && extraBoom.result.isError === true, 'a folded-tool execution failure rides isError in the result envelope');
 const extraStringBoom = await core.handleBenchmarkActorMcpMessage({
@@ -230,7 +233,7 @@ assert(gridList.result.tools.length === 18, 'the folded deps publish all 18 tool
 const gridOk = await core.handleBenchmarkActorMcpMessage({ id: 31, method: 'tools/call', params: { name: 'spin_up_witness', arguments: { plane: 'WIN' } } }, gridDeps);
 assert(JSON.parse(gridOk.result.content[0].text).plane === 'WIN', 'a folded grid tool executes via the loaded deps');
 const gridBad = await core.handleBenchmarkActorMcpMessage({ id: 32, method: 'tools/call', params: { name: 'run_quorum', arguments: {} } }, gridDeps);
-assert(gridBad.error && gridBad.error.code === -32602, "a folded grid tool's argument error is bridged to -32602");
+assert(badArgText(gridBad, /Tool error: /), "a folded grid tool's argument error rides isError in the result envelope");
 const degradeDeps = { ...deps };
 await runner.loadAcgGridTools(degradeDeps, join(root, 'no-such-acg-bundle-root-xyz'));
 assert(degradeDeps.extraTools === undefined, 'loadAcgGridTools degrades quietly (no extra tools) when the bundle is absent');

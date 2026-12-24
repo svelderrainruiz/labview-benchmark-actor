@@ -815,6 +815,7 @@ const click = (frameIndex, admitted = true, extra = {}) => ({ id: `m-${frameInde
     ['add_capture_marker', { instantMs: '1', label: 'x' }, /instantMs/],
     ['add_capture_marker', { label: 'x' }, /exactly one/],
     ['add_capture_marker', { instantMs: 1, frameIndex: 1, label: 'x' }, /exactly one/],
+    ['add_capture_marker', { instantMs: -5, label: 'x' }, /"instantMs" must be 0 or greater \(ms since frame 0\): -5 lies before frame 0/],
     ['add_capture_marker', { kind: 'user-click', instantMs: 1, label: 'x' }, /unknown argument "kind"/],
     ['remove_capture_marker', undefined, /exactly one of "id" or "markerIndex"/],
     ['remove_capture_marker', {}, /exactly one of "id" or "markerIndex"/],
@@ -829,7 +830,7 @@ const click = (frameIndex, admitted = true, extra = {}) => ({ id: `m-${frameInde
     ['remove_capture_marker', ['a'], /arguments must be an object/]
   ]) {
     const res = await call(name, args);
-    assert(res.error && res.error.code === -32602 && pattern.test(res.error.message), `${name} ${JSON.stringify(args)} -> -32602 ${res.error && res.error.message}`);
+    assert(!res.error && res.result && res.result.isError === true && pattern.test(res.result.content[0].text), `${name} ${JSON.stringify(args)} -> an isError tool result: ${res.result && res.result.content[0].text}`);
   }
   const bare = { ...deps, exportCaptureClip: undefined, addCaptureMarker: undefined, removeCaptureMarker: undefined };
   const unavailable = await call('export_capture_clip', {}, bare);

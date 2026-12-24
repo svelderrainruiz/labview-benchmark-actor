@@ -24,6 +24,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   with --net-log <receive log file>, then poll again.` and `post_coordination_note: the note was not sent, because
   no peer host is configured for this server. Start the server with --net-hosts <hosts>, then post again.` With a
   receive log or a peer host at launch the CLI is run as before (the graceful no-op of ADR-0045 is kept: no error).
+- `add_capture_marker` accepted a negative `instantMs` and placed the marker on frame 0 as an admitted marker
+  (`instantMs: -5`, `frameIndex: 0`, `admitted: true`; found by using the 3.5.3 server from the Nigel AI chat
+  client on 24 December 2026). An instant is milliseconds since frame 0, so a negative one is not an instant of
+  the capture: the tool now answers `Tool error: "instantMs" must be 0 or greater (ms since frame 0): -5 lies
+  before frame 0; give an instant from 0 up, or a frame index.` and adds no marker.
+- A tool call with a bad argument answered with a JSON-RPC `-32602` error, which reaches the client but not the
+  agent: the Nigel AI chat client shows it as `Error: Function failed.` with no reason (found by calling
+  `poll_coordination_bus` with `tail` -1 on the 3.5.3 server on 24 December 2026). An argument error of any
+  published tool (core, capture or grid) now rides in the tool result as `isError: true` with the reason as
+  text (`Tool error: "tail" must be an integer between 1 and 100.`), so the agent reads what to correct. An
+  unknown method or tool still answers a protocol error (`-32601` / `-32602`).
 
 ## [3.5.3] - 2026-12-24
 
