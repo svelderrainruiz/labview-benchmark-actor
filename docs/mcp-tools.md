@@ -80,7 +80,7 @@ The registry publishes 18 tools: 9 core tools and 9 folded corroboration grid to
 
 ## `get_host_capabilities`
 
-Report what the current host can actually run for LabVIEW benchmarking (LabVIEW runtime + bitness, Docker engine, etc.) via the lbabus capabilities probe. Run this before proposing benchmark work.
+Report what the current host can actually run for LabVIEW benchmarking (LabVIEW runtime + bitness, Docker engine, etc.) via the lbabus capabilities probe. Run this before proposing benchmark work. Paths of the host in the answer are replaced by <path>.
 
 **Arguments:**
 
