@@ -15,6 +15,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   holds a capture the server's user can read, every capture tool's answer now ends with
   `The newest capture that is readable now is <run id>.`; with no readable capture the answer is unchanged.
   A run id is named, never a path (ADR-0100).
+- `poll_coordination_bus` and `post_coordination_note` answered with the coordination CLI's `[stderr]` hint when
+  no receive log or no peer host was configured (`[net poll] no receive-log configured (...) -- nothing to poll`;
+  `[net send] no peer configured (...) -- skipping the announce`): a server started from a client's listing reads
+  neither setting the hint names, and the answer named no switch of the server (found by using the 3.5.3 server
+  from the Nigel AI chat client on 24 December 2026). Each tool now answers a no-op in the server's terms:
+  `poll_coordination_bus: nothing to poll, because no receive log is configured for this server. Start the server
+  with --net-log <receive log file>, then poll again.` and `post_coordination_note: the note was not sent, because
+  no peer host is configured for this server. Start the server with --net-hosts <hosts>, then post again.` With a
+  receive log or a peer host at launch the CLI is run as before (the graceful no-op of ADR-0045 is kept: no error).
 
 ## [3.5.3] - 2026-12-24
 

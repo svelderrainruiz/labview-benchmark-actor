@@ -294,6 +294,29 @@ export function postNoteArgs(message: string): string[] {
   return ['net', 'send', ...(netHosts ? ['--hosts', netHosts] : ['--skip-if-no-peer']), '--type', 'NOTE', '--message', message];
 }
 
+/** The answer of a coordination tool that has nothing to do at this launch: a no-op, not an error (ADR-0045),
+ *  in the terms of this server. The CLI's own hint names settings of the extension and of the CLI's environment
+ *  that a server started from a client's listing does not read, and arrives as a `[stderr]` line (found through
+ *  Nigel on 24 December 2026: both tools answered that way). No path. */
+export function unconfiguredBusResult(tool: 'poll_coordination_bus' | 'post_coordination_note'): McpToolResult {
+  const text = tool === 'poll_coordination_bus'
+    ? 'poll_coordination_bus: nothing to poll, because no receive log is configured for this server. ' +
+      'Start the server with --net-log <receive log file>, then poll again.'
+    : 'post_coordination_note: the note was not sent, because no peer host is configured for this server. ' +
+      'Start the server with --net-hosts <hosts>, then post again.';
+  return { content: [{ type: 'text', text }] };
+}
+
+export function pollCoordinationBus(tail: number): Promise<McpToolResult> {
+  const { netLog } = busNetConfig();
+  return netLog ? runLbabus(pollBusArgs(tail), 30000) : Promise.resolve(unconfiguredBusResult('poll_coordination_bus'));
+}
+
+export function postCoordinationNote(message: string): Promise<McpToolResult> {
+  const { netHosts } = busNetConfig();
+  return netHosts ? runLbabus(postNoteArgs(message), 20000) : Promise.resolve(unconfiguredBusResult('post_coordination_note'));
+}
+
 function jsonResult(value: unknown): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
 }
@@ -377,8 +400,8 @@ export function createServerDeps(): BenchmarkActorMcpToolDeps {
     getHostCapabilities: () => runLbabus(['capabilities'], 15000),
     getBenchmarkSeries: (args) => getBenchmarkSeries(repoRoot, args, captureRoot),
     ...createCaptureToolDeps(captureRoot),
-    pollCoordinationBus: ({ tail }) => runLbabus(pollBusArgs(tail), 30000),
-    postCoordinationNote: ({ message }) => runLbabus(postNoteArgs(message), 20000),
+    pollCoordinationBus: ({ tail }) => pollCoordinationBus(tail),
+    postCoordinationNote: ({ message }) => postCoordinationNote(message),
     captureResources: createActiveCaptureResourceProvider(captureRoot),
     uiResources: createEcosystemUiPageProvider(process.env.LBA_ECOSYSTEM_UI_ROOT ?? '')
   };
