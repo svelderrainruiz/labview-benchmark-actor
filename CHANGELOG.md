@@ -35,6 +35,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   published tool (core, capture or grid) now rides in the tool result as `isError: true` with the reason as
   text (`Tool error: "tail" must be an integer between 1 and 100.`), so the agent reads what to correct. An
   unknown method or tool still answers a protocol error (`-32601` / `-32602`).
+- `remove_capture_marker` with an id no marker holds answered `Tool error: no marker has id "nope".` on a capture
+  that holds a marker, and no tool lists a capture's markers, so an agent had no way to a valid id or index
+  (found by using the 3.5.3 server from the Nigel AI chat client on 24 December 2026). The refusal now lists
+  what the capture holds: `Tool error: no marker has id "nope"; the capture has 1 marker(s): index 0 id
+  "cue-1500-1". Give one of these ids, or a markerIndex.` With no marker it says `the capture has 0 marker(s).
+  Add a marker first.` A refused removal still writes nothing.
 
 ## [3.5.3] - 2026-12-24
 
