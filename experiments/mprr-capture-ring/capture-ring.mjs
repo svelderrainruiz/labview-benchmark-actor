@@ -66,6 +66,12 @@ export const MILESTONE_IDS = Object.freeze({
   4: 'MESH-OK',
 });
 
+/** Workload-level operator trigger milestones (above pinned 1..4 and RFB transport 5..10; ADR-0107). */
+export const WORKLOAD_MILESTONE_IDS = Object.freeze({
+  11: 'OPERATOR-START',
+  12: 'OPERATOR-STOP',
+});
+
 /** Reverse map caseId -> milestoneId, derived from MILESTONE_IDS (single source; skips the 0/none entry). */
 export const MILESTONE_ID_BY_CASE = Object.freeze(
   Object.fromEntries(

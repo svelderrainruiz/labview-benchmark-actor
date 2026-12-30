@@ -8,7 +8,7 @@ import * as path from 'node:path';
 
 import { CAPTURE_SOURCES, CaptureMetadata, captureFpsOf, captureMetadataForPlatform, CaptureWorkload } from './capturePlatform';
 import { readCaptureOffsets } from './captureOffsets';
-import { gpuCueMarkers, MarkerImageGrabFn } from './captureMarkers';
+import { gpuCueMarkers, MarkerImageGrabFn, operatorTriggerMarkers, readOperatorTriggers } from './captureMarkers';
 import { CAPTURE_FRAMES_FILE } from './captureRing';
 import { attachGpuSeries, gpuCues, GpuCueOptions, readGpuSeries } from './gpuSamples';
 
@@ -134,6 +134,12 @@ export function assembleCaptureFromDir(dir: string, builder: CaptureBuilder, ext
     const cues = gpuCueMarkers(record, gpuCues(gpu.samples, { platform: meta.plane, ...extras.gpuCue }), extras.grab);
     // The builder emits no markers; the correlator's user-click markers are appended later.
     if (cues.length > 0) record.markers = cues;
+  }
+  const operatorTriggers = readOperatorTriggers(dir, CAPTURE_FRAMES_FILE);
+  if (operatorTriggers.length > 0) {
+    record.operatorTriggers = operatorTriggers;
+    const existing = Array.isArray(record.markers) ? (record.markers as Array<Record<string, unknown>>) : [];
+    record.markers = [...existing, ...operatorTriggerMarkers(record, operatorTriggers, extras.grab)];
   }
   writeFileSync(path.join(dir, 'capture.json'), `${JSON.stringify(record, null, 2)}\n`);
   return record;

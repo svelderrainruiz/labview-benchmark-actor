@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { renameSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import type { CaptureWorkload } from './capturePlatform';
 
@@ -80,9 +80,39 @@ export function validateActiveCaptureSession(value: unknown, expectedRunId?: str
   };
 }
 
-export function writeActiveCaptureSession(directory: string, session: ActiveCaptureSession): void {
+export const ACTIVE_CAPTURE_POINTER_FILE = 'active-capture-pointer.json';
+export const ACTIVE_CAPTURE_POINTER_SCHEMA = 'labview-benchmark-actor/active-capture-pointer@1';
+
+export interface ActiveCapturePointer {
+  schema: typeof ACTIVE_CAPTURE_POINTER_SCHEMA;
+  runId: string;
+  runDir: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export function syncActiveCapturePointer(captureRoot: string, runDir: string, session: ActiveCaptureSession): void {
+  const pointerPath = path.join(captureRoot, ACTIVE_CAPTURE_POINTER_FILE);
+  if (session.state === 'capturing') {
+    const payload: ActiveCapturePointer = {
+      schema: ACTIVE_CAPTURE_POINTER_SCHEMA,
+      runId: session.runId,
+      runDir: path.resolve(runDir),
+      startedAt: session.startedAt,
+      updatedAt: session.updatedAt
+    };
+    const tmp = path.join(captureRoot, `.active-capture-pointer-${randomUUID()}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { flag: 'wx' });
+    renameSync(tmp, pointerPath);
+    return;
+  }
+  if (existsSync(pointerPath)) rmSync(pointerPath, { force: true });
+}
+
+export function writeActiveCaptureSession(directory: string, session: ActiveCaptureSession, captureRoot?: string): void {
   const target = path.join(directory, 'active-capture-session.json');
   const temporary = path.join(directory, `.active-capture-session-${randomUUID()}.tmp`);
   writeFileSync(temporary, `${JSON.stringify(session)}\n`, { flag: 'wx' });
   renameSync(temporary, target);
+  if (captureRoot) syncActiveCapturePointer(captureRoot, directory, session);
 }
