@@ -64,6 +64,8 @@ export const MILESTONE_IDS = Object.freeze({
   2: 'LBABUS-BUILD-START',
   3: 'LBABUS-BUILT',
   4: 'MESH-OK',
+  5: 'OPERATOR-START',
+  6: 'OPERATOR-STOP',
 });
 
 /** Reverse map caseId -> milestoneId, derived from MILESTONE_IDS (single source; skips the 0/none entry). */

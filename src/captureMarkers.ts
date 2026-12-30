@@ -334,3 +334,163 @@ export function captureIdOf(dir: string): string {
   const name = path.basename(path.resolve(dir));
   return RUN_DIRECTORY.exec(name)?.[1] ?? name;
 }
+
+export const OPERATOR_TRIGGER_KIND = 'operator-trigger';
+export const OPERATOR_TRIGGERS_FILE = 'operator-triggers.jsonl';
+export const OPERATOR_TRIGGER_SCHEMAS = new Set(['mprr/operator-trigger@1', 'labview-benchmark-actor/operator-trigger@1']);
+export const ALLOWED_OPERATOR_MILESTONES: Readonly<Record<number, 'OPERATOR-START' | 'OPERATOR-STOP'>> = Object.freeze({
+  5: 'OPERATOR-START',
+  6: 'OPERATOR-STOP',
+});
+
+export interface OperatorTriggerRecord {
+  schema: string;
+  id: string;
+  milestoneId: 5 | 6;
+  milestoneName: 'OPERATOR-START' | 'OPERATOR-STOP';
+  kind: typeof OPERATOR_TRIGGER_KIND;
+  sourceKind: string;
+  epochMs: number;
+  emittedAtUtc: string;
+  label: string;
+  timingTicks64: number | string | null;
+  testId: string | null;
+  controlId?: string;
+}
+
+const BMP_SURROGATE_RE = /[\uD800-\uDFFF]/;
+const TRIGGER_ID_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+
+export function validateOperatorTriggerRecord(raw: unknown, where = OPERATOR_TRIGGERS_FILE): OperatorTriggerRecord {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${where}: trigger record must be a JSON object`);
+  const r = raw as Record<string, unknown>;
+  if (typeof r.schema !== 'string' || !OPERATOR_TRIGGER_SCHEMAS.has(r.schema)) throw new Error(`${where}: unsupported schema`);
+  if (typeof r.id !== 'string' || !TRIGGER_ID_RE.test(r.id)) throw new Error(`${where}: invalid trigger id`);
+  const milestoneId = Number(r.milestoneId);
+  const expectedName = ALLOWED_OPERATOR_MILESTONES[milestoneId];
+  if (!expectedName || r.milestoneName !== expectedName) throw new Error(`${where}: milestone mismatch`);
+  if (r.kind !== OPERATOR_TRIGGER_KIND) throw new Error(`${where}: invalid trigger kind`);
+  if (typeof r.sourceKind !== 'string' || r.sourceKind.trim().length === 0 || r.sourceKind.length > 80) {
+    throw new Error(`${where}: invalid sourceKind`);
+  }
+  if (typeof r.epochMs !== 'number' || !Number.isFinite(r.epochMs)) throw new Error(`${where}: invalid epochMs`);
+  if (typeof r.emittedAtUtc !== 'string' || !Number.isFinite(Date.parse(r.emittedAtUtc))) throw new Error(`${where}: invalid emittedAtUtc`);
+  const label = validateMarkerLabel(r.label);
+  if (BMP_SURROGATE_RE.test(label)) throw new Error(`${where}: label must contain Basic Multilingual Plane characters only`);
+  if (!('timingTicks64' in r) || (r.timingTicks64 !== null && typeof r.timingTicks64 !== 'number' && typeof r.timingTicks64 !== 'string')) {
+    throw new Error(`${where}: invalid timingTicks64`);
+  }
+  if (!('testId' in r) || (r.testId !== null && (typeof r.testId !== 'string' || r.testId.length > 80))) {
+    throw new Error(`${where}: invalid testId`);
+  }
+  return {
+    schema: r.schema,
+    id: r.id,
+    milestoneId: milestoneId as 5 | 6,
+    milestoneName: expectedName,
+    kind: OPERATOR_TRIGGER_KIND,
+    sourceKind: r.sourceKind.trim(),
+    epochMs: r.epochMs,
+    emittedAtUtc: r.emittedAtUtc,
+    label,
+    timingTicks64: r.timingTicks64 as number | string | null,
+    testId: r.testId as string | null,
+    ...(typeof r.controlId === 'string' ? { controlId: r.controlId } : {}),
+  };
+}
+
+export function readOperatorTriggers(dir: string, framesFile = 'frames.jsonl'): OperatorTriggerRecord[] {
+  const seen = new Set<string>();
+  const out: OperatorTriggerRecord[] = [];
+  const sidecarPath = path.join(dir, OPERATOR_TRIGGERS_FILE);
+  if (existsSync(sidecarPath)) {
+    const rawText = readFileSync(sidecarPath, 'utf8');
+    const endsWithLf = rawText.endsWith('\n');
+    const lines = rawText.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (err) {
+        if (!endsWithLf && i === lines.length - 1) continue;
+        throw new Error(`${OPERATOR_TRIGGERS_FILE} line ${i + 1}: invalid JSON (${(err as Error).message})`);
+      }
+      const rec = validateOperatorTriggerRecord(parsed, `${OPERATOR_TRIGGERS_FILE} line ${i + 1}`);
+      if (!seen.has(rec.id)) {
+        seen.add(rec.id);
+        out.push(rec);
+      }
+    }
+  }
+  const framesPath = path.join(dir, framesFile);
+  if (existsSync(framesPath)) {
+    let ringSeq = 0;
+    for (const line of readFileSync(framesPath, 'utf8').split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let pkt: Record<string, unknown>;
+      try { pkt = JSON.parse(trimmed) as Record<string, unknown>; } catch { continue; }
+      const mId = Number(pkt.milestoneId);
+      const mName = ALLOWED_OPERATOR_MILESTONES[mId];
+      if (!mName || typeof pkt.epochMs !== 'number' || !Number.isFinite(pkt.epochMs)) continue;
+      ringSeq += 1;
+      const id = typeof pkt.triggerId === 'string' && TRIGGER_ID_RE.test(pkt.triggerId) ? pkt.triggerId : `op-ring-${ringSeq}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({
+        schema: 'mprr/operator-trigger@1',
+        id,
+        milestoneId: mId as 5 | 6,
+        milestoneName: mName,
+        kind: OPERATOR_TRIGGER_KIND,
+        sourceKind: typeof pkt.sourceKind === 'string' ? pkt.sourceKind : 'mprr-short-ring',
+        epochMs: pkt.epochMs,
+        emittedAtUtc: new Date(pkt.epochMs).toISOString(),
+        label: typeof pkt.label === 'string' && pkt.label.trim() ? pkt.label.trim().slice(0, MAX_MARKER_LABEL_LENGTH) : mName,
+        timingTicks64: typeof pkt.timingTicks64 === 'number' || typeof pkt.timingTicks64 === 'string' ? pkt.timingTicks64 : null,
+        testId: typeof pkt.testId === 'string' ? pkt.testId : null,
+      });
+    }
+  }
+  return out;
+}
+
+export function operatorTriggerMarkers(
+  record: CaptureRecordLike,
+  triggers: readonly OperatorTriggerRecord[],
+  grab?: MarkerImageGrabFn,
+  toleranceMs = DEFAULT_MARKER_TOLERANCE_MS,
+): Array<Record<string, unknown>> {
+  const frames = Array.isArray(record.frames) ? record.frames : [];
+  const startMs = typeof record.startMs === 'number' && Number.isFinite(record.startMs) ? record.startMs : 0;
+  const grabInputs = frames.map((f) => ({
+    index: Number(f.index),
+    captureEpochMs: Number(f.tMs),
+    image: typeof f.image === 'string' ? f.image : null,
+  }));
+  return triggers.map((t) => {
+    const instantMs = t.epochMs - startMs;
+    const resolvedGrab: MarkerImageGrab = grab && grabInputs.length > 0
+      ? grab(instantMs, grabInputs, toleranceMs)
+      : { nearestFrameIndex: null, nearestCaptureEpochMs: null, deltaMs: null, admitted: false, imageRef: null };
+    return {
+      id: t.id,
+      kind: OPERATOR_TRIGGER_KIND,
+      label: t.label,
+      instantMs,
+      frameIndex: resolvedGrab.nearestFrameIndex,
+      createdAt: t.emittedAtUtc,
+      imageGrab: { toleranceMs, ...resolvedGrab },
+      source: {
+        kind: t.sourceKind,
+        sampleMs: t.epochMs,
+        milestoneId: t.milestoneId,
+        milestoneName: t.milestoneName,
+        ...(t.testId !== null ? { testId: t.testId } : {}),
+        ...(t.controlId !== undefined ? { controlId: t.controlId } : {}),
+      },
+    };
+  });
+}

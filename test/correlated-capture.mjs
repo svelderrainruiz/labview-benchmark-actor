@@ -1701,5 +1701,100 @@ function openCorrelator(model, { hold = false } = {}) {
   assert(JSON.parse(readFileSync(file, 'utf8')).markers[0].id === 'a' && readdirSync(refusals).length === 1, 'the refused write leaves capture.json as it was and no staging file behind');
 }
 
+// ---- ADR-0107 operator-triggers.jsonl, ring milestone 5/6 & active-capture-pointer.json --------------------
+{
+  const sessMod = out('captureSession.js');
+  const asmMod = out('captureAssemble.js');
+  const launchMod = await import(pathToFileURL(join(root, 'media', 'launch-capture.mjs')).href);
+
+  const ptrRoot = mkdtempSync(join(tmpdir(), 'lba-optrig-ptr-'));
+  const runSub = join(ptrRoot, 'run-' + randomUUID());
+  mkdirSync(runSub, { recursive: true });
+  const runUuid = randomUUID();
+  const capturingSess = sessMod.buildActiveCaptureSession({
+    runId: runUuid,
+    state: 'capturing',
+    plane: 'WIN',
+    source: 'ffmpeg-ddagrab',
+    startedAt: '2026-12-30T13:08:00.000Z',
+  });
+  sessMod.writeActiveCaptureSession(runSub, capturingSess, ptrRoot);
+  const ptrFile = join(ptrRoot, sessMod.ACTIVE_CAPTURE_POINTER_FILE);
+  assert(existsSync(ptrFile) && JSON.parse(readFileSync(ptrFile, 'utf8')).runId === runUuid, 'active-capture-pointer.json written while capturing');
+  const stoppedSess = sessMod.buildActiveCaptureSession({
+    runId: runUuid,
+    state: 'stopped',
+    plane: 'WIN',
+    source: 'ffmpeg-ddagrab',
+    startedAt: '2026-12-30T13:08:00.000Z',
+    stoppedAt: '2026-12-30T13:08:05.000Z',
+  });
+  sessMod.writeActiveCaptureSession(runSub, stoppedSess, ptrRoot);
+  assert(!existsSync(ptrFile), 'active-capture-pointer.json removed once stopped');
+  sessMod.syncActiveCapturePointer(ptrRoot, runSub, stoppedSess);
+
+  const badCases = [
+    [null, /JSON object/],
+    [{ schema: 'wrong' }, /unsupported schema/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'bad id!' }, /invalid trigger id/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'WRONG' }, /milestone mismatch/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'wrong' }, /invalid trigger kind/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: '' }, /invalid sourceKind/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 'x' }, /invalid epochMs/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: 'nope' }, /invalid emittedAtUtc/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start 🚀' }, /Basic Multilingual Plane/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start', timingTicks64: {} }, /invalid timingTicks64/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start', timingTicks64: null, testId: 42 }, /invalid testId/],
+  ];
+  for (const [payload, pat] of badCases) {
+    await rejects(async () => markersMod.validateOperatorTriggerRecord(payload), pat, 'rejects malformed operator trigger');
+  }
+
+  const t0 = 1798636080;
+  for (let i = 1; i <= 2; i += 1) {
+    const fp = join(runSub, `frame-0000${i}.png`);
+    writeFileSync(fp, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    utimesSync(fp, t0 + (i - 1), t0 + (i - 1));
+  }
+  const trigStart = {
+    schema: 'labview-benchmark-actor/operator-trigger@1',
+    id: 'op-start-TE-001',
+    milestoneId: 5,
+    milestoneName: 'OPERATOR-START',
+    kind: 'operator-trigger',
+    sourceKind: 'wei-ui-start',
+    epochMs: (t0 + 0.1) * 1000,
+    timingTicks64: '1000000',
+    testId: 'TE-001',
+    emittedAtUtc: '2026-12-30T13:08:00.100Z',
+    label: 'Operator Start (TE-001)',
+    controlId: 'Start',
+  };
+  writeFileSync(
+    join(runSub, 'operator-triggers.jsonl'),
+    `${JSON.stringify(trigStart)}\n${JSON.stringify(trigStart)}\n{"truncated":`,
+  );
+  writeFileSync(
+    join(runSub, 'frames.jsonl'),
+    [
+      'not-json',
+      JSON.stringify({ frameIndex: 1, file: 'frame-00001.png', epochMs: t0 * 1000 }),
+      JSON.stringify({ milestoneId: 6, epochMs: (t0 + 0.9) * 1000, timingTicks64: 9000000 }),
+      JSON.stringify({ triggerId: 'op-start-TE-001', milestoneId: 5, epochMs: (t0 + 0.1) * 1000 }),
+      JSON.stringify({ triggerId: 'op-custom-stop', milestoneId: 6, epochMs: (t0 + 0.95) * 1000, sourceKind: 'ring-stop', label: 'Ring Stop', testId: 'TE-001' }),
+    ].join('\n') + '\n',
+  );
+  const noGrabMarkers = markersMod.operatorTriggerMarkers({ frames: [] }, markersMod.readOperatorTriggers(runSub));
+  assert(noGrabMarkers.length === 3 && noGrabMarkers[0].imageGrab.admitted === false, 'operatorTriggerMarkers handles missing grab');
+
+  const assembled = asmMod.assembleCaptureFromDir(runSub, launchMod, { grab: resolveMarkerImageGrab });
+  assert(Array.isArray(assembled.markers) && assembled.markers.length === 3, 'promotes sidecar + ring triggers into capture.json markers[]');
+  assert(assembled.markers[0].id === 'op-start-TE-001' && assembled.markers[0].imageGrab.admitted === true, 'nearest frame admitted on operator start');
+
+  writeFileSync(join(runSub, 'operator-triggers.jsonl'), '{bad-complete-line}\n');
+  await rejects(async () => markersMod.readOperatorTriggers(runSub), /invalid JSON/, 'complete corrupt JSONL line fails closed');
+  rmSync(ptrRoot, { recursive: true, force: true });
+}
+
 rmSync(work, { recursive: true, force: true });
 console.log(`correlated-capture: ${checks} checks passed`);
