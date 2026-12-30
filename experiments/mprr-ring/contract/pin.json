@@ -1,7 +1,7 @@
 {
-  "source": "github.com/labview-benchmark-actor-plugins/mprr",
+  "source": "gitlab.com/svelderrainruiz/mprr",
   "tag": "v0.1.2",
   "path": "contracts/mprr-shared-contract.v1.json",
-  "sha256": "7a071359417a2490a85636896bb1c48938808c9b4091ab4472a36ecd85a96edb",
+  "sha256": "efd4258f7fa011b4b427cfd4792eca88bbe0bb105dc6c483201ef2bce6b7261b",
   "adr": "ADR-0086"
 }

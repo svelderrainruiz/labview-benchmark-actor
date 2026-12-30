@@ -339,14 +339,14 @@ export const OPERATOR_TRIGGER_KIND = 'operator-trigger';
 export const OPERATOR_TRIGGERS_FILE = 'operator-triggers.jsonl';
 export const OPERATOR_TRIGGER_SCHEMAS = new Set(['mprr/operator-trigger@1', 'labview-benchmark-actor/operator-trigger@1']);
 export const ALLOWED_OPERATOR_MILESTONES: Readonly<Record<number, 'OPERATOR-START' | 'OPERATOR-STOP'>> = Object.freeze({
-  5: 'OPERATOR-START',
-  6: 'OPERATOR-STOP',
+  11: 'OPERATOR-START',
+  12: 'OPERATOR-STOP',
 });
 
 export interface OperatorTriggerRecord {
   schema: string;
   id: string;
-  milestoneId: 5 | 6;
+  milestoneId: 11 | 12;
   milestoneName: 'OPERATOR-START' | 'OPERATOR-STOP';
   kind: typeof OPERATOR_TRIGGER_KIND;
   sourceKind: string;
@@ -386,7 +386,7 @@ export function validateOperatorTriggerRecord(raw: unknown, where = OPERATOR_TRI
   return {
     schema: r.schema,
     id: r.id,
-    milestoneId: milestoneId as 5 | 6,
+    milestoneId: milestoneId as 11 | 12,
     milestoneName: expectedName,
     kind: OPERATOR_TRIGGER_KIND,
     sourceKind: r.sourceKind.trim(),
@@ -442,7 +442,7 @@ export function readOperatorTriggers(dir: string, framesFile = 'frames.jsonl'): 
       out.push({
         schema: 'mprr/operator-trigger@1',
         id,
-        milestoneId: mId as 5 | 6,
+        milestoneId: mId as 11 | 12,
         milestoneName: mName,
         kind: OPERATOR_TRIGGER_KIND,
         sourceKind: typeof pkt.sourceKind === 'string' ? pkt.sourceKind : 'mprr-short-ring',

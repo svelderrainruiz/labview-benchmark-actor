@@ -638,6 +638,7 @@ Detailed decisions are recorded as ADRs in [adr/](adr/README.md):
 | [ADR-0102](adr/ADR-0102-trace-inbox-safe-collection-boundary.md) | Trace inbox planning and the safe collection boundary | WIN |
 | [ADR-0103](adr/ADR-0103-trace-collection-transaction.md) | Windows post-Stop trace collection transaction | WIN |
 | [ADR-0104](adr/ADR-0104-trace-collection-lifecycle.md) | Post-Stop trace collection lifecycle in the Windows manual runner | WIN |
+| [ADR-0107](adr/ADR-0107-ingest-sut-operator-triggers-into-capture-markers.md) | Ingest SUT operator triggers into capture markers | WIN |
 | [ADR-0007](adr/ADR-0007-image-derived-timing-binary-strip.md) | Image-derived timing binds to the pixel-decoded binary strip (cross-platform) | WIN |
 | [ADR-0008](adr/ADR-0008-interactive-ollama-drive-mirrored-build-coordination.md) | Interactive host-Ollama drive + mirrored build-coordination over `lbabus` | WIN |
 | [ADR-0009](adr/ADR-0009-absorb-mprr-model-self-owned.md) | Absorb the mprr ring/timing model as self-owned (retire the external `svelderrainruiz/mprr`) | WIN |

@@ -1737,14 +1737,14 @@ function openCorrelator(model, { hold = false } = {}) {
     [null, /JSON object/],
     [{ schema: 'wrong' }, /unsupported schema/],
     [{ schema: 'mprr/operator-trigger@1', id: 'bad id!' }, /invalid trigger id/],
-    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'WRONG' }, /milestone mismatch/],
-    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'wrong' }, /invalid trigger kind/],
-    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: '' }, /invalid sourceKind/],
-    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 'x' }, /invalid epochMs/],
-    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: 'nope' }, /invalid emittedAtUtc/],
-    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start 🚀' }, /Basic Multilingual Plane/],
-    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start', timingTicks64: {} }, /invalid timingTicks64/],
-    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 5, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start', timingTicks64: null, testId: 42 }, /invalid testId/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 11, milestoneName: 'WRONG' }, /milestone mismatch/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 11, milestoneName: 'OPERATOR-START', kind: 'wrong' }, /invalid trigger kind/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 11, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: '' }, /invalid sourceKind/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 11, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 'x' }, /invalid epochMs/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 11, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: 'nope' }, /invalid emittedAtUtc/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 11, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start 🚀' }, /Basic Multilingual Plane/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 11, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start', timingTicks64: {} }, /invalid timingTicks64/],
+    [{ schema: 'mprr/operator-trigger@1', id: 'op-1', milestoneId: 11, milestoneName: 'OPERATOR-START', kind: 'operator-trigger', sourceKind: 'wei', epochMs: 1, emittedAtUtc: '2026-12-30T13:08:00.000Z', label: 'Start', timingTicks64: null, testId: 42 }, /invalid testId/],
   ];
   for (const [payload, pat] of badCases) {
     await rejects(async () => markersMod.validateOperatorTriggerRecord(payload), pat, 'rejects malformed operator trigger');
@@ -1759,7 +1759,7 @@ function openCorrelator(model, { hold = false } = {}) {
   const trigStart = {
     schema: 'labview-benchmark-actor/operator-trigger@1',
     id: 'op-start-TE-001',
-    milestoneId: 5,
+    milestoneId: 11,
     milestoneName: 'OPERATOR-START',
     kind: 'operator-trigger',
     sourceKind: 'wei-ui-start',
@@ -1779,9 +1779,9 @@ function openCorrelator(model, { hold = false } = {}) {
     [
       'not-json',
       JSON.stringify({ frameIndex: 1, file: 'frame-00001.png', epochMs: t0 * 1000 }),
-      JSON.stringify({ milestoneId: 6, epochMs: (t0 + 0.9) * 1000, timingTicks64: 9000000 }),
-      JSON.stringify({ triggerId: 'op-start-TE-001', milestoneId: 5, epochMs: (t0 + 0.1) * 1000 }),
-      JSON.stringify({ triggerId: 'op-custom-stop', milestoneId: 6, epochMs: (t0 + 0.95) * 1000, sourceKind: 'ring-stop', label: 'Ring Stop', testId: 'TE-001' }),
+      JSON.stringify({ milestoneId: 12, epochMs: (t0 + 0.9) * 1000, timingTicks64: 9000000 }),
+      JSON.stringify({ triggerId: 'op-start-TE-001', milestoneId: 11, epochMs: (t0 + 0.1) * 1000 }),
+      JSON.stringify({ triggerId: 'op-custom-stop', milestoneId: 12, epochMs: (t0 + 0.95) * 1000, sourceKind: 'ring-stop', label: 'Ring Stop', testId: 'TE-001' }),
     ].join('\n') + '\n',
   );
   const noGrabMarkers = markersMod.operatorTriggerMarkers({ frames: [] }, markersMod.readOperatorTriggers(runSub));
