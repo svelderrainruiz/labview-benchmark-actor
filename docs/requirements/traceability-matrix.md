@@ -144,5 +144,7 @@
 | LBA-REQ-141 | Post-Stop NI trace inbox attachment | Planned | §3.12 Trace inbox boundary | ADR-0102, ADR-0103, ADR-0104 | T-141 | 18 |
 | LBA-REQ-142 | The machine SBOM is rebuilt at every capture Start and gates filing | Planned | §3.13 Issue-filing pipeline | — | T-142 | 6 |
 | LBA-REQ-143 | The ecosystem UI page as a read-only MCP resource | Planned | §3.14 Ecosystem UI page resource | ADR-0106 | T-143 | 6 |
+| LBA-REQ-144 | Cleanroom runner volume-junction and free-space headroom pre-flight gate | Planned | §3.15 Cleanroom runner volume-headroom and zero-GUI box-seed conditioning | — | T-144 | 3 |
+| LBA-REQ-145 | Zero-GUI Windows 11 lbaworker box-seed WinRM conditioning and direct guest-IP gate | Planned | §3.15 Cleanroom runner volume-headroom and zero-GUI box-seed conditioning | — | T-145 | 3 |
 
-_Generated for 137 requirements._
+_Generated for 139 requirements._

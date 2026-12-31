@@ -194,6 +194,8 @@ progressively.
 | LBA-REQ-141 | The extension shall attach the capture account's single DETT text export (one `.txt` of any name) and single contiguous NI I/O Trace XML family (`<base>.xml` and its `<base>.NNNNNN.xml` parts, any base name), discovered as DRS discovers them, to its reserved stopped run without changing source names or bytes, using verified no-overwrite publication. | Evidence belongs to one run, not the latest inbox contents (#215, ADR-0102). | Empty inbox reservation before writers; DRS-parity any-name discovery with competing, missing-base, `000000` and gap refusal; explicit post-Stop acknowledgement; stable safe-handle verification; atomic no-overwrite destination publication; durable separate attachment state/receipt and review gate; capture-clock offset pair; no NI preference changes. | Partial T-141 planner/metadata, collection-transaction and lifecycle tests; DRS v0.3.0 pinned (#216); VMware acceptance pending. |
 | LBA-REQ-142 | The extension shall rebuild the machine SBOM `%LOCALAPPDATA%\VITechnologies\ecosystem\sbom\machine.cdx.json` with the VIPM CLI at every capture Start, and give issue filing its lowercase SHA-256 only while that file is a CycloneDX 1.5 document whose digest is the one the run's capture Start recorded. | Filing is refused until a valid SBOM exists for the machine; it is one combined CycloneDX document built from each plugins copy's `runner_dependencies.vipc` (VIPM Pro, no Grype), stays local and is regenerated at every Start (operator, 10 Dec; #242, ecosystem#106). | Start, once nothing can refuse it any more (after the trace inbox arm and the ffmpeg checks, so a refused Start keeps the previous run fileable; #251), removes the previous file, checks `vipm --json about` reports Pro, runs `vipm sbom <vipc> --format cyclonedx --schema-version 1.5 --product-name <copy> --output <file> --timeout 120` per copy listed in `labviewBenchmarkActor.machineSbomCopies` (or, when empty, the installer's `%ProgramData%\VITechnologies\ecosystem\filing.json`), merges the installer inventory `sbom\inventory.cdx.json` (required when the copies came from `filing.json`, where a missing one leaves the SBOM absent with an install hint before any VIPM call; optional with an explicit `machineSbomCopies`; #249), refuses the installer's files unless the kit's receipt `receipts\detection.json` records its prerequisites as met (#259) and, for copies from `filing.json`, `filingJson.state` `current` (#263), adds the running LBA and pinned DRS as components, combines them and renames the result into place, all under a lock the OS holds for one process at a time (a named pipe); any failure leaves the SBOM absent without stopping the capture and is recorded in `capture.json` without a path; the vscode-free provider, bound to the run's recorded `machineSbom`, returns the SHA-256 of the validated bytes or a one-line refusal (record absent or stale, missing, not JSON, not CycloneDX 1.5, no metadata or components, a component type outside the 1.5 enumeration). | Host-free scripted-VIPM tests (T-142); laptop run with VIPM 26.3.2 Pro and the Community refusal. |
 | LBA-REQ-143 | The MCP server shall list the read-only resource `lba-ecosystem://ui/page` (`text/html`), the page that `src/page.ts` of the ecosystem-ui package renders for the package's reference reading, only while the folder of the `labviewBenchmarkActor.ecosystemUiRoot` setting holds that package's `src/page.ts` and `examples/reference-reading.ts`, and shall read it without writing any file or taking any path from an MCP argument. | Operator decision of 18 Dec 2026: the UI of a release is attached to the server as one read-only resource (ADR-0106). |
+| LBA-REQ-144 | Self-hosted Windows and POSIX cleanroom runner jobs executing `lbaworker` or LBA capture workflows shall verify volume-junction or symlink target integrity and minimum OS/data free-space headroom before VM launch, failing closed on drift or threshold breach and binding to a verified `ecosystem-ops/storage-relocation-receipt@1` receipt. | Relocating multi-hundred-GB VMware/VirtualBox trees (`C:\VM -> D:\VM` on `VITLT-SERGIO`) prevents OS-volume exhaustion (`TDMS_LOW_SPACE`) during DETT, NI I/O Trace, and TDMS runs (`ecosystem-ops` ADR-097, ADR-101, ADR-102). | Pre-flight runs via `Assert-VolumeJunctionHeadroom` (Windows) or `validate_volume_relocation_receipt.py` (POSIX); drifted targets or free GiB below configured floors abort before hypervisor power-on with a single-line cause. | Planned (`T-144`) |
+| LBA-REQ-145 | Cleanroom Windows 11 VMware box seeds hosting `lbaworker` (Snapshot 2 `Rev0`) shall be conditioned for unattended WinRM (`TCP 5985`, `Profile=Any`, `LocalAccountTokenFilterPolicy=1`) via zero-GUI offline VMDK/registry injection and verified against the guest's direct VMnet IP (`:5985`) before executing LBA, DETT, or DIAdem runner stages. | Cloned Windows 11 virtual NIC MACs trigger NLA `Public` firewall classification (blocking TCP `5985`), host `vmnat.exe` `127.0.0.1:55985` produces false-positive TCP accepts, and Workstation 25 `nogui` MKS attachment cannot render interactive consoles (`ecosystem-ops` ADR-102). | Linked-clone box seeds (`vmrun clone ... linked -snapshot=lbaworker`) preserve suspended `.vmss` state untouched, self-condition `TCP 5985` headlessly via a detached `LocalSystem` boot hook, and require direct `<guestVmnetIp>:5985` reachability prior to workload dispatch. | Planned (`T-145`) |
 
 ---
 
@@ -5338,6 +5340,54 @@ progressively.
   host is not measured by this change; a host that cannot load TypeScript
   lists no resource.
 
+### LBA-REQ-144: Cleanroom runner volume-junction and free-space headroom pre-flight gate
+
+- Status: Planned
+- Area: Agentic infrastructure / Cleanroom runner
+- Statement: Self-hosted Windows and POSIX cleanroom runner jobs executing
+  `lbaworker` or LBA capture workflows shall verify volume-junction or symlink
+  target integrity (`C:\VM -> D:\VM` on Windows, externalized cache/Vagrant
+  roots on POSIX) and minimum OS/data volume free-space headroom before VM
+  launch, failing closed on target drift or threshold breach and binding to a
+  verified `ecosystem-ops/storage-relocation-receipt@1` receipt.
+- Rationale: Large VMware/VirtualBox trees (`645.84 GB` on `VITLT-SERGIO`)
+  exhaust OS boot volumes when left unguarded; governed pre-flight gates
+  prevent mid-capture `TDMS_LOW_SPACE` or hypervisor suspend failures
+  (`ecosystem-ops` ADR-097, ADR-101, ADR-102).
+- Acceptance Criteria:
+  - Windows runner stages invoke `Assert-VolumeJunctionHeadroom` and POSIX
+    witness stages invoke `validate_volume_relocation_receipt.py` before
+    `vagrant up`.
+  - Missing reparse points, mismatched targets, or free space below configured
+    thresholds fail closed with non-zero exit before hypervisor launch.
+- Verification: Planned (`T-144`, integration with `ecosystem-ops`
+  `GovernedVolumeRelocation`).
+
+### LBA-REQ-145: Zero-GUI Windows 11 lbaworker box-seed WinRM conditioning and direct guest-IP gate
+
+- Status: Planned
+- Area: Agentic infrastructure / Cleanroom runner
+- Statement: Cleanroom Windows 11 VMware box seeds hosting `lbaworker`
+  (Snapshot 2 `Rev0`) shall be conditioned for unattended WinRM (`TCP 5985`,
+  `Profile=Any`, `LocalAccountTokenFilterPolicy=1`) via zero-GUI offline
+  VMDK/registry injection and verified against the guest's direct VMnet IP
+  (`:5985`) before executing LBA, DETT, or DIAdem runner stages.
+- Rationale: Cloned Windows 11 virtual NIC MACs trigger NLA `Public` firewall
+  classification blocking TCP `5985`, host `127.0.0.1:55985` `vmnat.exe`
+  listeners accept sockets even when the guest port is closed, and Workstation
+  25 `nogui` MKS attachment cannot render interactive consoles (`ecosystem-ops`
+  ADR-102).
+- Acceptance Criteria:
+  - Box seeds materialize non-destructively via `vmrun clone ... linked
+    -snapshot=lbaworker` without mutating suspended `.vmss` state.
+  - Offline hive conditioning injects and self-deletes a detached one-shot
+    `LocalSystem` boot hook enabling `TCP 5985` (`Profile=Any`) with zero GUI
+    consoles.
+  - Pre-flight rejects host `127.0.0.1:55985` false positives by verifying
+    direct `<guestVmnetIp>:5985` reachability.
+- Verification: Planned (`T-145`, cleanroom acceptance on `VITLT-SERGIO`
+  `SDCI`).
+
 ## Traceability (requirement → architecture view / test)
 
 | Requirement | Architecture view | Test items |
@@ -5479,3 +5529,5 @@ progressively.
 | LBA-REQ-141 | Trace inbox boundary (partial; collection transaction and Windows lifecycle, native acceptance pending) | T-141 |
 | LBA-REQ-142 | Issue filing (machine SBOM at capture Start) | T-142 |
 | LBA-REQ-143 | The ecosystem UI page as a read-only MCP resource | T-143 |
+| LBA-REQ-144 | Cleanroom runner volume-junction and free-space headroom pre-flight gate | T-144 |
+| LBA-REQ-145 | Zero-GUI Windows 11 `lbaworker` box-seed WinRM conditioning and direct guest-IP gate | T-145 |

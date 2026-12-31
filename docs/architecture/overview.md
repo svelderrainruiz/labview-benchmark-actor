@@ -484,6 +484,10 @@ subject repository; the developer may pick any of the four §3.11 targets.
 Each draft then goes through the §3.13 pipeline on its own, so every issue or
 comment has its own preview and confirmation. DRS never writes to GitHub.
 
+### 3.15 Cleanroom runner volume-headroom and zero-GUI box-seed conditioning view — addresses LBA-REQ-144, LBA-REQ-145
+
+Self-hosted cleanroom runner stages hosting `lbaworker`, DETT, NI I/O Trace, and DIAdem Reviewer Station workloads externalize multi-hundred-GB hypervisor trees and `VAGRANT_HOME` onto dedicated high-headroom volumes (`C:\VM -> D:\VM` and `D:\VagrantHome` on Windows; externalized cache/Vagrant roots on POSIX) governed by `ecosystem-ops` ADR-097, ADR-101, and ADR-102. Before hypervisor launch, runner wrappers verify reparse-point target integrity, minimum OS/data free-space floors, and `ecosystem-ops/storage-relocation-receipt@1` provenance (LBA-REQ-144). Windows 11 VMware box seeds cloned non-destructively from frozen `lbaworker` snapshots (`Rev0`) are conditioned offline via headless VMDK/registry `LocalSystem` injection to open WinRM `TCP 5985` across `Profile=Any` (overriding cloned-MAC NLA `Public` classification without GUI consoles) and must pass a direct guest-VMnet-IP `:5985` reachability gate prior to workload dispatch (LBA-REQ-145).
+
 ## 4. Architecture decisions (42010 §5.7)
 
 | AD | Decision | Rationale | Traces to |
